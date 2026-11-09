@@ -9,6 +9,7 @@ pub mod dataset;
 pub mod fit;
 pub mod guidance;
 pub mod hash;
+pub mod manage;
 pub mod ranges;
 pub mod replay;
 pub mod script;

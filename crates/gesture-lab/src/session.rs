@@ -712,6 +712,78 @@ impl CalibrationSession {
         self.log("take_excluded", json!({"take": id, "reason": reason}));
     }
 
+    /// Delete the newest take for good (raw data, labels, partition). Refused while recording,
+    /// and when a fit/validation report already used it (exclude it instead).
+    pub fn delete_last(&mut self) {
+        self.invalidate();
+        if self.recording.is_some() {
+            self.say("stop the take before deleting");
+            return;
+        }
+        let Some(id) = take::list_takes(&self.data).pop() else {
+            self.say("no takes to delete");
+            return;
+        };
+        match crate::manage::delete_take(&self.data, &id) {
+            Ok(()) => {
+                if self
+                    .pending_ranges
+                    .as_ref()
+                    .is_some_and(|p| p.take_id == id)
+                {
+                    self.pending_ranges = None;
+                }
+                self.say(format!(
+                    "deleted {id} (raw data, labels and partition removed)"
+                ));
+                self.log("take_deleted", json!({"take": id}));
+            }
+            Err(crate::manage::DeleteError::Referenced(reports)) => {
+                self.say(format!(
+                    "{id} not deleted: used by {} report(s); press Exclude last to drop it from fitting instead",
+                    reports.len()
+                ));
+                self.log(
+                    "take_delete_refused",
+                    json!({"take": id, "reports": reports}),
+                );
+            }
+            Err(e) => {
+                self.say(format!("{id} not deleted: {e:?}"));
+                self.log(
+                    "take_delete_refused",
+                    json!({"take": id, "error": format!("{e:?}")}),
+                );
+            }
+        }
+    }
+
+    /// Copy every take with its labels to `data/exports/<time>/` and verify the copy.
+    pub fn export_takes(&mut self) {
+        let stamp = format!(
+            "{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        let dest = crate::manage::export_dir(&self.data, &stamp);
+        match crate::manage::export_takes(&self.data, &dest) {
+            Ok(m) => {
+                self.say(format!(
+                    "exported {} take(s), verified, to {}",
+                    m.takes.len(),
+                    dest.display()
+                ));
+                self.log("takes_exported", json!({"dir": dest.display().to_string(), "takes": m.takes.iter().map(|t| &t.take_id).collect::<Vec<_>>()}));
+            }
+            Err(e) => {
+                self.say(format!("export failed: {e}"));
+                self.log("takes_export_failed", json!({"error": e}));
+            }
+        }
+    }
+
     fn loader(&self) -> impl Fn(&str) -> Result<Take, String> + '_ {
         move |id: &str| take::load_take(&self.data, id)
     }

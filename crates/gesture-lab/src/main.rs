@@ -78,6 +78,8 @@ enum Cmd {
     Target,
     SuggestRanges,
     NextRange,
+    DeleteLast,
+    Export,
 }
 
 /// Button grid: one row per step of the workflow, left to right in the order they're used.
@@ -97,7 +99,7 @@ const ROWS: [(&str, f32, Color); 4] = [
     ),
     // not magenta: reserved for the ghost
     (
-        "GUIDE + RANGES",
+        "GUIDE · RANGES · TAKES",
         ROW_GUIDE,
         rgba_linear!(0.3, 0.85, 0.75, 1.0),
     ),
@@ -164,6 +166,8 @@ const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
     ("Ghost guidance", Cmd::Guidance, COL[1], ROW_GUIDE),
     ("Suggest ranges", Cmd::SuggestRanges, COL[2], ROW_GUIDE),
     ("Next range", Cmd::NextRange, COL[3], ROW_GUIDE),
+    ("Delete last take", Cmd::DeleteLast, COL[5], ROW_GUIDE),
+    ("Export takes", Cmd::Export, COL[6], ROW_GUIDE),
 ];
 /// Dials share one row under the buttons; each label sits to its right.
 const DIAL_Y: f32 = -0.405;
@@ -349,6 +353,8 @@ impl Lab {
                 Cmd::Target => s.cycle_target(),
                 Cmd::SuggestRanges => s.suggest_ranges(),
                 Cmd::NextRange => s.select_next_range(),
+                Cmd::DeleteLast => s.delete_last(),
+                Cmd::Export => s.export_takes(),
             }
             rt.session_shown = clip_lines(wrap(&session_text(rt), SESSION_WRAP), SESSION_MAX_LINES);
             rt.evidence_shown = wrap(&evidence_text(rt), EVIDENCE_WRAP);

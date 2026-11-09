@@ -72,6 +72,32 @@ Evidence: `.verify-evidence/gesture-lab/20261109-032703-2699935/`.
 - Peak spread is the evidence, so a one-frame spike counts (Inferred risk for jittery real tracking).
 - Synthetic spreads are exact; real hands need the headset.
 
+### 3. Take management in the UI (Measured)
+- **`Exclude last`** was already an annotation. It is now driven through the UI, and the excluded take is shown to be absent from the following fit.
+- **`Delete last take`** (new, `manage::delete_take`) removes the newest take's raw data, labels and partition for good. It is refused while recording, and when any fit or validation report names the take: such a take is evidence behind a decision, so the lab says "press Exclude last … instead" and history stays auditable. The seal is removed first, so an interrupted delete leaves an unsealed take that listing ignores. Take ids come from a per-session counter, so they are never reused.
+- **`Export takes`** (new, `manage::export_takes`) copies every take with its labels and assignments to `data/exports/<ms>/` and writes `export.json` (ids, input hashes, declared source, latest label). Each copied take is loaded back, which re-checks its hashes, and an existing export is never overwritten.
+- **Buttons:** both sit in the guide row, renamed "GUIDE · RANGES · TAKES".
+- **Test:** `takes_can_be_excluded_deleted_when_unused_and_exported_verified` covers:
+  - exclusion keeping a take out of the fit;
+  - refusal for a take a fit used;
+  - a real delete (all three folders gone);
+  - fit still works afterwards;
+  - the export matches the originals and is never overwritten;
+  - a tampered source take fails export verification.
+- **Real renderer:** `drive-take-management.sh` 9/9, all through the real pointer:
+  - 6 takes; take 4 excluded and absent from the fit;
+  - deleting take 5 refused (a fit report names it); take 6 deleted, its folders gone;
+  - 5 takes remain;
+  - the export lists exactly those, with identical seals and the exclusion label kept;
+  - replay equal.
+
+  Evidence: `.verify-evidence/gesture-lab/20261109-033639-2748808/`.
+- **Regressions on this build:** core-verify passes; open hand 8/8, hand path 11/11, journey 26/26, ghost 11/11, palm-up 8/8, ranges 9/9, gravity 10/10, robustness 7/7, examples 8/8. Clippy `-D warnings` is clean.
+- **Limits (Guess at UX):**
+  - Delete has no confirmation step; it only touches the newest unused take.
+  - Exports are unencrypted local folders of raw hand data.
+  - There is no import.
+
 ## Milestone 4 (2026-11-08 overnight): polish
 
 Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: Measured / Inferred / Guess. Baseline `.verify-evidence/gesture-baseline/live-m4-start.json`; it was unchanged since the end of milestone 3 (Measured). One commit per item.
