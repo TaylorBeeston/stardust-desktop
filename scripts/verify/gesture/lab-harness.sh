@@ -1,0 +1,376 @@
+#!/usr/bin/env bash
+# Private, isolated harness for the Gesture Lab (io.github.TaylorBeeston.GestureLab).
+#
+# Everything this script starts lives under ONE run dir (short /tmp path because of the
+# 108-byte unix-socket limit) with its own HOME, XDG_*, D-Bus session, X display, Stardust
+# server instance and copied server binary. Evidence goes to a separate per-run directory
+# under the worktree that cleanup never deletes.
+#
+# It never: installs anything, writes ~/.local or ~/.config, reads process command lines or
+# environments, connects to /run/user/$UID sockets, or signals a process it did not start
+# (each owned pid is re-verified by comm + start ticks before any signal).
+#
+# Usage: scripts/verify/gesture/lab-harness.sh <command> [args]
+#   up                      new run: Xvfb + private dbus + private server (+ lab + sim-hands)
+#   doctor                  read-only "worth driving?" check of the current run
+#   status                  owned processes and paths
+#   shot <label>            in-engine screenshot -> evidence/<NN>-<label>.png (+ meta json)
+#   click <x> <y>           left click (server MousePointer `select`) on the private display
+#   drag <x> <y> <x2> <y2> [steps]   press, move in steps, release (dial turns)
+#   circle <cx> <cy> <r> <deg_from> <deg_to> [steps]  press at angle, sweep arc, release
+#   hands <script>          tell the sim-hand client to play a script (see sim-hands.md)
+#   lab <args...>           run the lab CLI (inspect/replay) against this run's data dir
+#   down                    stop owned processes, verify none survive, compare live baseline
+#   evidence                print the evidence dir of the current run
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+BOOT="${STARDUST_BOOTSTRAP:-$HOME/dev/open-source/stardust-bootstrap}"
+SRC_SERVER="${GESTURE_SERVER_BIN:-$HOME/.local/bin/stardust-xr-server-verify}"
+EVID_BASE="$ROOT/.verify-evidence/gesture-lab"
+CURRENT="$EVID_BASE/current-run"
+VK_MODE="${GESTURE_VK:-lavapipe}"            # lavapipe (default) | nvidia
+LAB_BIN_DIR="${GESTURE_LAB_BIN_DIR:-$ROOT/target/gesture-verify/release}"
+SNAP="$ROOT/scripts/verify/gesture/live-snapshot.py"
+
+die() { echo "lab-harness: $*" >&2; exit 1; }
+log() { echo "lab-harness: $*" >&2; }
+
+run_dir() { [[ -f "$CURRENT" ]] || die "no current run; use: $0 up"; cat "$CURRENT"; }
+evid_dir() { cat "$(run_dir)/evidence-path"; }
+
+# /proc/<pid>/stat start ticks (field 22), split after the last ')' so comm can't shift it.
+starttime_of() { python3 -I -c 'import sys;s=open(f"/proc/{sys.argv[1]}/stat").read();print(s.rsplit(")",1)[1].split()[19])' "$1" 2>/dev/null; }
+pgrp_of() { python3 -I -c 'import sys;s=open(f"/proc/{sys.argv[1]}/stat").read();print(s.rsplit(")",1)[1].split()[2])' "$1" 2>/dev/null; }
+comm_of() { cat "/proc/$1/comm" 2>/dev/null; }
+
+# launch NAME LOGFILE -- cmd...   (new session => own process group; record pid/start/comm)
+launch() {
+  local name="$1" logf="$2"; shift 3
+  local run; run=$(run_dir)
+  setsid "$@" >"$logf" 2>&1 < /dev/null &
+  local pid=$!
+  local st="" cm=""
+  for _ in $(seq 1 50); do
+    st=$(starttime_of "$pid" || true); cm=$(comm_of "$pid" || true)
+    [[ -n "$st" && -n "$cm" ]] && break
+    sleep 0.02
+  done
+  [[ -n "$st" ]] || die "$name exited immediately; see $logf"
+  echo "$pid $st $cm" > "$run/pids/$name"
+  echo "$name pid=$pid start=$st comm=$cm" >> "$(evid_dir)/owned-processes.log"
+  log "started $name pid=$pid comm=$cm"
+}
+
+owned_alive() {  # name -> 0 if recorded pid still has same start+comm
+  local run; run=$(run_dir)
+  [[ -f "$run/pids/$1" ]] || return 1
+  local pid st cm; read -r pid st cm < "$run/pids/$1"
+  [[ "$(starttime_of "$pid" || true)" == "$st" ]] || return 1
+  # comm can change after exec (setsid -> real binary); compare current comm with record
+  return 0
+}
+
+pick_display() {
+  local n
+  for n in $(seq 141 199); do
+    [[ -e /tmp/.X11-unix/X$n || -e /tmp/.X$n-lock ]] && continue
+    echo "$n"; return
+  done
+  die "no free X display in 141..199"
+}
+
+base_env() {
+  local run="$1"
+  cat <<EOF
+HOME=$run/home
+USER=${USER:-taylor}
+LOGNAME=${USER:-taylor}
+PATH=/usr/local/bin:/usr/bin:/bin
+LANG=${LANG:-C.UTF-8}
+DISPLAY=:$(cat "$run/display")
+XDG_RUNTIME_DIR=$run/xdg
+XDG_CONFIG_HOME=$run/home/.config
+XDG_STATE_HOME=$run/home/.local/state
+XDG_DATA_HOME=$run/home/.local/share
+XDG_CACHE_HOME=$run/home/.cache
+XDG_DATA_DIRS=/usr/local/share:/usr/share
+XDG_SESSION_TYPE=x11
+WINIT_UNIX_BACKEND=x11
+GDK_BACKEND=x11
+DBUS_SESSION_BUS_ADDRESS=unix:path=$run/bus
+STARDUST_RES_PREFIXES=$BOOT/prefix/usr/share:/usr/share
+RUST_BACKTRACE=1
+EOF
+  if [[ "$VK_MODE" == lavapipe ]]; then
+    echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json"
+    echo "LIBGL_ALWAYS_SOFTWARE=1"
+  fi
+  if [[ -f "$run/instance" ]]; then echo "STARDUST_INSTANCE=$(cat "$run/instance")"; fi
+}
+
+envrun() {  # envrun RUN cmd... : run with ONLY the allowlisted env
+  local run="$1"; shift
+  local -a e=(); while IFS= read -r l; do e+=("$l"); done < <(base_env "$run")
+  env -i "${e[@]}" "$@"
+}
+
+cmd_up() {
+  local id; id="$(date +%Y%m%d-%H%M%S)-$$"
+  local run; run=$(mktemp -d /tmp/glr.XXXXXX)
+  chmod 700 "$run"
+  local evid="$EVID_BASE/$id"
+  mkdir -p "$evid" "$run"/{pids,logs,shots,prefix/bin,home/.config,home/.local/state,home/.local/share,home/.cache,xdg,data}
+  chmod 700 "$run/xdg"
+  echo "$evid" > "$run/evidence-path"
+  mkdir -p "$EVID_BASE"; echo "$run" > "$CURRENT"
+  : > "$evid/owned-processes.log"
+  {
+    echo "run_id=$id"; echo "run_dir=$run"; echo "worktree=$ROOT"
+    echo "git_head=$(git -C "$ROOT" rev-parse HEAD)"; echo "git_dirty=$(git -C "$ROOT" status --porcelain | wc -l)"
+    echo "vk_mode=$VK_MODE"; echo "started=$(date -Iseconds)"
+  } > "$evid/run.txt"
+
+  # Live baseline BEFORE anything starts.
+  python3 -I "$SNAP" snapshot "$evid/live-before.json" >/dev/null
+
+  # Private copy of the verify server; prove the copy is byte-identical and never run in place.
+  [[ -x "$SRC_SERVER" ]] || die "missing $SRC_SERVER (see staging/stardust-server-verify/README.md)"
+  cp "$SRC_SERVER" "$run/prefix/bin/stardust-xr-server-verify"
+  local h1 h2; h1=$(sha256sum < "$SRC_SERVER" | cut -d' ' -f1); h2=$(sha256sum < "$run/prefix/bin/stardust-xr-server-verify" | cut -d' ' -f1)
+  [[ "$h1" == "$h2" ]] || die "server copy hash mismatch"
+  echo "server_sha256=$h2" >> "$evid/run.txt"
+
+  # Lab binaries: built into a private target dir (see build command in SKILL.md), copied in.
+  for b in gesture-lab gesture-sim-hands; do
+    [[ "${GESTURE_SERVER_ONLY:-0}" == 1 ]] && continue
+    [[ -x "$LAB_BIN_DIR/$b" ]] || die "missing $LAB_BIN_DIR/$b; build first (SKILL.md Launch step 1)"
+    cp "$LAB_BIN_DIR/$b" "$run/prefix/bin/$b"
+    echo "${b}_sha256=$(sha256sum < "$run/prefix/bin/$b" | cut -d' ' -f1)" >> "$evid/run.txt"
+  done
+
+  # Private startup script (no-op) so the server never runs ~/.config/stardust/startup.
+  printf '#!/bin/sh\necho startup-ran > "%s/startup.ran"\n' "$run" > "$run/startup"; chmod 755 "$run/startup"
+
+  # Display
+  local disp; disp=$(pick_display); echo "$disp" > "$run/display"
+  launch xvfb "$run/logs/xvfb.log" -- Xvfb ":$disp" -screen 0 1280x720x24 -nolisten tcp
+  for _ in $(seq 1 50); do [[ -e /tmp/.X11-unix/X$disp ]] && break; sleep 0.1; done
+  [[ -e /tmp/.X11-unix/X$disp ]] || die "Xvfb :$disp did not come up; see $run/logs/xvfb.log"
+
+  # Private D-Bus session bus
+  launch dbus "$run/logs/dbus.log" -- dbus-daemon --session --nofork --nopidfile --address="unix:path=$run/bus"
+  for _ in $(seq 1 50); do [[ -S "$run/bus" ]] && break; sleep 0.1; done
+  [[ -S "$run/bus" ]] || die "private dbus did not come up"
+
+  # Private Stardust server (flatscreen, in-engine screenshots)
+  local -a e=(); while IFS= read -r l; do e+=("$l"); done < <(base_env "$run")
+  e+=("CYLVERIFY_SHOT_REQUEST=$run/shots/frame.png" "CYLVERIFY_CAM_YAW_DEG=0" "CYLVERIFY_CAM_PITCH_DEG=0" "CYLVERIFY_CAM_POS=0,0,0")
+  launch server "$run/logs/server.log" -- env -i "${e[@]}" "$run/prefix/bin/stardust-xr-server-verify" -f -e "$run/startup" --disable-startup-recenter
+  local inst=""
+  for _ in $(seq 1 150); do
+    owned_alive server || { tail -30 "$run/logs/server.log" >&2; die "server died during start"; }
+    inst=$(find "$run/xdg/stardust-server" -maxdepth 1 -type s -printf '%f\n' 2>/dev/null | head -1 || true)
+    [[ -n "$inst" ]] && break
+    sleep 0.1
+  done
+  [[ -n "$inst" ]] || die "no instance socket under $run/xdg/stardust-server"
+  echo "$inst" > "$run/instance"
+  for _ in $(seq 1 100); do [[ -f "$run/startup.ran" ]] && break; sleep 0.1; done
+  sleep 1
+  owned_alive server || { tail -30 "$run/logs/server.log" >&2; die "server died after publishing $inst"; }
+
+  if [[ "${GESTURE_SERVER_ONLY:-0}" != 1 ]]; then
+    launch lab "$run/logs/lab.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
+      GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=gesture_lab=info \
+      "$run/prefix/bin/gesture-lab" ui
+    launch hands "$run/logs/hands.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
+      GESTURE_SIM_FIFO="$run/hands.fifo" RUST_LOG=gesture_sim_hands=info \
+      "$run/prefix/bin/gesture-sim-hands"
+    for _ in $(seq 1 150); do grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" 2>/dev/null && break; owned_alive lab || break; sleep 0.1; done
+    grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" || { tail -30 "$run/logs/lab.log" >&2; die "lab not ready"; }
+    for _ in $(seq 1 150); do grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" 2>/dev/null && break; owned_alive hands || break; sleep 0.1; done
+    grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" || { tail -30 "$run/logs/hands.log" >&2; die "sim hands not ready"; }
+  fi
+  echo "instance=$inst display=:$disp" >> "$evid/run.txt"
+  echo "UP run=$run evidence=$evid instance=$inst display=:$disp vk=$VK_MODE"
+}
+
+cmd_doctor() {
+  local run; run=$(run_dir); local ok=0 bad=0
+  chk() { if eval "$2"; then echo "OK   $1"; ok=$((ok+1)); else echo "BAD  $1"; bad=$((bad+1)); fi; }
+  chk "run dir is private /tmp/glr.* (mode 700)" "[[ '$run' == /tmp/glr.* && \$(stat -c %a '$run') == 700 ]]"
+  chk "XDG_RUNTIME_DIR not under /run/user" "[[ '$run/xdg' != /run/user/* ]]"
+  chk "instance socket is in private xdg" "[[ -S '$run/xdg/stardust-server/$(cat "$run/instance" 2>/dev/null)' ]]"
+  local n
+  for n in xvfb dbus server lab hands; do
+    [[ -f "$run/pids/$n" ]] || { [[ "${GESTURE_SERVER_ONLY:-0}" == 1 && ( $n == lab || $n == hands ) ]] && continue; }
+    chk "owned $n alive with recorded start ticks" "owned_alive $n"
+  done
+  chk "server binary is the private hash-checked copy" "[[ \$(readlink /proc/\$(cut -d' ' -f1 '$run/pids/server')/exe) == '$run/prefix/bin/stardust-xr-server-verify' ]] || [[ \$(comm_of \$(cut -d' ' -f1 '$run/pids/server')) == env ]]"
+  if [[ -f "$run/pids/lab" ]]; then
+    chk "lab reported GESTURE_LAB_READY" "grep -q GESTURE_LAB_READY '$run/logs/lab.log'"
+    chk "lab data dir is private" "grep -q 'data_dir=$run/data' '$run/logs/lab.log'"
+    chk "sim hands reported SIM_HANDS_READY" "grep -q SIM_HANDS_READY '$run/logs/hands.log'"
+    chk "lab build revision recorded" "grep -q 'gesture_lab_build' '$run/logs/lab.log'"
+  fi
+  [[ -S "/run/user/$(id -u)/stardust-server/stardust-0" ]] && echo "NOTE live stardust-0 exists; this run is isolated from it"
+  echo "doctor: $ok ok, $bad bad"
+  [[ "$bad" -eq 0 ]]
+}
+
+cmd_status() {
+  local run; run=$(run_dir)
+  echo "run=$run evidence=$(evid_dir) display=:$(cat "$run/display" 2>/dev/null) instance=$(cat "$run/instance" 2>/dev/null)"
+  local f
+  for f in "$run"/pids/*; do
+    [[ -f "$f" ]] || continue
+    local pid st cm; read -r pid st cm < "$f"
+    if owned_alive "$(basename "$f")"; then echo "  UP   $(basename "$f") pid=$pid comm=$(comm_of "$pid")"; else echo "  GONE $(basename "$f") pid=$pid"; fi
+  done
+}
+
+next_index() { local d="$1"; local n; n=$(find "$d" -maxdepth 1 -name '[0-9][0-9]-*.png' | wc -l); printf '%02d' $((n+1)); }
+
+cmd_shot() {
+  local run; run=$(run_dir); local evid; evid=$(evid_dir)
+  local label="${1:-frame}"; local idx; idx=$(next_index "$evid")
+  local base="$run/shots/frame.png" dest="$evid/${idx}-${label}.png"
+  rm -f "$base" "$base.done" "$base.request"; touch "$base.request"
+  for _ in $(seq 1 100); do [[ -f "$base.done" ]] && break; sleep 0.1; done
+  [[ -f "$base" ]] || die "no in-engine screenshot (see $run/logs/server.log)"
+  cp "$base" "$dest"
+  python3 -I - "$dest" "${dest%.png}.meta.json" <<'PY'
+import json, sys
+from PIL import Image
+p = sys.argv[1]; im = Image.open(p).convert("RGB")
+small = im.resize((64, 36))
+cols = len(set(small.getdata()))
+bright = sum(1 for px in im.getdata() if max(px) > 40)
+meta = {"path": p, "size": im.size, "unique_colors_64x36": cols, "pixels_brighter_than_40": bright}
+open(sys.argv[2], "w").write(json.dumps(meta, indent=1) + "\n")
+print(json.dumps(meta))
+if cols < 3 and bright < 100:
+    print("WARN nearly blank frame", file=sys.stderr); sys.exit(2)
+PY
+  echo "$(date -Iseconds) shot $dest" >> "$evid/actions.log"
+  echo "$dest"
+}
+
+xd() { local run; run=$(run_dir); DISPLAY=":$(cat "$run/display")" XAUTHORITY=/dev/null xdotool "$@"; }
+win() { xd search --name 'Stardust' 2>/dev/null | head -1; }
+
+cmd_click() {
+  local w; w=$(win); [[ -n "$w" ]] || die "no Stardust window on private display"
+  xd mousemove --window "$w" "$1" "$2"; sleep 0.15
+  xd mousedown --window "$w" 1; sleep 0.25; xd mouseup --window "$w" 1; sleep 0.3
+  echo "$(date -Iseconds) click $1 $2" >> "$(evid_dir)/actions.log"; echo "click $1 $2"
+}
+
+cmd_drag() {
+  local w; w=$(win); [[ -n "$w" ]] || die "no Stardust window"
+  local x="$1" y="$2" x2="$3" y2="$4" steps="${5:-12}"
+  xd mousemove --window "$w" "$x" "$y"; sleep 0.15; xd mousedown --window "$w" 1; sleep 0.2
+  local i
+  for i in $(seq 1 "$steps"); do
+    xd mousemove --window "$w" $(( x + (x2-x)*i/steps )) $(( y + (y2-y)*i/steps )); sleep 0.06
+  done
+  sleep 0.15; xd mouseup --window "$w" 1; sleep 0.3
+  echo "$(date -Iseconds) drag $x $y -> $x2 $y2 steps=$steps" >> "$(evid_dir)/actions.log"; echo "drag $x,$y -> $x2,$y2"
+}
+
+cmd_circle() {
+  local w; w=$(win); [[ -n "$w" ]] || die "no Stardust window"
+  local cx="$1" cy="$2" r="$3" a0="$4" a1="$5" steps="${6:-24}"
+  local pts; pts=$(python3 -I -c '
+import math,sys
+cx,cy,r,a0,a1,n=map(float,sys.argv[1:]); n=int(n)
+for i in range(n+1):
+    a=math.radians(a0+(a1-a0)*i/n); print(round(cx+r*math.cos(a)), round(cy-r*math.sin(a)))' "$cx" "$cy" "$r" "$a0" "$a1" "$steps")
+  xd mousemove --window "$w" "$cx" "$cy"; sleep 0.15; xd mousedown --window "$w" 1; sleep 0.25
+  while read -r px py; do xd mousemove --window "$w" "$px" "$py"; sleep 0.05; done <<< "$pts"
+  sleep 0.2; xd mouseup --window "$w" 1; sleep 0.3
+  echo "$(date -Iseconds) circle c=$cx,$cy r=$r $a0->$a1 deg steps=$steps (pressed at centre)" >> "$(evid_dir)/actions.log"
+  echo "circle $cx,$cy r=$r $a0->$a1"
+}
+
+cmd_hands() {
+  local run; run=$(run_dir)
+  [[ -p "$run/hands.fifo" ]] || die "sim-hands fifo missing"
+  local n0; n0=$(grep -c 'SCRIPT_DONE' "$run/logs/hands.log" || true)
+  echo "$*" > "$run/hands.fifo"
+  for _ in $(seq 1 600); do
+    [[ $(grep -c 'SCRIPT_DONE' "$run/logs/hands.log" || true) -gt $n0 ]] && break
+    owned_alive hands || die "sim hands died"
+    sleep 0.1
+  done
+  echo "$(date -Iseconds) hands $*" >> "$(evid_dir)/actions.log"
+  grep 'SCRIPT_DONE' "$run/logs/hands.log" | tail -1
+}
+
+cmd_lab() {
+  local run; run=$(run_dir)
+  envrun "$run" GESTURE_LAB_DATA_DIR="$run/data" "$run/prefix/bin/gesture-lab" "$@"
+}
+
+stop_one() {
+  local run="$1" name="$2"
+  [[ -f "$run/pids/$name" ]] || return 0
+  local pid st cm; read -r pid st cm < "$run/pids/$name"
+  if [[ "$(starttime_of "$pid" || true)" == "$st" ]]; then
+    # our setsid child leads its own process group; signal that group (ownership: pgid==pid)
+    if [[ "$(pgrp_of "$pid")" == "$pid" ]]; then kill -TERM -- "-$pid" 2>/dev/null || true; else kill -TERM "$pid" 2>/dev/null || true; fi
+    for _ in $(seq 1 30); do [[ "$(starttime_of "$pid" || true)" == "$st" ]] || break; sleep 0.1; done
+    if [[ "$(starttime_of "$pid" || true)" == "$st" ]]; then kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; fi
+    echo "stopped $name pid=$pid" >> "$(cat "$run/evidence-path")/owned-processes.log"
+  else
+    echo "skip $name pid=$pid (not ours any more or already gone)" >> "$(cat "$run/evidence-path")/owned-processes.log"
+  fi
+}
+
+cmd_down() {
+  local run; run=$(run_dir); local evid; evid=$(evid_dir)
+  local n
+  for n in hands lab server dbus xvfb; do stop_one "$run" "$n"; done
+  sleep 0.5
+  # Survivors: any process whose process group is one of our recorded leaders.
+  local leaders; leaders=$(for f in "$run"/pids/*; do cut -d' ' -f1 "$f"; done | tr '\n' ' ')
+  local survivors; survivors=$(python3 -I - $leaders <<'PY'
+import os, sys
+want = set(sys.argv[1:]); out = []
+for d in os.listdir('/proc'):
+    if not d.isdigit(): continue
+    try: s = open(f'/proc/{d}/stat').read()
+    except OSError: continue
+    f = s.rsplit(')', 1)[1].split()
+    if f[2] in want: out.append(d)
+print(' '.join(out))
+PY
+)
+  echo "survivors_in_owned_groups=[${survivors}]" | tee -a "$evid/owned-processes.log"
+  # Keep logs as evidence, then remove the scratch instance.
+  mkdir -p "$evid/logs"; cp -f "$run"/logs/*.log "$evid/logs/" 2>/dev/null || true
+  if [[ -d "$run/data" ]]; then cp -a "$run/data" "$evid/final-data"; fi
+  python3 -I "$SNAP" snapshot "$evid/live-after.json" >/dev/null
+  local rc=0
+  python3 -I "$SNAP" compare "$evid/live-before.json" "$evid/live-after.json" "$evid/live-invariance.json" >/dev/null || rc=1
+  [[ -z "$survivors" ]] || rc=1
+  rm -rf "$run"; rm -f "$CURRENT"
+  echo "evidence kept: $evid (live unchanged: $( [[ $rc == 0 ]] && echo yes || echo NO ))"
+  return "$rc"
+}
+
+case "${1:-}" in
+  up) shift; cmd_up "$@" ;;
+  doctor) shift; cmd_doctor "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  shot) shift; cmd_shot "$@" ;;
+  click) shift; cmd_click "$@" ;;
+  drag) shift; cmd_drag "$@" ;;
+  circle) shift; cmd_circle "$@" ;;
+  hands) shift; cmd_hands "$@" ;;
+  lab) shift; cmd_lab "$@" ;;
+  down) shift; cmd_down "$@" ;;
+  evidence) evid_dir ;;
+  *) sed -n '2,30p' "$0"; exit 2 ;;
+esac

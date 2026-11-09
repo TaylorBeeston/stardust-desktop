@@ -1,0 +1,17 @@
+[package]
+name = "stardust-desktop-hand-gestures"
+version = "0.1.0"
+edition = "2024"
+description = "Renderer-independent hand pose evidence and deterministic temporal gesture engine"
+license = "MIT"
+repository = "https://github.com/TaylorBeeston/stardust-desktop"
+publish = false
+
+[lib]
+name = "hand_gestures"
+
+# Deliberately dependency-free: no Fusion, Asteroids, protocol, clock, renderer or storage.
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

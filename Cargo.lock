@@ -3190,6 +3190,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stardust-desktop-hand-gestures"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "stardust-xr-asteroids"
 version = "0.53.0-rc.1"
 source = "git+https://github.com/StardustXR/asteroids.git#05aea7b04360a4deda2da26f3d220573ca139580"
