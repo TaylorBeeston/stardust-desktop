@@ -9,13 +9,13 @@ Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Ba
 Brief: `scratch/gesture-foundation-handoff/MILESTONE5-FOLLOWUP-BRIEF.md`. Labels: Measured / Inferred / Guess. Same rules as M4; Milestone 4's "Decisions for you" are left untouched. One commit per item.
 
 ### 1. Hand-path interaction (Measured unless marked)
-The lab's buttons and dials can now be driven by the simulated hand. Doing so found **two real bugs**.
+The lab's buttons and dials can now be driven by the simulated hand. Doing so found **one gap in our verification tool and one lab bug**.
 
-1. **The sim hand never granted captures, so no hand could press a button or turn a dial.**
+1. **Tool gap: the sim hand never granted captures, so it could not press a button or turn a dial.** Real hands go through the server's input method, which does grant captures (capture exclusivity Measured in Phase 2), so real hands were most likely never affected (Inferred; untested in the headset).
    - molecules `MultiAction` (used by TouchPlane buttons and asteroids Dial) calls `start_capture` when an interaction starts, and counts only snapshots with `semantic.captured`.
    - Probe before the fix: a poke routed to all 11 nearby handlers, with the nearest field distance going 0.060 → 0.001 → 0.060 m, but produced no `UI_PRESSED` (`.verify-evidence/gesture-lab/20261109-005331-2278827/`, `…005402-2281405/`).
    - Fix: the sim hand grants a capture to the nearest requesting handler and, while captured, sends only to it. This mirrors the server's input methods (Inferred from `mod.rs` capture exclusivity at `2c22107`). Every grant in the drive was released (7/7).
-2. **Slow dial turns rounded away** (a lab bug the pointer hid).
+2. **Lab bug: slow dial turns rounded away** (Measured with the sim hand; the pointer hid it).
    - The lab fed each dial its *rounded* stored value (0.1 mm for pinch enter). A smooth hand turn adds ~0.04 mm per frame, so every frame rounded back.
    - Probe: +90° by hand left the value at 24.90 mm, from 25.00 (`…005559-2288273/`). The pointer drive only worked because it jumps 6° at a time.
    - Inferred: a person turning a dial slowly in the headset would have seen the same stall.
@@ -106,6 +106,13 @@ Evidence: `.verify-evidence/gesture-lab/20261109-032703-2699935/`.
 - **New §6b, take management:** delete a throwaway take, see a used take refused, export.
 - **Wrap-up:** notes that exports are raw personal data.
 - **Decision table:** three new rows.
+
+### Final checks (Measured)
+- `cargo test --offline --workspace`: 192 passed, 0 failed.
+- `cargo doc -D warnings` clean on the three gesture crates.
+- clippy `-D warnings` clean.
+- Live invariance from the M4 start to now: unchanged (`live-invariance-m5.json`).
+- The verify-gesture-core feature map now lists the open-hand, take-management and hand-path tests.
 
 ### Milestone 5 commits
 `db02248` (1) · `11f448b` (2) · `f3e3c9a` (3) · item 4 and these notes in the commit after `f3e3c9a`, plus an earlier status-only commit `1e3bca0`. All local; nothing pushed, installed or restarted. Milestone 4's open decisions were not touched.
