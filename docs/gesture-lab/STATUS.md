@@ -40,6 +40,15 @@ Evidence: `.verify-evidence/gesture-lab/20261109-005913-2302088/`.
 
 **Limits:** SYNTHETIC kinematics (a perfectly straight poke, a perfect circle) and the sim's own routing, not `oxr_hand`. Real pokes and pinches need the headset.
 
+### 2. Open-hand fitting: NOT STARTED in code (usage limit reached)
+Design decided, nothing implemented:
+- **A pose-level recipe, not a new gesture.** Adding an `open_hand_hold` gesture would change the definition hash: every saved revision would fail to load, and `Gesture::any()` apps would get a new event.
+- **Fit:** a `fit_open_hand` recipe that takes enter/exit from the peak `FingertipSpread`, like `fit_pinch` uses the peak gap. Bounded ±15 mm, ≥4 mm separation, exit keeps the baseline width (defaults 80/70 mm). Positives are takes intended `open_hand`.
+- **Validation:** `replay::pose_activations` counts rising edges of the `open_hand` latch. Recalls on positive held-out takes, false activations on negatives. Add `"open_hand"` to `VALIDATABLE`, and map `pose.open_hand.*` in `changed_gestures`.
+- **Lab:** `TakeKind::{FitOpenHand, HeldOutOpenHand}`; target cycle pinch → palm-up → open hand; sim script `open-hand`.
+- **Layout:** a 4th button row (fit row / held-out row); session line budget 34 → 31.
+- **Then:** a test and a real-renderer drive. Items 3 (take management) and 4 (HEADSET-SESSION update) are not started either.
+
 ## Milestone 4 (2026-11-08 overnight): polish
 
 Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: Measured / Inferred / Guess. Baseline `.verify-evidence/gesture-baseline/live-m4-start.json`; it was unchanged since the end of milestone 3 (Measured). One commit per item.
