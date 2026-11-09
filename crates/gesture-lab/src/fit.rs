@@ -1,0 +1,173 @@
+//! Bounded, deterministic, explainable fitting. v1 fits ONE pair of understandable
+//! parameters — the index-pinch enter/exit gap — from whole Fit-partition takes. It reports
+//! "insufficient evidence", "unobservable" or "conflicting intents" instead of inventing a
+//! threshold.
+
+use crate::dataset::{FrozenDataset, IntendedClass};
+use crate::take::{Partition, Take};
+use hand_gestures::{Availability, EngineInput, Feature, ParameterId, PoseModel, Profile, ids};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FitPolicy {
+    pub min_positive_takes: usize,
+    pub min_negative_takes: usize,
+    /// Required clearance between the worst positive and the closest negative (metres).
+    pub min_separation_m: f64,
+    /// Grid size of the bounded search.
+    pub budget: usize,
+    /// Max change of the enter threshold from the baseline (metres).
+    pub max_change_m: f64,
+}
+impl Default for FitPolicy {
+    fn default() -> Self {
+        FitPolicy { min_positive_takes: 2, min_negative_takes: 1, min_separation_m: 0.004, budget: 64, max_change_m: 0.015 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TakeGapSummary {
+    pub take_id: String,
+    pub class: String,
+    pub known_samples: usize,
+    pub unknown_samples: usize,
+    pub min_gap_m: Option<f64>,
+    /// largest gap after the minimum (did the take show a release?)
+    pub max_gap_after_min_m: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum FitOutcome {
+    Candidate {
+        values: BTreeMap<String, f64>,
+        changed: Vec<(String, f64, f64)>,
+        explanation: Vec<String>,
+        per_take: Vec<TakeGapSummary>,
+        manifest_hash: String,
+    },
+    InsufficientEvidence { reasons: Vec<String>, per_take: Vec<TakeGapSummary> },
+    Unobservable { takes: Vec<String> },
+    ConflictingIntents { positives: Vec<String>, negatives: Vec<String>, detail: String, per_take: Vec<TakeGapSummary> },
+}
+
+pub fn gap_summary(take: &Take, class: &str) -> TakeGapSummary {
+    let mut known = Vec::new();
+    let mut unknown = 0;
+    for i in &take.inputs {
+        if let EngineInput::Observed(s) = i {
+            match PoseModel::feature(s, Feature::IndexThumbGap).value {
+                Availability::Known(g) => known.push(g as f64),
+                Availability::Unknown(_) => unknown += 1,
+            }
+        }
+    }
+    let (min_gap, after) = match known.iter().cloned().enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) {
+        Some((i, m)) => (Some(m), known[i..].iter().cloned().reduce(f64::max)),
+        None => (None, None),
+    };
+    TakeGapSummary { take_id: take.header.take_id.clone(), class: class.into(), known_samples: known.len(), unknown_samples: unknown, min_gap_m: min_gap, max_gap_after_min_m: after }
+}
+
+/// `load` returns the raw take for a manifest entry. Only Fit-partition takes are read.
+pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy, load: &dyn Fn(&str) -> Result<Take, String>) -> Result<FitOutcome, String> {
+    let mut pos = Vec::new();
+    let mut neg = Vec::new();
+    let mut unobservable = Vec::new();
+    for e in dataset.entries(Partition::Fit) {
+        let take = load(&e.take_id)?;
+        let (is_pos, class) = match &e.intended {
+            IntendedClass::Gesture { gesture, count } if gesture == "index_pinch" && *count >= 1 => (true, "positive"),
+            IntendedClass::Negative { .. } => (false, "negative"),
+            _ => continue,
+        };
+        let s = gap_summary(&take, class);
+        if s.min_gap_m.is_none() {
+            unobservable.push(e.take_id.clone());
+            continue;
+        }
+        if is_pos { pos.push(s) } else { neg.push(s) }
+    }
+    let mut per_take: Vec<TakeGapSummary> = pos.iter().chain(neg.iter()).cloned().collect();
+    per_take.sort_by(|a, b| a.take_id.cmp(&b.take_id));
+    if !unobservable.is_empty() && pos.is_empty() && neg.is_empty() {
+        return Ok(FitOutcome::Unobservable { takes: unobservable });
+    }
+    let mut reasons = Vec::new();
+    if pos.len() < policy.min_positive_takes {
+        reasons.push(format!("need ≥{} confirmed pinch takes in Fit, have {}", policy.min_positive_takes, pos.len()));
+    }
+    if neg.len() < policy.min_negative_takes {
+        reasons.push(format!("need ≥{} confirmed negative takes in Fit, have {}", policy.min_negative_takes, neg.len()));
+    }
+    if !reasons.is_empty() {
+        return Ok(FitOutcome::InsufficientEvidence { reasons, per_take });
+    }
+    let p_worst = pos.iter().filter_map(|s| s.min_gap_m).fold(f64::MIN, f64::max);
+    let n_closest = neg.iter().filter_map(|s| s.min_gap_m).fold(f64::MAX, f64::min);
+    if p_worst + policy.min_separation_m > n_closest {
+        return Ok(FitOutcome::ConflictingIntents {
+            positives: pos.iter().filter(|s| s.min_gap_m.unwrap() + policy.min_separation_m > n_closest).map(|s| s.take_id.clone()).collect(),
+            negatives: neg.iter().filter(|s| s.min_gap_m.unwrap() < p_worst + policy.min_separation_m).map(|s| s.take_id.clone()).collect(),
+            detail: format!(
+                "worst pinch reached {:.1} mm but a negative reached {:.1} mm (need {:.1} mm clearance): the gap alone cannot separate these intents; record clearer examples or use a different recipe/context",
+                p_worst * 1e3, n_closest * 1e3, policy.min_separation_m * 1e3
+            ),
+            per_take,
+        });
+    }
+    let enter_d = baseline.parameter(ids::PINCH_GAP_ENTER).unwrap().clone();
+    let exit_d = baseline.parameter(ids::PINCH_GAP_EXIT).unwrap().clone();
+    let base_enter = enter_d.current;
+    let lo = (p_worst).max(enter_d.min).max(base_enter - policy.max_change_m);
+    let hi = (n_closest).min(enter_d.max).min(base_enter + policy.max_change_m);
+    if lo >= hi {
+        return Ok(FitOutcome::InsufficientEvidence {
+            reasons: vec![format!("bounded range empty: separating band [{:.1}, {:.1}] mm lies outside ±{:.0} mm of baseline {:.1} mm", p_worst * 1e3, n_closest * 1e3, policy.max_change_m * 1e3, base_enter * 1e3)],
+            per_take,
+        });
+    }
+    // Deterministic fixed-budget grid: maximise the smaller clearance; tie → closer to baseline.
+    let mut best = (f64::MIN, f64::MAX, lo);
+    for k in 0..=policy.budget {
+        let x = lo + (hi - lo) * k as f64 / policy.budget as f64;
+        let clearance = (x - p_worst).min(n_closest - x);
+        let dist = (x - base_enter).abs();
+        if clearance > best.0 + 1e-12 || ((clearance - best.0).abs() <= 1e-12 && dist < best.1) {
+            best = (clearance, dist, x);
+        }
+    }
+    let enter = (best.2 * 10_000.0).round() / 10_000.0; // 0.1 mm resolution
+    let width = (exit_d.current - base_enter).max(0.002);
+    let exit = (enter + width).clamp(enter + 0.002, exit_d.max);
+    let mut explanation = vec![
+        format!("{} pinch takes: worst (largest) minimum gap {:.1} mm", pos.len(), p_worst * 1e3),
+        format!("{} negative takes: closest approach {:.1} mm", neg.len(), n_closest * 1e3),
+        format!("enter {:.1} mm leaves {:.1} mm clearance to both; exit keeps the baseline hysteresis width {:.1} mm", enter * 1e3, best.0 * 1e3, width * 1e3),
+    ];
+    for s in &pos {
+        if s.max_gap_after_min_m.unwrap_or(0.0) < exit {
+            explanation.push(format!("WARNING {}: no release above exit {:.1} mm observed after the pinch", s.take_id, exit * 1e3));
+        }
+    }
+    if !unobservable.is_empty() {
+        explanation.push(format!("ignored (gap never observable): {}", unobservable.join(", ")));
+    }
+    let mut values: BTreeMap<String, f64> = baseline.values().iter().map(|(k, v)| (k.0.clone(), *v)).collect();
+    values.insert(ids::PINCH_GAP_ENTER.into(), enter);
+    values.insert(ids::PINCH_GAP_EXIT.into(), exit);
+    // validate through the kernel (ranges + cross-constraints)
+    let typed: BTreeMap<ParameterId, f64> = values.iter().map(|(k, v)| (ParameterId(k.clone()), *v)).collect();
+    Profile::from_values(0, &typed).map_err(|e| e.to_string())?;
+    Ok(FitOutcome::Candidate {
+        changed: vec![
+            (ids::PINCH_GAP_ENTER.into(), base_enter, enter),
+            (ids::PINCH_GAP_EXIT.into(), exit_d.current, exit),
+        ],
+        values,
+        explanation,
+        per_take,
+        manifest_hash: dataset.manifest().hash.clone(),
+    })
+}

@@ -1,0 +1,332 @@
+//! Lab lifecycle tests over SYNTHETIC scripted takes (no renderer). They prove data-path
+//! invariants (labels, lineage, fit/validate/commit/undo, replay equality, activation), not
+//! human recognition quality.
+
+use gesture_lab::dataset::{self, AnnotationOrigin, IntendedClass};
+use gesture_lab::fit::FitOutcome;
+use gesture_lab::script;
+use gesture_lab::session::{CalibrationSession, TakeKind};
+use gesture_lab::store::{CommitRequest, ProfileStore, RevisionKind, StoreError};
+use gesture_lab::take::{self, Metadata, Partition, SourceFingerprint};
+use gesture_lab::validate::Verdict;
+use gesture_lab::{codec, replay};
+use hand_gestures::synthetic;
+use hand_gestures::*;
+use std::path::PathBuf;
+
+const TRACK: TrackKey = TrackKey { stream: StreamId(1), epoch: SourceEpoch(1), hand: HandId(1) };
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("gesture-lab-test-{}-{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn fingerprint() -> SourceFingerprint {
+    SourceFingerprint {
+        source_family: synthetic::FAMILY.into(),
+        hardware_model: Metadata::NotApplicable,
+        tracker_runtime: Metadata::NotApplicable,
+        firmware: Metadata::NotApplicable,
+        adapter_build: "test".into(),
+        joint_schema: "suis-26".into(),
+        metric_semantics: vec![],
+        coordinate_convention: "metres,+Y up assumed".into(),
+        time_semantics: "synthetic data time".into(),
+        mount_alignment: Metadata::NotApplicable,
+    }
+}
+
+struct Feeder {
+    t: f64,
+    obs: u64,
+}
+impl Feeder {
+    fn play(&mut self, s: &mut CalibrationSession, name: &str) {
+        let keys = script::script(name).unwrap();
+        let start = self.t;
+        let mut visible = true;
+        while self.t - start <= script::duration_ms(&keys) {
+            let mut batch = vec![];
+            match script::at(&keys, self.t - start) {
+                Some(p) => {
+                    self.obs += 1;
+                    batch.push(EngineInput::Observed(synthetic::sample(TRACK, Side::Right, self.obs, self.t, SpaceEpoch(1), p)));
+                    visible = true;
+                }
+                None if visible => {
+                    batch.push(EngineInput::Missing { track: TRACK, at: SampleTime((self.t * 1e6) as u64), reason: MissingReason::NotTracked });
+                    visible = false;
+                }
+                None => {}
+            }
+            batch.push(EngineInput::Tick(SampleTime((self.t * 1e6) as u64)));
+            s.ingest(&batch);
+            self.t += 11.0;
+        }
+    }
+    fn take(&mut self, s: &mut CalibrationSession, kind: TakeKind, name: &str) {
+        s.begin_take(kind);
+        self.play(s, name);
+        s.end_take();
+    }
+}
+
+fn session(dir: &std::path::Path) -> CalibrationSession {
+    CalibrationSession::open(dir, "taylor-local", "s1", fingerprint()).unwrap()
+}
+
+fn record_standard(s: &mut CalibrationSession, f: &mut Feeder) {
+    f.take(s, TakeKind::FitPinch, "pinch");
+    f.take(s, TakeKind::FitPinch, "pinch");
+    f.take(s, TakeKind::FitNegative, "near-miss");
+    f.take(s, TakeKind::HeldOutPinch, "pinch");
+    f.take(s, TakeKind::HeldOutPinch, "pinch");
+    f.take(s, TakeKind::HeldOutNegative, "near-miss");
+}
+
+#[test]
+fn full_lifecycle_capture_confirm_fit_validate_commit_undo_reload() {
+    let dir = tmp("lifecycle");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    record_standard(&mut s, &mut f);
+    assert_eq!(take::list_takes(&dir).len(), 6);
+
+    // Prompt-suggested labels are not truth: fitting without confirmation is refused.
+    s.fit();
+    assert!(matches!(s.last_fit(), Some(FitOutcome::InsufficientEvidence { .. })), "{:?}", s.last_fit());
+
+    s.confirm_labels();
+    s.fit();
+    let Some(FitOutcome::Candidate { changed, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
+    let enter = changed[0].2;
+    assert!((0.0095..0.031).contains(&enter), "fitted enter {enter}");
+    assert_eq!(s.draft_values()[ids::PINCH_GAP_ENTER], enter);
+
+    // Commit before validation is refused.
+    s.commit();
+    assert_eq!(s.store().head().unwrap(), 0);
+
+    s.validate();
+    let r = s.last_validation().unwrap().clone();
+    assert_eq!(r.verdict, Verdict::Passed, "{r:#?}");
+    assert_eq!((r.positive_takes, r.recalled, r.false_events), (2, 2, 0));
+
+    // Changing the draft after validation invalidates commit.
+    s.set_param(ids::PALM_UP_HOLD_MS, 350.0);
+    s.commit();
+    assert_eq!(s.store().head().unwrap(), 0, "draft changed since validation");
+    s.set_param(ids::PALM_UP_HOLD_MS, 300.0);
+    s.validate();
+    s.commit();
+    assert_eq!(s.store().head().unwrap(), 1);
+    assert!(s.store().active().is_none(), "commit is not activation");
+
+    // Reload from disk in a new session: HEAD and values persist.
+    drop(s);
+    let mut s2 = session(&dir);
+    let (p, h) = s2.store().load_head_profile().unwrap();
+    assert_eq!(h, 1);
+    assert_eq!(p.value(ids::PINCH_GAP_ENTER), enter);
+
+    // Second accepted revision via advanced dial, then undo restores revision 1's values.
+    s2.set_param(ids::PALM_UP_HOLD_MS, 450.0);
+    s2.validate();
+    s2.commit();
+    assert_eq!(s2.store().head().unwrap(), 2);
+    s2.undo();
+    let st = s2.store();
+    assert_eq!(st.head().unwrap(), 3);
+    let r3 = st.revision(3).unwrap();
+    assert_eq!(r3.kind, RevisionKind::Restore { restored_from: 1 });
+    assert_eq!(r3.values, st.revision(1).unwrap().values);
+    assert_eq!(st.history().unwrap().len(), 3, "history is append-only");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn every_take_replays_to_exactly_the_live_event_log() {
+    let dir = tmp("replay");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    record_standard(&mut s, &mut f);
+    f.take(&mut s, TakeKind::FitPinch, "pinch-dropout");
+    f.take(&mut s, TakeKind::FitNegative, "palm-up-hold");
+    let mut total = 0;
+    for id in take::list_takes(&dir) {
+        let t = take::load_take(&dir, &id).unwrap();
+        let c = replay::compare_with_live(&t).unwrap();
+        assert!(c.equal, "{c:?}");
+        total += c.live_events;
+    }
+    assert!(total > 0);
+    // pinch-dropout: the live log shows a TrackingLost cancellation, never an Ended
+    let last_pinch = take::list_takes(&dir).into_iter().rev().nth(1).unwrap();
+    let t = take::load_take(&dir, &last_pinch).unwrap();
+    let tr: Vec<&str> = t.live_events.iter().filter(|e| e.gesture == "index_pinch").map(|e| e.transition.as_str()).collect();
+    assert_eq!(tr, vec!["started", "completed", "cancelled:trackinglost"], "{tr:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn tampered_raw_take_is_detected() {
+    let dir = tmp("tamper");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    let id = take::list_takes(&dir).pop().unwrap();
+    let p = dir.join("takes").join(&id).join("inputs.jsonl");
+    let mut text = std::fs::read_to_string(&p).unwrap();
+    text.push_str(&text.lines().last().unwrap().to_string());
+    text.push('\n');
+    std::fs::write(&p, text).unwrap();
+    assert!(take::load_take(&dir, &id).unwrap_err().contains("hash mismatch"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn lineage_leak_across_partitions_is_rejected() {
+    let dir = tmp("lineage");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
+    let ids_: Vec<String> = take::list_takes(&dir);
+    let headers: Vec<_> = ids_.iter().map(|i| take::load_take(&dir, i).unwrap()).map(|t| (t.header, t.seal.inputs_hash)).collect();
+    // Pretend the held-out take was derived from the fit take (same lineage root).
+    let mut forged = headers.clone();
+    forged[1].0.lineage_root = forged[0].0.lineage_root.clone();
+    match dataset::freeze(&dir, &forged) {
+        Err(dataset::DatasetError::LineageLeak { partitions, .. }) => assert_eq!(partitions.len(), 2),
+        other => panic!("expected leak, got {other:?}"),
+    }
+    assert!(dataset::freeze(&dir, &headers).is_ok());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn inseparable_examples_report_conflict_instead_of_a_threshold() {
+    let dir = tmp("conflict");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    f.take(&mut s, TakeKind::FitPinch, "deep-near-miss"); // labelled pinch, only reaches 22 mm
+    f.take(&mut s, TakeKind::FitNegative, "deep-near-miss"); // the same motion labelled negative
+    s.confirm_labels();
+    s.fit();
+    assert!(matches!(s.last_fit(), Some(FitOutcome::ConflictingIntents { .. })), "{:?}", s.last_fit());
+    assert_eq!(s.draft_values()[ids::PINCH_GAP_ENTER], 0.025, "draft untouched");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn failed_validation_retires_viewed_takes_and_requires_fresh_ones() {
+    let dir = tmp("retire");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
+    f.take(&mut s, TakeKind::HeldOutNegative, "deep-near-miss"); // starter 25 mm admits 22 mm
+    s.confirm_labels();
+    s.validate();
+    let r = s.last_validation().unwrap();
+    assert!(matches!(r.verdict, Verdict::Failed(_)), "{r:#?}");
+    assert_eq!(r.false_events, 1);
+    for id in take::list_takes(&dir) {
+        assert_eq!(dataset::latest_assignment(&dir, &id).unwrap().partition, Partition::Development);
+    }
+    s.validate();
+    assert!(matches!(s.last_validation().unwrap().verdict, Verdict::InsufficientEvidence(_)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn excluded_and_unconfirmed_takes_never_enter_the_dataset() {
+    let dir = tmp("exclude");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    s.confirm_labels();
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    s.exclude_last("tracking glitch");
+    f.take(&mut s, TakeKind::FitNegative, "rest"); // left unconfirmed
+    let headers: Vec<_> = take::list_takes(&dir).iter().map(|i| take::load_take(&dir, i).unwrap()).map(|t| (t.header, t.seal.inputs_hash)).collect();
+    let ds = dataset::freeze(&dir, &headers).unwrap();
+    assert_eq!(ds.manifest().entries.len(), 1);
+    let reasons: Vec<&str> = ds.manifest().left_out.iter().map(|(_, r)| r.as_str()).collect();
+    assert!(reasons.iter().any(|r| r.starts_with("excluded")));
+    assert!(reasons.iter().any(|r| r.contains("not confirmed")));
+    // the exclusion is a new label revision; the prompt label is still in the log
+    let id = &take::list_takes(&dir)[1];
+    let log = dataset::annotations(&dir, id);
+    assert_eq!(log.len(), 2);
+    assert!(matches!(log[1].intended, IntendedClass::Exclude { .. }));
+    assert_eq!(log[0].origin, AnnotationOrigin::PromptSuggested);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn store_compare_and_swap_rejects_stale_writer() {
+    let dir = tmp("cas");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    record_standard(&mut s, &mut f);
+    s.confirm_labels();
+    s.validate();
+    s.commit();
+    assert_eq!(s.store().head().unwrap(), 1);
+    let mut other = ProfileStore::open(&dir, "taylor-local").unwrap();
+    let err = other.commit(0, CommitRequest::RestoreAccepted(1), &fingerprint()).unwrap_err();
+    assert_eq!(err, StoreError::RevisionConflict { expected: 0, actual: 1 });
+    assert_eq!(other.head().unwrap(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn activation_during_a_held_pinch_does_not_fire_until_fresh_release() {
+    let dir = tmp("activate");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    record_standard(&mut s, &mut f);
+    s.confirm_labels();
+    s.validate();
+    s.commit();
+    // hold a pinch, activate mid-hold
+    let hold = synthetic::PoseParams { pinch_gap_m: 0.009, ..synthetic::PoseParams::RELAXED };
+    for _ in 0..20 {
+        f.obs += 1;
+        s.ingest(&[EngineInput::Observed(synthetic::sample(TRACK, Side::Right, f.obs, f.t, SpaceEpoch(1), hold))]);
+        f.t += 10.0;
+    }
+    let before = s.preview_events().len();
+    s.activate_head(SampleTime((f.t * 1e6) as u64));
+    assert!(s.store().active().is_some());
+    let after_activate: Vec<_> = s.preview_events()[before..].iter().map(|e| e.transition).collect();
+    assert_eq!(after_activate, vec![GestureTransition::Cancelled(Cancellation::ProfileChanged)]);
+    let mark = s.preview_events().len();
+    for _ in 0..30 {
+        f.t += 10.0;
+        f.obs += 1;
+        s.ingest(&[EngineInput::Observed(synthetic::sample(TRACK, Side::Right, f.obs, f.t, SpaceEpoch(1), hold))]);
+    }
+    assert_eq!(s.preview_events().len(), mark, "still held: no Started under the new profile");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn codec_preserves_missing_versus_zero() {
+    let base = || HandSample::builder(TRACK, Side::Left, ObservationId(3), SampleTime(5), SpaceEpoch(2), synthetic::provenance());
+    let s = base()
+        .joint(JointId::Tip(Finger::Thumb), Availability::Unknown(MissingReason::Occluded))
+        .native(NativeMetric::PinchStrength, Availability::Known(0.0))
+        .native(NativeMetric::GrabStrength, Availability::Unknown(MissingReason::NotPublished))
+        .build()
+        .unwrap();
+    let back = codec::dto_to_sample(&codec::sample_to_dto(&s)).unwrap();
+    assert_eq!(back, s);
+    assert_eq!(back.native(NativeMetric::PinchStrength), Availability::Known(0.0));
+    assert_eq!(back.native(NativeMetric::GrabStrength), Availability::Unknown(MissingReason::NotPublished));
+    assert_eq!(back.up(), Availability::Unknown(MissingReason::NoContext));
+}
