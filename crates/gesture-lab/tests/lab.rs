@@ -1315,3 +1315,192 @@ fn take_cards_mirror_the_review_rows_and_set_target_is_idempotent() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ------------------------------- guided flow (milestone 7) -------------------------------
+
+impl Feeder {
+    fn guided(&mut self, s: &mut CalibrationSession, near_miss: bool, script_name: &str) {
+        s.begin_guided_take(near_miss);
+        self.play(s, script_name);
+        s.end_guided_take();
+    }
+}
+
+#[test]
+fn guided_flow_splits_at_record_time_fits_itself_and_saves_in_one_step() {
+    use gesture_lab::session::{CardVerdict, SaveOutcome};
+    let dir = tmp("guided");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    // Save before teaching says what's missing, in words, and saves nothing
+    s.save();
+    assert!(
+        matches!(
+            s.save_outcome(),
+            Some(SaveOutcome::Problem { more: (2, 1), .. })
+        ),
+        "{:?}",
+        s.save_outcome()
+    );
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, false, "pinch");
+    assert!(s.last_fit().is_none(), "no fit before a near-miss exists");
+    f.guided(&mut s, true, "near-miss");
+    // labels confirmed by intent, fit ran by itself, all three were fit takes
+    assert!(
+        matches!(s.last_fit(), Some(FitOutcome::Candidate { .. })),
+        "{:?}",
+        s.last_fit()
+    );
+    assert_eq!(s.pool_counts(), (2, 1, 0, 0));
+    let cards = s.take_cards();
+    assert!(
+        cards
+            .iter()
+            .all(|c| c.label == gesture_lab::session::LabelState::Confirmed)
+    );
+    let ann = dataset::latest_annotation(&dir, &cards[0].full_id).unwrap();
+    assert!(ann.reason.contains("recording intent"), "{}", ann.reason);
+    assert_eq!(
+        s.card_verdict(&cards[0]),
+        CardVerdict::Ignored,
+        "the near-miss is ignored"
+    );
+    assert_eq!(s.card_verdict(&cards[1]), CardVerdict::Seen);
+    // the next takes become untouched checks (decided before recording) and show no verdict
+    s.save();
+    assert!(matches!(
+        s.save_outcome(),
+        Some(SaveOutcome::Problem { more: (2, 1), .. })
+    ));
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, true, "near-miss");
+    assert_eq!(s.pool_counts(), (2, 1, 2, 1));
+    assert_eq!(s.card_verdict(&s.take_cards()[0]), CardVerdict::Check);
+    // one Save: validated on the checks, committed and activated
+    s.save();
+    assert_eq!(
+        s.save_outcome(),
+        Some(&SaveOutcome::Saved { revision: 1 }),
+        "{:?}",
+        s.messages.last()
+    );
+    assert_eq!(s.store().active().map(|a| a.revision), Some(1));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_failed_save_retires_its_checks_and_check_takes_cannot_be_discarded_to_rig_it() {
+    use gesture_lab::session::{SaveFix, SaveOutcome};
+    let dir = tmp("guided-fail");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, true, "near-miss");
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, false, "pinch");
+    // a "near-miss" check take that is really a pinch: the check must fail on it
+    f.guided(&mut s, true, "pinch");
+    let bad = s.take_cards()[0].full_id.clone();
+    // discarding that check take to dodge the failure is refused
+    assert!(!s.discard_take(&bad), "check takes are not discardable");
+    s.save();
+    let Some(SaveOutcome::Problem {
+        headline,
+        fix,
+        more,
+    }) = s.save_outcome().cloned()
+    else {
+        panic!("{:?}", s.save_outcome())
+    };
+    assert_eq!(fix, Some(SaveFix::Tighten), "{headline}");
+    assert!(
+        headline.contains("near-miss") && headline.contains("pinch"),
+        "{headline}"
+    );
+    assert_eq!(more, (2, 1));
+    assert_eq!(s.store().head().unwrap_or(0), 0, "nothing saved");
+    // its checks were viewed: they are no longer fresh, so new takes become checks again
+    assert_eq!(s.pool_counts().2 + s.pool_counts().3, 0);
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, true, "near-miss");
+    assert_eq!(s.pool_counts(), (2, 1, 2, 1));
+    s.save();
+    assert!(
+        matches!(s.save_outcome(), Some(SaveOutcome::Saved { .. })),
+        "{:?}",
+        s.save_outcome()
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_manual_nudge_survives_new_takes_until_refit() {
+    let dir = tmp("guided-pin");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, false, "pinch");
+    f.guided(&mut s, true, "near-miss");
+    let fitted = s.draft_values()[ids::PINCH_GAP_ENTER];
+    s.nudge(ids::PINCH_GAP_ENTER, 0.012);
+    assert!(s.pinned());
+    f.guided(&mut s, false, "pinch");
+    assert_eq!(
+        s.draft_values()[ids::PINCH_GAP_ENTER],
+        0.012,
+        "a new take does not undo the nudge"
+    );
+    s.refit();
+    assert!(!s.pinned());
+    assert!((s.draft_values()[ids::PINCH_GAP_ENTER] - fitted).abs() < 0.003);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_draft_preview_engine_follows_the_draft_immediately() {
+    let dir = tmp("guided-preview");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    // a held pinch is recognised with the starter draft…
+    let pose = synthetic::PoseParams {
+        pinch_gap_m: 0.020,
+        ..synthetic::PoseParams::RELAXED
+    };
+    let frame = |s: &mut CalibrationSession, f: &mut Feeder| {
+        f.obs += 1;
+        f.t += 11.0;
+        let i = EngineInput::Observed(synthetic::sample(
+            TRACK,
+            Side::Right,
+            f.obs,
+            f.t,
+            SpaceEpoch(1),
+            pose,
+        ));
+        s.preview_draft(&[i]).unwrap()
+    };
+    let active = |fr: &RecognitionFrame| {
+        fr.latches
+            .iter()
+            .any(|l| l.pose == ids::INDEX_PINCH && l.latch == PoseLatch::Active)
+    };
+    let mut last = frame(&mut s, &mut f);
+    for _ in 0..5 {
+        last = frame(&mut s, &mut f);
+    }
+    assert!(
+        active(&last),
+        "20 mm gap pinches under the 25 mm starter enter"
+    );
+    // …and a nudge to 15 mm turns the same hand off at once
+    s.nudge(ids::PINCH_GAP_ENTER, 0.015);
+    for _ in 0..5 {
+        last = frame(&mut s, &mut f);
+    }
+    assert!(!active(&last), "the preview uses the nudged draft");
+    std::fs::remove_dir_all(&dir).ok();
+}

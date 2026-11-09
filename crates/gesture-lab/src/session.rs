@@ -140,6 +140,15 @@ pub struct TakeCard {
     /// alignment, or peak fingertip spread (m)
     pub value: Option<f64>,
     pub completions: usize,
+    /// full take id (`take-0003-<session>`)
+    pub full_id: String,
+    /// more than a quarter of the take's samples had no usable hand (a threshold-free reason
+    /// a check take may be discarded for)
+    pub tracking_dropout: bool,
+    /// a check (held-out) take no validation has looked at yet
+    pub fresh_check: bool,
+    /// in the Fit partition (what fits learn from; retired checks are not)
+    pub fit_take: bool,
 }
 impl TakeCard {
     pub fn negative(&self) -> bool {
@@ -216,6 +225,13 @@ pub struct CalibrationSession {
     /// gesture the ghost, fit and validation focus on
     target: String,
     pending_ranges: Option<PendingRanges>,
+    /// guided flow: a manual nudge pins the target's threshold until Re-fit
+    pinned: bool,
+    /// guided flow: the outcome of the last Save (None = not tried since the last change)
+    save_outcome: Option<SaveOutcome>,
+    /// guided flow: an engine on the DRAFT profile, fed the same live inputs, so "Try" shows
+    /// what the thresholds being tuned would detect (rebuilt whenever the draft changes)
+    draft_engine: Option<(String, Engine)>,
     /// Review rows are derived from disk; rebuilt only after take/label/split changes.
     review_cache: std::cell::RefCell<Option<(Vec<String>, Vec<TakeCard>)>>,
 }
@@ -254,6 +270,9 @@ impl CalibrationSession {
             target: "index_pinch".into(),
             pending_ranges: None,
             review_cache: std::cell::RefCell::new(None),
+            pinned: false,
+            save_outcome: None,
+            draft_engine: None,
         };
         s.revalidate_draft();
         let draft_hash = s.draft_profile().map(|p| p.definition_hash().to_string());
@@ -496,6 +515,7 @@ impl CalibrationSession {
     fn review_uncached(&self) -> (Vec<String>, Vec<TakeCard>) {
         let mut rows = Vec::new();
         let mut cards = Vec::new();
+        let viewed = self.viewed_takes();
         for id in take::list_takes(&self.data).iter().rev() {
             let Ok(t) = take::load_take(&self.data, id) else {
                 continue;
@@ -544,6 +564,18 @@ impl CalibrationSession {
                 ranges: ann.as_ref().map(|a| a.intervals.len()).unwrap_or(0),
                 value,
                 completions,
+                full_id: id.clone(),
+                tracking_dropout: {
+                    let total = g.known_samples + g.unknown_samples;
+                    total == 0 || g.unknown_samples * 4 > total
+                },
+                fit_take: assignment
+                    .as_ref()
+                    .is_some_and(|a| a.partition == Partition::Fit),
+                fresh_check: assignment
+                    .as_ref()
+                    .is_some_and(|a| a.partition == Partition::SealedValidation)
+                    && !viewed.contains_key(id),
             });
             if rows.len() >= 8 {
                 continue;
@@ -933,6 +965,11 @@ impl CalibrationSession {
     }
 
     pub fn validate(&mut self) {
+        self.validate_for(None)
+    }
+    /// `force`: a gesture that must be validated even when the candidate leaves it at the
+    /// head's values (the guided Save always checks the gesture being tuned).
+    fn validate_for(&mut self, force: Option<&str>) {
         self.invalidate();
         let Some(candidate) = self.draft_profile() else {
             self.say("draft invalid; cannot validate");
@@ -959,6 +996,11 @@ impl CalibrationSession {
                 .filter(|g| ds.entries(Partition::SealedValidation).any(|e| matches!(&e.intended, IntendedClass::Gesture { gesture, .. } if gesture == *g)))
                 .map(|g| g.to_string())
                 .collect();
+        }
+        if let Some(g) = force
+            && !required.iter().any(|r| r == g)
+        {
+            required.push(g.to_string());
         }
         let res = validate::validate(
             &candidate,
@@ -1097,6 +1139,11 @@ impl CalibrationSession {
             return;
         }
         self.target = target.into();
+        // a fit, a check result and a manual pin belong to the gesture they were made for
+        self.last_fit = None;
+        self.last_validation = None;
+        self.save_outcome = None;
+        self.pinned = false;
         self.guidance.off();
         self.personal_ghost = None;
         self.say(format!(
@@ -1225,5 +1272,518 @@ impl CalibrationSession {
         self.revalidate_draft();
         self.last_validation = None;
         let _ = self.store.save_draft(&self.draft);
+    }
+}
+
+// ------------------------------- guided flow (milestone 7) -------------------------------
+//
+// The person sees Pick → Teach → Try → Save. Under the hood the old pipeline stays intact:
+// takes still get a fit or a check (held-out) partition, labels are still annotations, fits
+// are bounded recipes, Save still validates on untouched held-out takes before committing,
+// and activation still writes the shared record. What changed is who presses which button.
+
+/// What the person sees about one take in Teach.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardVerdict {
+    /// a fit example the current thresholds recognise
+    Seen,
+    /// a fit example the current thresholds would miss
+    Missed,
+    /// a fit near-miss the current thresholds ignore
+    Ignored,
+    /// a fit near-miss the current thresholds would fire on
+    WouldFire,
+    /// a fit example far from the person's other examples (outlier): worth discarding
+    Odd,
+    /// a check take: no verdict is shown (it must stay untouched until Save checks it)
+    Check,
+    /// tracking dropped for much of the take (threshold-free; any take may be discarded)
+    TrackingDropped,
+    /// discarded (excluded)
+    Discarded,
+    /// not enough data to say
+    Unknown,
+}
+
+/// Plain-words result of the guided Save.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SaveOutcome {
+    Saved {
+        revision: u64,
+    },
+    /// nothing was saved; `headline` says why in plain words, `fix` is the one action that
+    /// helps, `more` lists the fresh takes still needed (examples, near-misses)
+    Problem {
+        headline: String,
+        fix: Option<SaveFix>,
+        more: (usize, usize),
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveFix {
+    /// make the threshold stricter (fewer false triggers)
+    Tighten,
+    /// make the threshold more lenient (fewer misses)
+    Loosen,
+    /// record fresh takes to check against
+    RecordChecks,
+}
+
+/// "2 pinches", "1 near-miss": counts in words for the guided flow.
+pub fn count_of(n: usize, noun: &str) -> String {
+    let plural = match noun {
+        "pinch" => "pinches",
+        "near-miss" => "near-misses",
+        "palm-up" => "palm-ups",
+        "open hand" => "open hands",
+        other => return format!("{n} {other}{}", if n == 1 { "" } else { "s" }),
+    };
+    format!("{n} {}", if n == 1 { noun } else { plural })
+}
+
+/// Takes needed per pool before the guided flow fits and before Save can check.
+pub const NEED_FIT: (usize, usize) = (2, 1);
+pub const NEED_CHECK: (usize, usize) = (2, 1);
+
+impl CalibrationSession {
+    fn noun(&self) -> &'static str {
+        match self.target.as_str() {
+            "palm_up_hold" => "palm-up",
+            t if t == fit::OPEN_HAND => "open hand",
+            _ => "pinch",
+        }
+    }
+
+    /// (fit examples, fit near-misses, fresh check examples, fresh check near-misses) for the
+    /// current target, ignoring discarded takes.
+    pub fn pool_counts(&self) -> (usize, usize, usize, usize) {
+        let cards = self.take_cards();
+        let t = self.target.as_str();
+        let pos = |c: &&TakeCard| c.counts() && c.gesture == t;
+        let neg = |c: &&TakeCard| c.counts() && c.negative();
+        let fit = |c: &&TakeCard| c.fit_take;
+        (
+            cards.iter().filter(|c| pos(c) && fit(c)).count(),
+            cards.iter().filter(|c| neg(c) && fit(c)).count(),
+            cards.iter().filter(|c| pos(c) && c.fresh_check).count(),
+            cards.iter().filter(|c| neg(c) && c.fresh_check).count(),
+        )
+    }
+
+    /// Start a take in the guided flow. Whether it becomes a fit take or an untouched check
+    /// take is decided HERE, from the counts, before any data exists: never reassigned later.
+    /// Fit first (it needs examples to propose thresholds), then fresh checks, then alternate.
+    pub fn begin_guided_take(&mut self, near_miss: bool) {
+        let (fp, fneg, cp, cneg) = self.pool_counts();
+        let check = if near_miss {
+            fneg >= NEED_FIT.1 && (cneg < NEED_CHECK.1 || fneg > cneg)
+        } else {
+            fp >= NEED_FIT.0 && (cp < NEED_CHECK.0 || fp > cp)
+        };
+        let kind = match (self.target.as_str(), near_miss, check) {
+            (_, true, false) => TakeKind::FitNegative,
+            (_, true, true) => TakeKind::HeldOutNegative,
+            ("palm_up_hold", false, false) => TakeKind::FitPalmUp,
+            ("palm_up_hold", false, true) => TakeKind::HeldOutPalmUp,
+            (t, false, false) if t == fit::OPEN_HAND => TakeKind::FitOpenHand,
+            (t, false, true) if t == fit::OPEN_HAND => TakeKind::HeldOutOpenHand,
+            (_, false, false) => TakeKind::FitPinch,
+            (_, false, true) => TakeKind::HeldOutPinch,
+        };
+        self.log("guided_take", json!({"near_miss": near_miss, "role": if check { "check" } else { "fit" }, "kind": kind.label()}));
+        self.begin_take(kind);
+    }
+
+    /// Stop a guided take: seal it, confirm its label by the intent the person chose (and
+    /// say so on the annotation), and re-fit automatically unless the threshold is pinned.
+    pub fn end_guided_take(&mut self) {
+        let id = self
+            .recording
+            .as_ref()
+            .map(|r| r.writer.header().take_id.clone());
+        self.end_take();
+        let Some(id) = id else { return };
+        self.confirm_by_intent(&id);
+        self.save_outcome = None;
+        self.auto_fit();
+    }
+
+    fn confirm_by_intent(&mut self, id: &str) {
+        self.invalidate();
+        let Some(a) = dataset::latest_annotation(&self.data, id) else {
+            return;
+        };
+        if !matches!(a.origin, AnnotationOrigin::PromptSuggested) {
+            return;
+        }
+        let _ = dataset::add_annotation_with_intervals(
+            &self.data,
+            id,
+            a.intended.clone(),
+            AnnotationOrigin::UserConfirmed {
+                annotator: self.user.clone(),
+            },
+            a.prompt.clone(),
+            "confirmed by recording intent (guided flow): the person chose this take's button and kept the take; one poke discards it",
+            a.intervals.clone(),
+        );
+        self.log(
+            "labels_confirmed",
+            json!({"count": 1, "take": id, "by": "record intent"}),
+        );
+    }
+
+    /// Discard one take (an exclusion: the raw data stays, it never reaches fit or checks).
+    /// Check takes may only be discarded for a threshold-free reason (tracking dropped), so
+    /// nobody can delete the check takes that would fail a Save.
+    pub fn discard_take(&mut self, full_id: &str) -> bool {
+        let Some(card) = self.take_cards().into_iter().find(|c| c.full_id == full_id) else {
+            return false;
+        };
+        if card.held_out && !card.tracking_dropout {
+            self.say(format!(
+                "{}: check takes stay as recorded (only a tracking dropout can be discarded)",
+                card.id
+            ));
+            self.log(
+                "take_discard_refused",
+                json!({"take": full_id, "reason": "check take"}),
+            );
+            return false;
+        }
+        let prompt = dataset::latest_annotation(&self.data, full_id)
+            .map(|a| a.prompt)
+            .unwrap_or(PromptCondition::NaturalNoCue);
+        let reason = if card.tracking_dropout {
+            "discarded: tracking dropped"
+        } else {
+            "discarded in Teach"
+        };
+        let _ = dataset::add_annotation(
+            &self.data,
+            full_id,
+            IntendedClass::Exclude {
+                reason: reason.into(),
+            },
+            AnnotationOrigin::UserConfirmed {
+                annotator: self.user.clone(),
+            },
+            prompt,
+            reason,
+        );
+        self.invalidate();
+        self.say(format!("discarded {}", card.id));
+        self.log("take_excluded", json!({"take": full_id, "reason": reason}));
+        self.save_outcome = None;
+        self.auto_fit();
+        true
+    }
+
+    /// Fit automatically once there are enough fit takes, unless a manual nudge pinned it.
+    fn auto_fit(&mut self) {
+        let (fp, fneg, _, _) = self.pool_counts();
+        if self.pinned || fp < NEED_FIT.0 || fneg < NEED_FIT.1 {
+            return;
+        }
+        self.fit();
+    }
+
+    /// Re-fit from the takes, dropping any manual nudge.
+    pub fn refit(&mut self) {
+        self.pinned = false;
+        self.save_outcome = None;
+        self.log("refit", json!({"target": self.target}));
+        self.fit();
+    }
+
+    /// A manual nudge from the Try step: applied to the draft and pinned until Re-fit.
+    pub fn nudge(&mut self, id: &str, value: f64) {
+        self.set_param(id, value);
+        if !self.pinned {
+            self.pinned = true;
+            self.log("pinned", json!({"param": id}));
+        }
+        self.save_outcome = None;
+    }
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+    pub fn save_outcome(&self) -> Option<&SaveOutcome> {
+        self.save_outcome.as_ref()
+    }
+
+    /// The target's (enter, exit) draft parameter ids and whether passing means "at most".
+    pub fn target_params(&self) -> (&'static str, &'static str, bool) {
+        use hand_gestures::ids;
+        match self.target.as_str() {
+            "palm_up_hold" => (ids::PALM_UP_ENTER, ids::PALM_UP_EXIT, false),
+            t if t == fit::OPEN_HAND => (ids::OPEN_SPREAD_ENTER, ids::OPEN_SPREAD_EXIT, false),
+            _ => (ids::PINCH_GAP_ENTER, ids::PINCH_GAP_EXIT, true),
+        }
+    }
+
+    /// What Teach shows for a take, judged against the CURRENT draft (fit takes only).
+    pub fn card_verdict(&self, c: &TakeCard) -> CardVerdict {
+        if !c.counts() {
+            return CardVerdict::Discarded;
+        }
+        if c.tracking_dropout {
+            return CardVerdict::TrackingDropped;
+        }
+        if !c.fit_take {
+            return CardVerdict::Check;
+        }
+        let (enter_id, _, at_most) = self.target_params();
+        let (Some(enter), Some(v)) = (self.draft.get(enter_id).copied(), c.value) else {
+            return CardVerdict::Unknown;
+        };
+        if c.gesture != self.target && !c.negative() {
+            return CardVerdict::Unknown;
+        }
+        let crosses = if at_most { v <= enter } else { v >= enter };
+        if c.negative() {
+            return if crosses {
+                CardVerdict::WouldFire
+            } else {
+                CardVerdict::Ignored
+            };
+        }
+        // outlier: far from the median of the person's other examples (robust spread)
+        let others: Vec<f64> = self
+            .take_cards()
+            .iter()
+            .filter(|o| {
+                o.full_id != c.full_id && o.counts() && o.fit_take && o.gesture == self.target
+            })
+            .filter_map(|o| o.value)
+            .collect();
+        if others.len() >= 2 {
+            let mut s = others.clone();
+            s.sort_by(f64::total_cmp);
+            let med = s[s.len() / 2];
+            let mut dev: Vec<f64> = s.iter().map(|x| (x - med).abs()).collect();
+            dev.sort_by(f64::total_cmp);
+            let mad = dev[dev.len() / 2];
+            let floor = if at_most {
+                0.004
+            } else if enter < 1.5 {
+                0.05
+            } else {
+                0.008
+            };
+            if (v - med).abs() > (4.0 * mad).max(floor) && !crosses {
+                return CardVerdict::Odd;
+            }
+        }
+        if crosses {
+            CardVerdict::Seen
+        } else {
+            CardVerdict::Missed
+        }
+    }
+
+    /// One button: check the draft on untouched check takes (the target gesture is always
+    /// checked), then commit and activate. Nothing is saved unless the check passes; a
+    /// failure comes back in plain words with the one fix that helps.
+    pub fn save(&mut self) {
+        if self.recording.is_some() {
+            self.say("stop the take first");
+            return;
+        }
+        let noun = self.noun();
+        let (fp, fneg, cp, cneg) = self.pool_counts();
+        let target = self.target.clone();
+        let problem = |headline: String, fix, more| SaveOutcome::Problem {
+            headline,
+            fix,
+            more,
+        };
+        if fp < NEED_FIT.0 || fneg < NEED_FIT.1 {
+            self.finish_save(problem(
+                format!(
+                    "Teach me first: {} more and {} more.",
+                    count_of(NEED_FIT.0.saturating_sub(fp), noun),
+                    count_of(NEED_FIT.1.saturating_sub(fneg), "near-miss")
+                ),
+                None,
+                (
+                    NEED_FIT.0.saturating_sub(fp),
+                    NEED_FIT.1.saturating_sub(fneg),
+                ),
+            ));
+            return;
+        }
+        if !self.pinned && !matches!(self.last_fit, Some(FitOutcome::Candidate { .. })) {
+            self.fit();
+        }
+        match &self.last_fit {
+            Some(FitOutcome::ConflictingIntents { .. }) if !self.pinned => {
+                self.finish_save(problem(
+                    format!("Your {noun} and your other poses look the same to the lab. Try it more clearly, like the demo, or nudge the threshold by hand in Try."),
+                    None,
+                    (0, 0),
+                ));
+                return;
+            }
+            Some(FitOutcome::InsufficientEvidence { reasons, .. }) if !self.pinned => {
+                let r = reasons.first().cloned().unwrap_or_default();
+                self.finish_save(problem(
+                    format!("Not enough to go on yet ({r}). Record a couple more."),
+                    None,
+                    (1, 1),
+                ));
+                return;
+            }
+            _ => {}
+        }
+        if cp < NEED_CHECK.0 || cneg < NEED_CHECK.1 {
+            let more = (
+                NEED_CHECK.0.saturating_sub(cp),
+                NEED_CHECK.1.saturating_sub(cneg),
+            );
+            self.finish_save(problem(
+                format!("To check it fairly I need fresh takes I haven't tuned on: {} more and {} more.", count_of(more.0, noun), count_of(more.1, "near-miss")),
+                Some(SaveFix::RecordChecks),
+                more,
+            ));
+            return;
+        }
+        self.validate_for(Some(&target));
+        let Some((report, validated)) = self.last_validation.clone() else {
+            self.finish_save(problem(
+                "The check could not run (see the Inspector).".into(),
+                None,
+                (0, 0),
+            ));
+            return;
+        };
+        match (&report.verdict, validated) {
+            (Verdict::Passed, Some(_)) => {
+                let before = self.store.head().unwrap_or(0);
+                self.commit();
+                let after = self.store.head().unwrap_or(0);
+                if after > before {
+                    self.activate_head();
+                    self.finish_save(SaveOutcome::Saved { revision: after });
+                } else {
+                    self.finish_save(problem(
+                        "Saving failed (see the Inspector).".into(),
+                        None,
+                        (0, 0),
+                    ));
+                }
+            }
+            (verdict, _) => {
+                let g = report.per_gesture.get(target.as_str()).cloned();
+                let failed = matches!(verdict, Verdict::Failed(_));
+                let retired = if failed {
+                    " I set those check takes aside; do 2 fresh ones and a near-miss, then Save."
+                } else {
+                    ""
+                };
+                let (headline, fix) = match g {
+                    Some(g) if g.false_events > 0 => (
+                        format!(
+                            "{} counted as a {noun}.{retired}",
+                            count_of(g.false_events as usize, "near-miss"),
+                        ),
+                        Some(SaveFix::Tighten),
+                    ),
+                    Some(g) if g.missed > 0 => (
+                        format!(
+                            "{} of {} weren't recognised.{retired}",
+                            g.missed,
+                            count_of(g.positive_takes, noun)
+                        ),
+                        Some(SaveFix::Loosen),
+                    ),
+                    Some(g) if g.duplicate_completions > 0 => (
+                        format!("One {noun} counted twice. Do one {noun} per take.{retired}"),
+                        Some(SaveFix::RecordChecks),
+                    ),
+                    _ => {
+                        let r = match verdict {
+                            Verdict::Failed(r) | Verdict::InsufficientEvidence(r) => r.join("; "),
+                            Verdict::Passed => "it changed something no check covers".into(),
+                        };
+                        (format!("Not saved: {r}"), Some(SaveFix::RecordChecks))
+                    }
+                };
+                let more = if failed { NEED_CHECK } else { (1, 1) };
+                self.finish_save(problem(headline, fix, more));
+            }
+        }
+    }
+
+    fn finish_save(&mut self, o: SaveOutcome) {
+        match &o {
+            SaveOutcome::Saved { revision } => self.say(format!(
+                "saved: {} is live for every app (revision {revision})",
+                self.noun()
+            )),
+            SaveOutcome::Problem { headline, .. } => self.say(format!("not saved: {headline}")),
+        }
+        self.log(
+            "save",
+            json!({"target": self.target, "outcome": format!("{o:?}")}),
+        );
+        self.save_outcome = Some(o);
+    }
+
+    /// Apply a Save fix that changes the threshold (stricter / more lenient), pinned.
+    pub fn apply_fix(&mut self, fix: SaveFix) {
+        let (enter_id, exit_id, at_most) = self.target_params();
+        let (Some(enter), Some(exit)) = (
+            self.draft.get(enter_id).copied(),
+            self.draft.get(exit_id).copied(),
+        ) else {
+            return;
+        };
+        let width = (exit - enter).abs().max(1e-4);
+        // a step of one hysteresis width; the exit keeps its distance from the enter
+        let step = match (fix, at_most) {
+            (SaveFix::Tighten, true) | (SaveFix::Loosen, false) => -width * 0.5,
+            (SaveFix::Loosen, true) | (SaveFix::Tighten, false) => width * 0.5,
+            (SaveFix::RecordChecks, _) => return,
+        };
+        let round = |v: f64| (v * 1e4).round() / 1e4;
+        // move exit first when loosening an at-most gate so the pair stays ordered
+        if (step > 0.0) == at_most {
+            self.set_param(exit_id, round(exit + step));
+            self.set_param(enter_id, round(enter + step));
+        } else {
+            self.set_param(enter_id, round(enter + step));
+            self.set_param(exit_id, round(exit + step));
+        }
+        self.pinned = true;
+        self.save_outcome = None;
+        self.log(
+            "save_fix",
+            json!({"fix": format!("{fix:?}"), "enter": enter + step}),
+        );
+    }
+
+    /// Feed live inputs to an engine running the DRAFT profile; returns the latest frame
+    /// with pose evidence. Rebuilt whenever the draft's definition changes.
+    pub fn preview_draft(
+        &mut self,
+        inputs: &[EngineInput],
+    ) -> Option<hand_gestures::RecognitionFrame> {
+        let profile = self.draft_profile()?;
+        let hash = profile.definition_hash().to_string();
+        if self.draft_engine.as_ref().is_none_or(|(h, _)| *h != hash) {
+            self.draft_engine = Some((hash, Engine::new(profile)));
+        }
+        let (_, engine) = self.draft_engine.as_mut()?;
+        let mut last = None;
+        for i in inputs {
+            if let Ok(f) = engine.push(i.clone())
+                && !f.poses.is_empty()
+            {
+                last = Some(f);
+            }
+        }
+        last
     }
 }
