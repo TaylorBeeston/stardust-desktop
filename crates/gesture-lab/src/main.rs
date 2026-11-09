@@ -167,6 +167,33 @@ struct Runtime {
     evidence_shown: String,
     session_shown: String,
     up: Option<[f32; 3]>,
+    /// Recognizer cost in the real renderer (adapter + core), logged as LAB_EVENT perf.
+    perf: Perf,
+    source_generation: Option<u64>,
+}
+
+/// Wall time of `GestureRecognizer::update` per frame, split by whether hands were routed.
+#[derive(Default)]
+struct Perf {
+    with_hands: Vec<u64>,
+    without: Vec<u64>,
+}
+impl Perf {
+    const WINDOW: usize = 600;
+    fn record(&mut self, dt: std::time::Duration, methods: usize) {
+        let v = if methods > 0 { &mut self.with_hands } else { &mut self.without };
+        v.push(dt.as_nanos() as u64);
+        if self.with_hands.len() + self.without.len() >= Self::WINDOW {
+            let stats = |v: &mut Vec<u64>| {
+                v.sort_unstable();
+                let p = |q: f64| v.get(((v.len().max(1) - 1) as f64 * q) as usize).copied().unwrap_or(0) as f64 / 1e3;
+                serde_json::json!({"frames": v.len(), "p50_us": p(0.5), "p99_us": p(0.99), "max_us": p(1.0)})
+            };
+            tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "perf", "detail": {"what": "GestureRecognizer::update (adapter + core)", "with_hands": stats(&mut self.with_hands), "no_hands": stats(&mut self.without)}}));
+            self.with_hands.clear();
+            self.without.clear();
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -232,8 +259,14 @@ impl Lab {
                 (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
             });
             rt.session.set_live_hand_size(size);
+            let t0 = std::time::Instant::now();
             let upd = rt.recognizer.update(snaps.iter().map(|(m, s)| (m, s.as_ref())), info.predicted_display_time);
-            rt.session.set_source(rt.recognizer.adapter().observed_fingerprint());
+            rt.perf.record(t0.elapsed(), snaps.len());
+            let generation = rt.recognizer.adapter().fingerprint_generation();
+            if rt.source_generation != Some(generation) {
+                rt.source_generation = Some(generation);
+                rt.session.set_source(rt.recognizer.adapter().observed_fingerprint());
+            }
             rt.session.ingest(&upd.inputs);
             for e in &upd.events {
                 tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "preview_gesture", "detail": {"gesture": e.gesture_name, "transition": gesture_lab::codec::transition_name(e.transition), "epoch": e.recognition_epoch.0, "profile_revision": e.profile_revision, "definition_hash": e.definition_hash, "instance": e.instance}}));
@@ -613,7 +646,7 @@ impl ClientState for Lab {
             let (ex, _) = screen_of([x + DIAL_RADIUS, y, PANEL_Z]);
             tracing::info!(target: "gesture_lab", "UI_TARGET dial \"{name}\" {sx} {sy} r={}", ex - sx);
         }
-        self.rt = Some(Mutex::new(Runtime { session, recognizer, profile_status: ProfileStatus::Starter { reason: "not yet read".into() }, preview_events: vec![], last: None, hands: vec![], frames: 0, evidence_shown: String::new(), session_shown: String::new(), up: None }));
+        self.rt = Some(Mutex::new(Runtime { session, recognizer, profile_status: ProfileStatus::Starter { reason: "not yet read".into() }, preview_events: vec![], last: None, hands: vec![], frames: 0, evidence_shown: String::new(), session_shown: String::new(), up: None, perf: Perf::default(), source_generation: None }));
     }
     fn on_frame(&mut self, _context: &Context, _info: &FrameInfo) {
         if let Some(n) = self.with(|rt| rt.frames) {

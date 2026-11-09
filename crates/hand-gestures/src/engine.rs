@@ -171,11 +171,17 @@ impl Engine {
     }
 
     pub fn push(&mut self, input: EngineInput) -> Result<RecognitionFrame, Error> {
+        self.push_ref(&input)
+    }
+
+    /// [`Engine::push`] without taking ownership: the engine only reads the sample, so a
+    /// caller that also keeps its inputs (e.g. to record them) need not clone them.
+    pub fn push_ref(&mut self, input: &EngineInput) -> Result<RecognitionFrame, Error> {
         match input {
             EngineInput::Observed(s) => self.observe(s),
-            EngineInput::Missing { track, at, reason } => self.missing(track, at, reason),
-            EngineInput::Tick(at) => self.tick(at),
-            EngineInput::Discontinuity { at, kind } => self.discontinuity(at, kind),
+            EngineInput::Missing { track, at, reason } => self.missing(*track, *at, *reason),
+            EngineInput::Tick(at) => self.tick(*at),
+            EngineInput::Discontinuity { at, kind } => self.discontinuity(*at, *kind),
         }
     }
 
@@ -247,7 +253,7 @@ impl Engine {
         }
     }
 
-    fn observe(&mut self, s: HandSample) -> Result<RecognitionFrame, Error> {
+    fn observe(&mut self, s: &HandSample) -> Result<RecognitionFrame, Error> {
         let key = s.track();
         let settings = self.model.profile().engine();
         // ---- validation (no mutation before this block passes) ----
@@ -301,7 +307,7 @@ impl Engine {
         }
 
         // ---- pure evidence → latches ----
-        let pf = self.model.evaluate(&s);
+        let pf = self.model.evaluate(s);
         {
             let ts = self.tracks.get_mut(&key).unwrap();
             for ev in &pf.evidence {
@@ -320,14 +326,12 @@ impl Engine {
         }
 
         // ---- temporal recipes ----
-        let gestures: Vec<(GestureId, RecipeSpec, PoseId, u32)> = self
-            .model
-            .profile()
-            .gestures()
-            .iter()
-            .map(|(g, spec)| (*g, spec.recipe.clone(), spec.rearm.released_pose, spec.rearm.minimum_valid_release_ms))
-            .collect();
-        for (g, recipe, rearm_pose, rearm_ms) in gestures {
+        // by index: the loop mutates track state while reading the profile (no per-sample Vec)
+        for gi in 0..self.model.profile().gestures().len() {
+            let (g, recipe, rearm_pose, rearm_ms) = {
+                let (g, spec) = &self.model.profile().gestures()[gi];
+                (*g, spec.recipe.clone(), spec.rearm.released_pose, spec.rearm.minimum_valid_release_ms)
+            };
             let RecipeSpec::Hold { pose, min_duration_ms } = recipe;
             let (latch, rearm_latch, state) = {
                 let ts = &self.tracks[&key];

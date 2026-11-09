@@ -73,6 +73,32 @@ Reviewed frames from every drive at 1280×720. Problems found, and the fix for e
 - **API size:** the new public surface is the `gestures` module (2 constants + 2 fns), 3 getters and the docs; no new types.
 - **Tests:** add-on 17 + 1 adoption; `core-verify.sh` passes (`.verify-evidence/gesture-core/20261108-235411-2057759/`).
 
+### 6. Performance (Measured unless marked)
+**Method:**
+- `benches/recognizer.rs` (no server, SYNTHETIC hands at 90 Hz, 10 800 frames, first 10% warm-up, counting global allocator) times what a consumer does per display frame: the shared-profile poll plus `RecognizerCore::push` of one sample per hand and a `Tick`.
+- The lab now logs `LAB_EVENT perf` every 600 frames with the wall time of the full `GestureRecognizer::update` (SUIS adapter + core) in the real renderer.
+
+**Results (core path, one bench run before, two after; allocations are deterministic):**
+
+| Scenario | p50 before → after | p99 after | allocs/frame before → after | bytes/frame before → after |
+|---|---|---|---|---|
+| idle (Tick only) | 52 ns → 49–79 ns | 0.9–1.4 µs | 1.0 → 1.0 | 420 → 420 |
+| one hand | 766 ns → 490–509 ns | 1.5–1.6 µs | 27.2 → 18.2 | 4266 → 1912 |
+| two hands | 1.61 µs → 1.10–1.18 µs | 2.3–2.6 µs | 52.3 → 34.3 | 8113 → 3405 |
+
+Behaviour is unchanged: completions are identical (104 / 208).
+
+**Hot spots found** (by allocation attribution, then a temporary per-phase timer in the renderer, since removed):
+1. **`RecognizerCore::push` cloned every input** (8 allocations per hand sample) although the engine only reads it. Fix: new `Engine::push_ref(&EngineInput)`; `push` delegates to it.
+2. **`GestureRecognizer::update` rebuilt and compared the full source fingerprint every frame** (7 allocations). Fix: the adapter bumps `fingerprint_generation()` only when the declared source changes; the recognizer (and the lab) rebuild only then.
+3. **Engine recipe loop collected a `Vec` per sample.** Fix: iterate by index.
+4. **Adapter built an intermediate joint list per sample.** Fix: feed the builder directly. In the renderer, adapter median went 26 → 22 µs under load.
+
+**In the real renderer** (private instance, lavapipe; whole `update`, one routed hand): p50 ≈ 37–41 µs, p99 ≈ 77–88 µs. The split by phase was adapter ≈ 22 µs, core ≈ 11 µs, poll ≈ 0.8 µs. The core takes 0.5 µs in the idle bench, so the renderer numbers are inflated ~23× by lavapipe saturating the CPU (Inferred), putting the adapter near 1 µs on an idle CPU (Inferred).
+- Even the inflated p99 is 0.8% of a 90 Hz frame (11.1 ms).
+
+**What's left, and why:** the remaining ~16 allocations per sample are the explanation the engine returns every frame (per-pose evidence, latches, temporal "why"), which the lab and `on_frame` show, plus the sample's own `BTreeMap` and provenance strings. Removing them would mean an opt-out explanation mode or an arena: more API for a cost below a microsecond. Not done; flagged for Taylor.
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.

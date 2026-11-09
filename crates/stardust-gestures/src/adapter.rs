@@ -38,6 +38,8 @@ pub struct SuisAdapter {
     space: SpaceEpoch,
     rejected: u64,
     declared: Option<String>,
+    /// Bumped whenever anything [`SuisAdapter::observed_fingerprint`] reports changes.
+    fingerprint_generation: u64,
     /// Stage +Y in the consumer's space, if known (see [`crate::up::UpTracker`]).
     up: Option<[f32; 3]>,
 }
@@ -95,9 +97,14 @@ impl SuisAdapter {
     pub fn declared(&self) -> Option<&str> {
         self.declared.as_deref()
     }
+    /// Changes exactly when [`SuisAdapter::observed_fingerprint`] would return something
+    /// different, so callers can skip rebuilding and comparing it on every frame.
+    pub fn fingerprint_generation(&self) -> u64 {
+        self.fingerprint_generation
+    }
     /// A fresh adapter: no tracks, time origin set by the first snapshot.
     pub fn new() -> Self {
-        SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0, declared: None, up: None }
+        SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0, declared: None, fingerprint_generation: 0, up: None }
     }
     fn time(&mut self, t: Timestamp) -> SampleTime {
         let n = ns(t);
@@ -124,7 +131,10 @@ impl SuisAdapter {
                 _ => None,
             };
             let family = format!("{FAMILY} (declared: {})", declared.as_deref().unwrap_or("unavailable"));
-            self.declared = declared;
+            if self.declared != declared {
+                self.declared = declared;
+                self.fingerprint_generation += 1;
+            }
             let prov = Provenance {
                 source: SourceDescriptor { family, adapter_version: env!("CARGO_PKG_VERSION").into(), metric_semantics: METRIC_SEMANTICS.into() },
                 clock: ClockBasis::SourceDeclared,
@@ -138,25 +148,25 @@ impl SuisAdapter {
                     _ => Availability::Unknown(MissingReason::InvalidGeometry),
                 }
             };
-            let mut joints = vec![
-                (JointId::Palm, conv(&h.palm)),
-                (JointId::Wrist, conv(&h.wrist)),
-                (JointId::Metacarpal(Finger::Thumb), conv(&h.thumb.metacarpal)),
-                (JointId::Proximal(Finger::Thumb), conv(&h.thumb.proximal)),
-                (JointId::Distal(Finger::Thumb), conv(&h.thumb.distal)),
-                (JointId::Tip(Finger::Thumb), conv(&h.thumb.tip)),
-            ];
+            // straight into the builder: no intermediate joint list per sample
+            let mut b = HandSample::builder(key, side, ObservationId(at.0), at, self.space, prov)
+                .joint(JointId::Palm, conv(&h.palm))
+                .joint(JointId::Wrist, conv(&h.wrist))
+                .joint(JointId::Metacarpal(Finger::Thumb), conv(&h.thumb.metacarpal))
+                .joint(JointId::Proximal(Finger::Thumb), conv(&h.thumb.proximal))
+                .joint(JointId::Distal(Finger::Thumb), conv(&h.thumb.distal))
+                .joint(JointId::Tip(Finger::Thumb), conv(&h.thumb.tip));
             if let Some(e) = &h.elbow {
-                joints.push((JointId::Elbow, conv(e)));
+                b = b.joint(JointId::Elbow, conv(e));
             }
             for (f, fd) in [(Finger::Index, &h.index), (Finger::Middle, &h.middle), (Finger::Ring, &h.ring), (Finger::Little, &h.little)] {
-                joints.push((JointId::Metacarpal(f), conv(&fd.metacarpal)));
-                joints.push((JointId::Proximal(f), conv(&fd.proximal)));
-                joints.push((JointId::Intermediate(f), conv(&fd.intermediate)));
-                joints.push((JointId::Distal(f), conv(&fd.distal)));
-                joints.push((JointId::Tip(f), conv(&fd.tip)));
+                b = b
+                    .joint(JointId::Metacarpal(f), conv(&fd.metacarpal))
+                    .joint(JointId::Proximal(f), conv(&fd.proximal))
+                    .joint(JointId::Intermediate(f), conv(&fd.intermediate))
+                    .joint(JointId::Distal(f), conv(&fd.distal))
+                    .joint(JointId::Tip(f), conv(&fd.tip));
             }
-            let b = joints.into_iter().fold(HandSample::builder(key, side, ObservationId(at.0), at, self.space, prov), |b, (id, v)| b.joint(id, v));
             let dm = &snap.semantic.datamap;
             let b = b
                 .native(NativeMetric::PinchStrength, native(dm, "pinch_strength"))

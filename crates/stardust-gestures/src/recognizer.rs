@@ -145,7 +145,7 @@ impl RecognizerCore {
                 EngineInput::Observed(s) => s.at(),
                 EngineInput::Missing { at, .. } | EngineInput::Tick(at) | EngineInput::Discontinuity { at, .. } => *at,
             };
-            match self.engine.push(i.clone()) {
+            match self.engine.push_ref(i) {
                 Ok(f) => {
                     self.last_at = self.last_at.max(at);
                     out.push(f);
@@ -179,6 +179,8 @@ pub struct RecognizerUpdate {
 pub struct GestureRecognizer {
     adapter: SuisAdapter,
     core: RecognizerCore,
+    /// Adapter fingerprint generation last handed to the core (None = never).
+    fingerprint_seen: Option<u64>,
 }
 impl GestureRecognizer {
     /// Reads the shared profile from [`crate::profile::profile_dir`].
@@ -187,7 +189,7 @@ impl GestureRecognizer {
     }
     /// Read the shared profile from `dir` instead (tests, multi-user setups).
     pub fn with_profile_dir(dir: PathBuf) -> Self {
-        GestureRecognizer { adapter: SuisAdapter::new(), core: RecognizerCore::new(dir) }
+        GestureRecognizer { adapter: SuisAdapter::new(), core: RecognizerCore::new(dir), fingerprint_seen: None }
     }
     /// The renderer-free core (status, profile, engine).
     pub fn core(&self) -> &RecognizerCore {
@@ -214,7 +216,11 @@ impl GestureRecognizer {
     pub fn update<'a>(&mut self, snaps: impl Iterator<Item = (&'a InputMethod, &'a InputSnapshot)>, frame_time: Timestamp) -> RecognizerUpdate {
         let mut events = self.core.poll_shared(Instant::now());
         let inputs = self.adapter.frame(snaps, frame_time);
-        events.extend(self.core.set_observed(self.adapter.observed_fingerprint()));
+        let generation = self.adapter.fingerprint_generation();
+        if self.fingerprint_seen != Some(generation) {
+            self.fingerprint_seen = Some(generation);
+            events.extend(self.core.set_observed(self.adapter.observed_fingerprint()));
+        }
         let frames = self.core.push(&inputs);
         events.extend(frames.iter().flat_map(|f| f.gestures.iter().cloned()));
         RecognizerUpdate { inputs, frames, events, status: self.core.take_status_change() }
