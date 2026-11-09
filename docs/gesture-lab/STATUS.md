@@ -7,57 +7,79 @@ Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Ba
 ## Phase 2 (2026-11-08 evening): gestures as an add-on + observe-only server branch
 
 Brief: `scratch/gesture-foundation-handoff/PHASE2-ADDON-BRIEF.md`. Labels: **Measured** = observed by running or reading source this session; **Inferred** = deduced from it; **Guess** = proposal needing others' agreement.
+Final revisions: desktop `f074ac7` (branch `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`); server `3f1a7c3` (`roadie/observe-only-handlers` on upstream `2c22107`). All local; nothing pushed, installed or restarted.
 
 ### Corrections to the brief's measured facts (Measured)
 - `repos/server` is a stale checkout: local `main` = `c86af47` (2026-03-19, v0.51.0). The "each hand goes to the 10 nearest handlers" code (`oxr_hand.rs:435 .take(10)`) exists only there.
-- Upstream at the version the live session and our 0.53 clients use (`2c22107`, 2026-10-24, 0.53.0-rc.1; the bootstrap submodule's `origin/main`) has no cap. `oxr_hand.rs:571-585` orders every queried handler by `abs()` of a weighted fingertip distance (`hand_sort_distance`, `:601`). `mod.rs:499-526` `order_by_distance`: while a capture is active, only the capturer gets input.
-- asteroids `Dial` uses `semantic.order` only for its shimmer signifier (`dial.rs:244` at `05aea7b`), not for hover selection.
-- The live SUIS `InputHandler` interface has no handler groups. `protocol/input.rs` in the 0.53 crate is a stale, uncompiled file. Handlers are found through the query system by interface ID, and queries report optional interfaces. That allows an observe-only marker with **no gluon schema change**.
+- Upstream at the version the live session and our 0.53 clients use (`2c22107`, 2026-10-24, 0.53.0-rc.1; the bootstrap submodule's `origin/main`) has no cap. `oxr_hand.rs:571-585` orders every queried handler by `abs()` of a weighted fingertip distance (`:601`). `mod.rs:499-526` `order_by_distance`: while a capture is active, only the capturer gets input. The control A/B below confirms this live for the mouse pointer.
+- asteroids `Dial` uses `semantic.order` only for its shimmer signifier (`dial.rs:244` at `05aea7b`).
+- The live SUIS `InputHandler` interface has no handler groups (`protocol/input.rs` in the 0.53 crate is a stale, uncompiled file). Handlers are found through the query system by interface ID, and queries report optional interfaces. That allows an observe-only marker with no gluon schema change.
 
 ### What was built
 | Piece | Where | State |
 |---|---|---|
-| Add-on `stardust-gestures` | `crates/stardust-gestures` | Measured, works: asteroids `Gesture` CustomElement (`Gesture::any()/new(name)` + `on_start/on_complete/on_end/on_cancel/on_scope/on_profile/on_frame`, one line to adopt); molecules-style `GestureRecognizer` (feed `InputQueue::input()`); `GestureObserver` handler that never captures and advertises `org.stardustxr.SUIS.Observer` before the SUIS handler interface; per-method observe-only detection; shared-profile reader with ~2 Hz content-compared polling, unusable-file and source-compatibility rules |
-| Shared profile | `stardust_gestures::profile` (types + paths defined once) | The lab is the only writer, through its store. `ACTIVE` is machine-wide: every consumer hot-reloads it, cancels in-flight gestures and awaits a valid release. Inferred: no daemon is needed |
-| Lab dogfood | `crates/gesture-lab` | The lab's observer, adapter and live preview are the add-on's `GestureObserver` + `GestureRecognizer` reading `ACTIVE`; the session's private preview engine and private adapter were removed. The button is now `Activate (all apps)`; the take engine stays session-owned |
-| Demo client | `stardust-gestures-demo` | One-line adoption, plus a verification capture pad that captures the pointer while `select` is held |
-| Server branch | `/home/taylor/dev/open-source/stardustxr/repos/server-wt/observe-only-handlers`, branch `roadie/observe-only-handlers` = `c9f1bb2` on `2c22107` | `git diff --stat 2c22107..c9f1bb2`: 3 files under `src/objects/input/`, +461/−21 (~150 lines of logic, the rest tests). `QueryCache` keeps observers in a separate map, so helpers' ordering and `grant_capture` never see them. `send()` delivers to observers every cycle with `order = u32::MAX`, `captured = false`, including during captures. `get_spatial_data` serves observers during captures; `interfaces_changed` moves handlers between the ranked and observer sets; observers are swept on death/leave. Clippy is clean for the changed files; rustfmt uses the repo's tab config |
+| Add-on `stardust-gestures` | `crates/stardust-gestures` | Measured, works: asteroids `Gesture` CustomElement (one line: `Gesture::new("index_pinch").on_complete(..)`; also `on_start/on_end/on_cancel/on_scope/on_profile/on_frame`); molecules-style `GestureRecognizer::update_from_queue(&InputQueue, t)` (compile-checked adoption test); `GestureObserver` handler that never captures and advertises `org.stardustxr.SUIS.Observer` before the SUIS handler interface; per-method observe-only detection; shared-profile reader (~2 Hz, content-compared; unusable-file and source-compatibility rules) |
+| Shared profile | `stardust_gestures::profile` (types + paths defined once) | The lab is the only writer. `ACTIVE` is machine-wide: every consumer hot-reloads it, cancels in-flight gestures and awaits a valid release. Inferred: no daemon is needed |
+| Lab dogfood | `crates/gesture-lab` | The lab's observer, adapter and live preview are the add-on's; the private preview engine and adapter were removed. The button is now `Activate (all apps)` |
+| Demo client | `stardust-gestures-demo` | One-line adoption, plus a verification capture pad |
+| Server branch | worktree `/home/taylor/dev/open-source/stardustxr/repos/server-wt/observe-only-handlers` | `git diff --stat 2c22107..3f1a7c3`: 3 files under `src/objects/input/`, +527/−21 (~160 lines of logic, the rest tests). Observers live in a separate `QueryCache` map, so helpers' ordering/eligibility and `grant_capture` never see them. `send()` delivers to them every cycle with `order = u32::MAX`, `captured = false`, including during captures. `get_spatial_data` serves them during captures. `interfaces_changed` and query re-entry move handlers between the sets, never turning a capturing handler into an observer. Clippy is clean for the changed files; rustfmt uses the repo config. The commit message includes a security and semantics section for the maintainers |
 
-What I wrote into `repos/server/.git`: `FETCH_HEAD` (a local fetch of `2c22107` from the bootstrap submodule; no network), branches `roadie/observe-only-handlers`, `roadie/observe-only-handlers-verify` (PR + local screenshot patch, never for upstream) and `roadie/observe-only-base-verify` (control: `2c22107` + screenshot patch), and the worktree metadata. Its working tree, branch (`main`) and dirty `Cargo.lock` were not touched. The worktree's own `Cargo.lock` gains `[[patch.unused]]` lines from cargo; they are not committed. Nothing was installed, pushed or restarted.
+What I wrote into `repos/server/.git`: `FETCH_HEAD` (a local fetch of `2c22107` from the bootstrap submodule; no network), branches `roadie/observe-only-handlers` (the PR), `roadie/observe-only-handlers-verify` and `roadie/observe-only-base-verify` (local screenshot-patch variants, recreated from the PR head by `scripts/verify/gesture/build-server-variants.sh`; never for upstream), and the worktree metadata. Its working tree, branch (`main`) and dirty `Cargo.lock` were not touched. The worktree's own `Cargo.lock` gains cargo `[[patch.unused]]` lines; they are not committed.
 
-### Verification (desktop `98d3d9f`, server `c9f1bb2`)
-- **Core (Measured):** `core-verify.sh` → 22 kernel + 7 add-on + 11 lab tests pass, no leftovers, live unchanged. Evidence: `.verify-evidence/gesture-core/20261108-191945-1261372/`.
-  - The add-on tests cover: missing ACTIVE gives the starter; hot reload cancels and awaits neutral; unusable files keep the current profile; an incompatible source falls back while a build-only difference is noted; polling is rate-limited; scope detection with teardown.
-  - The lab test covers the activation contract between the lab and an independent consumer.
-- **Server (Measured):** on `c9f1bb2`, `cargo test --offline --release --bin stardust-xr-server` → 57 passed, 12 ignored (benches). It includes 3 new in-process tests that use real queries and `InputMethod::send`: observer unranked without shifting order; observer fed during another handler's capture, cannot capture, capture still exclusive among ranked handlers; an unmarked big field is blocked by the capture. A mutation check (observer delivery disabled) fails the two feature tests. Evidence: `.verify-evidence/server-branch/test-*.txt`.
-- **Real renderer, lab journey (Measured):** 26/26 on the stock verify server. On top of the phase-1 checks, it shows:
-  - the restarted lab's add-on recognizer reloaded rev 3 from the shared file;
-  - the **separate demo process** hot-reloaded rev 3;
-  - the demo's `Gesture` element completed a pinch under rev 3;
-  - the demo stayed app-local.
+### Verification (desktop `f074ac7`, server `3f1a7c3`)
+- **Core (Measured):** `core-verify.sh` → 22 kernel + 7 add-on (+1 compile-checked adoption) + 11 lab tests pass, no leftovers, live unchanged. Evidence: `.verify-evidence/gesture-core/20261108-194720-1344227/`.
+- **Server (Measured):** `cargo test --offline --release --bin stardust-xr-server` → 58 passed, 12 ignored (benches); 10/10 repeated runs green after a test-timing fix. The 4 new in-process tests use real queries and `InputMethod::send`:
+  - observer unranked without shifting ranked order (a 2.0 m observer field that would otherwise sort first);
+  - observer fed during another handler's capture, cannot capture, capture still exclusive among ranked handlers;
+  - an unmarked big field is blocked by the capture;
+  - a late marker moves a handler to the observers unless it is capturing.
 
-  Evidence: `.verify-evidence/gesture-lab/20261108-191948-1261696/`.
-- **Real renderer, observe-only A/B (Measured):** the same XTEST drive of the server's own flatscreen MousePointer, which is server-side dispatch.
-  - Control (`2c22107` + screenshots): never global; during a 4.27 s held capture, the demo's observer got **no** pointer input.
-  - Branch (`c9f1bb2` + screenshots): the pointer delivered `order = u32::MAX` → the demo went `GLOBAL`. During a 4.21 s held capture the observer kept receiving the pointer, and the capturing pad still saw `order 0`. When the stock-style SYNTHETIC sim hand reappeared and reached the global field with a normal order, the element tore it down and reported why.
+  Mutation checks: disabling observer delivery fails 2 tests; disabling the capture guard fails the late-marker test. Evidence: `.verify-evidence/server-branch/test-20261108-194835.txt`.
+- **Real renderer, lab journey (Measured):** 26/26 on the stock verify server, including:
+  - the restarted lab's add-on recognizer reloads rev 3 from the shared file;
+  - a **separate demo process** hot-reloads rev 3 and its `Gesture` element completes a pinch under it;
+  - the demo stays app-local.
 
-  Frames show the server's own "captured by stardust-gestur…" indicator. Evidence: `.verify-evidence/gesture-lab/20261108-191852-1257298/` (control) and `…/20261108-191910-1258985/` (branch).
+  Evidence: `.verify-evidence/gesture-lab/20261108-194725-1345724/`.
+- **Real renderer, observe-only A/B (Measured),** run as the skill documents (variants rebuilt from the PR head; ancestry doctor passed). The same XTEST drive of the server's own flatscreen MousePointer (server-side dispatch):
+  - Control (`2c22107` + screenshots): never global; while the pad held its capture, the demo observer received no pointer input.
+  - Branch (`3f1a7c3` + screenshots): the pointer delivered `order = u32::MAX` → `GLOBAL`. During the held capture the observer kept receiving the pointer, with the server's own "captured by stardust-gestur…" indicator in the frame. When the stock-style SYNTHETIC sim hand reached the global field with a normal order, the element tore it down and reported why.
+  - The pad's `order 0` is recorded but is not discriminating with the pointer's ranking; the ranking proof is the server test above.
+
+  Evidence: `.verify-evidence/gesture-lab/20261108-194635-1340546/` (control), `…/20261108-194652-1342134/` (branch).
 - Every run: doctor 0 BAD, `survivors_in_owned_groups=[]`, live unchanged. Session-wide (17:35 baseline vs final): unchanged.
-- One analysis mistake, caught and fixed: the first A/B analysis sampled stats by log order and wrongly concluded that stock captures weren't exclusive. Timestamps showed the release frame logs the element's stats before the pad's release line. The script now samples by time.
+- Mistakes caught and fixed this phase:
+  - An A/B analysis sampled by log order and briefly concluded stock captures weren't exclusive; it now samples by timestamp.
+  - A test dropped its query handle (later interface changes were never delivered).
+  - A post-release assertion raced the asynchronous guard release.
+  - The A/B variants could have gone stale relative to the PR head; they are now always rebuilt from it.
+  - One lavapipe start exceeded the 15 s readiness wait; it is now 60 s.
 
-### Skills
+### Skills (all executed at the revisions above)
 | Skill | State |
 |---|---|
-| verify-gesture-core | updated for the add-on (new feature file `shared-profile-and-scope.md`); executed |
-| verify-gesture-lab | updated (machine-wide activation, demo process); executed (journey) |
-| verify-stardust-gestures (new) | `.agents/skills` + `.claude/skills` + `.cursor/skills` links; executed: server tests, both A/B variants, journey's cross-process checks |
+| verify-gesture-core | updated for the add-on (new `shared-profile-and-scope.md`) |
+| verify-gesture-lab | updated (machine-wide activation, demo process) |
+| verify-stardust-gestures (new) | linked from `.agents/skills`, `.claude/skills` and `.cursor/skills`; Launch step 2 = `build-server-variants.sh`; Doctor includes the ancestry check |
 
-### Still UNVERIFIED / needs others
-- **Needs the headset:** real hands through the server's `oxr_hand` with observe-only (only the shared generic `InputMethod::send` path and the mouse pointer were exercised); real tracking/recognition quality; comfort and dial feel.
-- **Inferred:** client-side input methods (molecules `InputMethod`: azimuth/manifold, Starleap, our sim hand) do not honour the marker. That needs the same change in molecules, which was not done. Until then, global gestures on those sources fall back to app-local, by design.
-- **Guess, needs Nova:** `u32::MAX` as "unranked" changes the meaning documented on `SemanticData::order` in core's `org.stardustxr.SUIS.gluon` ("There are [order] objects that got this input data before this one"). Follow-up: document the marker and the unranked order in core (not touched), or add an explicit field in a later protocol revision.
-- **Guess:** whether a separate observer map or a flag on `CachedHandler` reads better to the maintainers.
-- **Not done:** ghost hands, palm-up fitting, time-range labels (after this restructure, per the brief).
+### Security and semantics (Guess, needs Nova's decision)
+- With the server change, any client can keep receiving pointer/hand data during another client's capture. Observers are unranked, so they show no signifier and the user gets no visual hint that they're being observed. The SUIS docs say the input method decides who gets input "for security and reliability". Options:
+  - same-client-only observation during captures;
+  - an observer policy or permission in the server;
+  - no observer delivery during captures by default.
+
+  The add-on's `.global(true)` inherits this: it means "this app may see every hand near the user". This is documented on the element and in the skill.
+- Observers also bypass each method's eligibility filter (for example the mouse pointer's near-miss rejection), not only its ranking.
+- Two documented core contracts change:
+  - `SemanticData::order` gains the `u32::MAX` "unranked" value;
+  - `InputMethod::get_spatial_data` ("should return None when captured by another handler") now answers observers.
+
+  Core docs (not touched) or an explicit protocol field would need to follow.
+
+### Still UNVERIFIED / not done
+- **Needs the headset:** real hands through the server's `oxr_hand` with observe-only (only the shared `InputMethod::send` path and the mouse pointer were exercised); real recognition quality; comfort and dial feel.
+- **Inferred:** client-side input methods (molecules `InputMethod`: azimuth/manifold, Starleap, our sim hand) don't honour the marker; that needs a molecules change (outside this project's repos). Until then, global mode falls back to app-local on those sources, by design.
+- Not done (after this restructure, per the brief): ghost hands, palm-up fitting, time-range labels.
 
 ---
 
