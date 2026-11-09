@@ -8,11 +8,11 @@
 //! input, so it composes with any other UI under the same hand.
 
 use serde::{Deserialize, Serialize};
-use stardust_gestures::{gestures, Gesture, ProfileStatus};
+use stardust_gestures::{Gesture, ProfileStatus, gestures};
 use stardust_xr_asteroids::{
+    ClientState, Context, CustomElement as _, Element, Migrate, Reify, Tasker, Transformable as _,
     client::run,
     elements::{Spatial, Text},
-    ClientState, Context, CustomElement as _, Element, Migrate, Reify, Tasker, Transformable as _,
 };
 
 /// Where the gesture sphere sits (client-root metres).
@@ -31,7 +31,12 @@ impl ClientState for PinchCounter {
 }
 
 impl Reify for PinchCounter {
-    fn reify(&self, _context: &Context, _tasks: impl Tasker<Self>, _props: ()) -> impl Element<Self> {
+    fn reify(
+        &self,
+        _context: &Context,
+        _tasks: impl Tasker<Self>,
+        _props: (),
+    ) -> impl Element<Self> {
         Spatial::default()
             .build()
             .child(
@@ -40,17 +45,30 @@ impl Reify for PinchCounter {
                     .pos(AT)
                     .on_complete(|s: &mut PinchCounter, e| {
                         s.pinches += 1;
-                        tracing::info!("EXAMPLE_EVENT pinch completed (total {}, profile revision {})", s.pinches, e.profile_revision);
+                        tracing::info!(
+                            "EXAMPLE_EVENT pinch completed (total {}, profile revision {})",
+                            s.pinches,
+                            e.profile_revision
+                        );
                     })
-                    .on_profile(|_: &mut PinchCounter, p: &ProfileStatus| tracing::info!("EXAMPLE_EVENT profile {}", p.short()))
+                    .on_profile(|_: &mut PinchCounter, p: &ProfileStatus| {
+                        tracing::info!("EXAMPLE_EVENT profile {}", p.short())
+                    })
                     .build(),
             )
-            .child(Text::new(format!("pinches: {}", self.pinches)).character_height(0.02).pos([AT[0] - 0.1, AT[1] + 0.2, AT[2]]).build())
+            .child(
+                Text::new(format!("pinches: {}", self.pinches))
+                    .character_height(0.02)
+                    .pos([AT[0] - 0.1, AT[1] + 0.2, AT[2]])
+                    .build(),
+            )
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::new("info")).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
+        .init();
     run::<PinchCounter>(&[]).await.expect("stardust client");
 }

@@ -12,12 +12,23 @@ pub enum Error {
     InvalidSample(String),
     InvalidProfile(Vec<String>),
     /// Observation time went backwards (or repeated with a different observation) for a track.
-    TimeOrder { track: Option<TrackKey>, last: SampleTime, got: SampleTime },
+    TimeOrder {
+        track: Option<TrackKey>,
+        last: SampleTime,
+        got: SampleTime,
+    },
     /// Same track key reported with a different side.
     IdentityCollision(TrackKey),
-    TooManyTracks { capacity: usize },
+    TooManyTracks {
+        capacity: usize,
+    },
     UnknownParameter(String),
-    ParameterOutOfRange { id: String, value: f64, min: f64, max: f64 },
+    ParameterOutOfRange {
+        id: String,
+        value: f64,
+        min: f64,
+        max: f64,
+    },
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -30,7 +41,12 @@ impl fmt::Display for Error {
             Error::IdentityCollision(t) => write!(f, "identity collision for {t:?}"),
             Error::TooManyTracks { capacity } => write!(f, "more than {capacity} tracks"),
             Error::UnknownParameter(id) => write!(f, "unknown parameter {id}"),
-            Error::ParameterOutOfRange { id, value, min, max } => {
+            Error::ParameterOutOfRange {
+                id,
+                value,
+                min,
+                max,
+            } => {
                 write!(f, "{id}={value} outside [{min}, {max}]")
             }
         }
@@ -165,7 +181,9 @@ impl UnitVector {
     pub fn new(xyz: [f32; 3]) -> Result<Self, Error> {
         let n = (xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]).sqrt();
         if !n.is_finite() || n < 1e-6 {
-            return Err(Error::InvalidSample(format!("degenerate direction {xyz:?}")));
+            return Err(Error::InvalidSample(format!(
+                "degenerate direction {xyz:?}"
+            )));
         }
         Ok(UnitVector([xyz[0] / n, xyz[1] / n, xyz[2] / n]))
     }
@@ -184,13 +202,22 @@ impl Rotation {
         if !n.is_finite() || (n - 1.0).abs() > 1e-2 {
             return Err(Error::InvalidSample(format!("non-unit rotation {xyzw:?}")));
         }
-        Ok(Rotation([xyzw[0] / n, xyzw[1] / n, xyzw[2] / n, xyzw[3] / n]))
+        Ok(Rotation([
+            xyzw[0] / n,
+            xyzw[1] / n,
+            xyzw[2] / n,
+            xyzw[3] / n,
+        ]))
     }
     /// Rotate a vector by this quaternion.
     pub fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
         let [x, y, z, w] = self.0;
         // t = 2 * cross(q.xyz, v); v' = v + w*t + cross(q.xyz, t)
-        let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
+        let t = [
+            2.0 * (y * v[2] - z * v[1]),
+            2.0 * (z * v[0] - x * v[2]),
+            2.0 * (x * v[1] - y * v[0]),
+        ];
         [
             v[0] + w * t[0] + (y * t[2] - z * t[1]),
             v[1] + w * t[1] + (z * t[0] - x * t[2]),
@@ -342,10 +369,10 @@ pub struct HandSampleBuilder {
 }
 impl HandSampleBuilder {
     pub fn joint(mut self, id: JointId, value: Availability<Joint>) -> Self {
-        if let Availability::Known(j) = &value {
-            if !(j.radius.is_finite() && j.radius >= 0.0) {
-                self.errors.push(format!("{id:?} radius {}", j.radius));
-            }
+        if let Availability::Known(j) = &value
+            && !(j.radius.is_finite() && j.radius >= 0.0)
+        {
+            self.errors.push(format!("{id:?} radius {}", j.radius));
         }
         if self.sample.joints.insert(id, value).is_some() {
             self.errors.push(format!("duplicate joint {id:?}"));
@@ -353,13 +380,14 @@ impl HandSampleBuilder {
         self
     }
     pub fn native(mut self, metric: NativeMetric, value: Availability<f32>) -> Self {
-        if let Availability::Known(v) = value {
-            if !(v.is_finite() && (0.0..=1.0).contains(&v)) {
-                self.errors.push(format!("{metric:?}={v} not a 0..1 ratio"));
-            }
+        if let Availability::Known(v) = value
+            && !(v.is_finite() && (0.0..=1.0).contains(&v))
+        {
+            self.errors.push(format!("{metric:?}={v} not a 0..1 ratio"));
         }
         if self.sample.native.insert(metric, value).is_some() {
-            self.errors.push(format!("duplicate native metric {metric:?}"));
+            self.errors
+                .push(format!("duplicate native metric {metric:?}"));
         }
         self
     }

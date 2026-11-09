@@ -22,7 +22,13 @@ pub struct FitPolicy {
 }
 impl Default for FitPolicy {
     fn default() -> Self {
-        FitPolicy { min_positive_takes: 2, min_negative_takes: 1, min_separation_m: 0.004, budget: 64, max_change_m: 0.015 }
+        FitPolicy {
+            min_positive_takes: 2,
+            min_negative_takes: 1,
+            min_separation_m: 0.004,
+            budget: 64,
+            max_change_m: 0.015,
+        }
     }
 }
 
@@ -50,9 +56,19 @@ pub enum FitOutcome {
         per_take: Vec<TakeGapSummary>,
         manifest_hash: String,
     },
-    InsufficientEvidence { reasons: Vec<String>, per_take: Vec<TakeGapSummary> },
-    Unobservable { takes: Vec<String> },
-    ConflictingIntents { positives: Vec<String>, negatives: Vec<String>, detail: String, per_take: Vec<TakeGapSummary> },
+    InsufficientEvidence {
+        reasons: Vec<String>,
+        per_take: Vec<TakeGapSummary>,
+    },
+    Unobservable {
+        takes: Vec<String>,
+    },
+    ConflictingIntents {
+        positives: Vec<String>,
+        negatives: Vec<String>,
+        detail: String,
+        per_take: Vec<TakeGapSummary>,
+    },
 }
 
 pub fn gap_summary(take: &Take, class: &str) -> TakeGapSummary {
@@ -68,27 +84,59 @@ pub fn gap_summary_of(id: &str, class: &str, samples: &[&HandSample]) -> TakeGap
             Availability::Unknown(_) => unknown += 1,
         }
     }
-    let (min_gap, after) = match known.iter().cloned().enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) {
+    let (min_gap, after) = match known
+        .iter()
+        .cloned()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+    {
         Some((i, m)) => (Some(m), known[i..].iter().cloned().reduce(f64::max)),
         None => (None, None),
     };
-    TakeGapSummary { take_id: id.into(), class: class.into(), known_samples: known.len(), unknown_samples: unknown, min_gap_m: min_gap, max_gap_after_min_m: after, sustained_palm_up: None }
+    TakeGapSummary {
+        take_id: id.into(),
+        class: class.into(),
+        known_samples: known.len(),
+        unknown_samples: unknown,
+        min_gap_m: min_gap,
+        max_gap_after_min_m: after,
+        sustained_palm_up: None,
+    }
 }
 
 /// Fit segments of one manifest entry for `gesture`: (is_positive, segment id, samples).
 /// Confirmed ranges for `gesture` → one positive per range + negative runs outside them;
 /// otherwise the whole take is positive (labelled `gesture`) or negative (anything else).
-pub fn segments<'a>(e: &crate::dataset::ManifestEntry, take: &'a Take, gesture: &str) -> Vec<(bool, String, Vec<&'a HandSample>)> {
-    let ranges: Vec<&crate::dataset::IntervalLabel> = e.intervals.iter().filter(|r| r.gesture == gesture).collect();
+pub fn segments<'a>(
+    e: &crate::dataset::ManifestEntry,
+    take: &'a Take,
+    gesture: &str,
+) -> Vec<(bool, String, Vec<&'a HandSample>)> {
+    let ranges: Vec<&crate::dataset::IntervalLabel> = e
+        .intervals
+        .iter()
+        .filter(|r| r.gesture == gesture)
+        .collect();
     if !ranges.is_empty() {
         let (inside, outside) = crate::ranges::split(take, &ranges);
-        let mut out: Vec<(bool, String, Vec<&HandSample>)> = inside.into_iter().enumerate().map(|(k, v)| (true, format!("{}#range{}", e.take_id, k + 1), v)).collect();
-        out.extend(outside.into_iter().enumerate().map(|(k, v)| (false, format!("{}#outside{}", e.take_id, k + 1), v)));
+        let mut out: Vec<(bool, String, Vec<&HandSample>)> = inside
+            .into_iter()
+            .enumerate()
+            .map(|(k, v)| (true, format!("{}#range{}", e.take_id, k + 1), v))
+            .collect();
+        out.extend(
+            outside
+                .into_iter()
+                .enumerate()
+                .map(|(k, v)| (false, format!("{}#outside{}", e.take_id, k + 1), v)),
+        );
         return out;
     }
     match &e.intended {
         IntendedClass::Exclude { .. } => vec![],
-        IntendedClass::Gesture { gesture: g, count } if g == gesture && *count >= 1 => vec![(true, e.take_id.clone(), crate::ranges::observed(take))],
+        IntendedClass::Gesture { gesture: g, count } if g == gesture && *count >= 1 => {
+            vec![(true, e.take_id.clone(), crate::ranges::observed(take))]
+        }
         _ => vec![(false, e.take_id.clone(), crate::ranges::observed(take))],
     }
 }
@@ -133,7 +181,12 @@ pub fn sustained_palm_up_of(samples: &[&HandSample], hold_ms: f64) -> (Option<f6
 /// Fit the palm-up enter/exit alignment from whole Fit-partition takes. Positives: takes
 /// labelled `palm_up_hold`; negatives: takes labelled negative OR intended for another
 /// gesture (they must not complete a hold). The hold time itself is not fitted in v1.
-pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy, load: &dyn Fn(&str) -> Result<Take, String>) -> Result<FitOutcome, String> {
+pub fn fit_palm_up(
+    dataset: &FrozenDataset,
+    baseline: &Profile,
+    policy: &FitPolicy,
+    load: &dyn Fn(&str) -> Result<Take, String>,
+) -> Result<FitOutcome, String> {
     const MIN_SEPARATION: f64 = 0.05;
     const MAX_CHANGE: f64 = 0.25;
     let hold = baseline.value(ids::PALM_UP_HOLD_MS);
@@ -143,10 +196,20 @@ pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPoli
         let take = load(&e.take_id)?;
         for (is_pos, id, samples) in segments(e, &take, "palm_up_hold") {
             let (v, known, unknown) = sustained_palm_up_of(&samples, hold);
-            let s = TakeGapSummary { take_id: id.clone(), class: if is_pos { "positive" } else { "negative" }.into(), known_samples: known, unknown_samples: unknown, min_gap_m: None, max_gap_after_min_m: None, sustained_palm_up: v };
+            let s = TakeGapSummary {
+                take_id: id.clone(),
+                class: if is_pos { "positive" } else { "negative" }.into(),
+                known_samples: known,
+                unknown_samples: unknown,
+                min_gap_m: None,
+                max_gap_after_min_m: None,
+                sustained_palm_up: v,
+            };
             if v.is_none() {
                 // a too-short negative run cannot hold a palm-up at all: nothing to learn from it
-                if is_pos { unobservable.push(id) }
+                if is_pos {
+                    unobservable.push(id)
+                }
                 continue;
             }
             if is_pos && e.prompt.is_assisted() {
@@ -158,20 +221,48 @@ pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPoli
     let mut per_take: Vec<TakeGapSummary> = pos.iter().chain(neg.iter()).cloned().collect();
     per_take.sort_by(|a, b| a.take_id.cmp(&b.take_id));
     if pos.is_empty() && neg.is_empty() && !unobservable.is_empty() {
-        return Ok(FitOutcome::Unobservable { takes: unobservable });
+        return Ok(FitOutcome::Unobservable {
+            takes: unobservable,
+        });
     }
     let mut reasons = Vec::new();
-    if pos.len() < policy.min_positive_takes { reasons.push(format!("need ≥{} confirmed palm-up takes in Fit, have {}", policy.min_positive_takes, pos.len())); }
-    if neg.len() < policy.min_negative_takes { reasons.push(format!("need ≥{} confirmed negative/other-gesture takes in Fit, have {}", policy.min_negative_takes, neg.len())); }
+    if pos.len() < policy.min_positive_takes {
+        reasons.push(format!(
+            "need ≥{} confirmed palm-up takes in Fit, have {}",
+            policy.min_positive_takes,
+            pos.len()
+        ));
+    }
+    if neg.len() < policy.min_negative_takes {
+        reasons.push(format!(
+            "need ≥{} confirmed negative/other-gesture takes in Fit, have {}",
+            policy.min_negative_takes,
+            neg.len()
+        ));
+    }
     if !reasons.is_empty() {
         return Ok(FitOutcome::InsufficientEvidence { reasons, per_take });
     }
-    let p_weakest = pos.iter().filter_map(|s| s.sustained_palm_up).fold(f64::MAX, f64::min);
-    let n_strongest = neg.iter().filter_map(|s| s.sustained_palm_up).fold(f64::MIN, f64::max);
+    let p_weakest = pos
+        .iter()
+        .filter_map(|s| s.sustained_palm_up)
+        .fold(f64::MAX, f64::min);
+    let n_strongest = neg
+        .iter()
+        .filter_map(|s| s.sustained_palm_up)
+        .fold(f64::MIN, f64::max);
     if n_strongest + MIN_SEPARATION > p_weakest {
         return Ok(FitOutcome::ConflictingIntents {
-            positives: pos.iter().filter(|s| s.sustained_palm_up.unwrap() < n_strongest + MIN_SEPARATION).map(|s| s.take_id.clone()).collect(),
-            negatives: neg.iter().filter(|s| s.sustained_palm_up.unwrap() + MIN_SEPARATION > p_weakest).map(|s| s.take_id.clone()).collect(),
+            positives: pos
+                .iter()
+                .filter(|s| s.sustained_palm_up.unwrap() < n_strongest + MIN_SEPARATION)
+                .map(|s| s.take_id.clone())
+                .collect(),
+            negatives: neg
+                .iter()
+                .filter(|s| s.sustained_palm_up.unwrap() + MIN_SEPARATION > p_weakest)
+                .map(|s| s.take_id.clone())
+                .collect(),
             detail: format!(
                 "the weakest held palm-up reached {p_weakest:.2} for {hold:.0} ms but a negative held {n_strongest:.2} (need {MIN_SEPARATION:.2} clearance): orientation alone cannot separate these; record clearer examples or change the recipe/context"
             ),
@@ -185,7 +276,9 @@ pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPoli
     let hi = p_weakest.min(enter_d.max).min(base + MAX_CHANGE);
     if lo >= hi {
         return Ok(FitOutcome::InsufficientEvidence {
-            reasons: vec![format!("bounded range empty: separating band [{n_strongest:.2}, {p_weakest:.2}] lies outside ±{MAX_CHANGE:.2} of baseline {base:.2}")],
+            reasons: vec![format!(
+                "bounded range empty: separating band [{n_strongest:.2}, {p_weakest:.2}] lies outside ±{MAX_CHANGE:.2} of baseline {base:.2}"
+            )],
             per_take,
         });
     }
@@ -201,21 +294,45 @@ pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPoli
     let enter = (best.2 * 1000.0).round() / 1000.0;
     let width = (base - exit_d.current).max(0.02);
     let exit = (enter - width).clamp(exit_d.min, enter - 0.02);
-    let mut values: BTreeMap<String, f64> = baseline.values().iter().map(|(k, v)| (k.0.clone(), *v)).collect();
+    let mut values: BTreeMap<String, f64> = baseline
+        .values()
+        .iter()
+        .map(|(k, v)| (k.0.clone(), *v))
+        .collect();
     values.insert(ids::PALM_UP_ENTER.into(), enter);
     values.insert(ids::PALM_UP_EXIT.into(), exit);
-    let typed: BTreeMap<ParameterId, f64> = values.iter().map(|(k, v)| (ParameterId(k.clone()), *v)).collect();
+    let typed: BTreeMap<ParameterId, f64> = values
+        .iter()
+        .map(|(k, v)| (ParameterId(k.clone()), *v))
+        .collect();
     Profile::from_values(0, &typed).map_err(|e| e.to_string())?;
     let mut explanation = vec![
-        format!("{} palm-up takes ({} natural, {} ghost-assisted): weakest held alignment {p_weakest:.2} over {hold:.0} ms", pos.len(), pos.len() - assisted_pos, assisted_pos),
-        format!("{} negative/other-gesture takes: strongest held alignment {n_strongest:.2}", neg.len()),
-        format!("enter {enter:.2} leaves {:.2} clearance to both; exit keeps the baseline width {width:.2}; hold time not fitted (use the dial)", best.0),
+        format!(
+            "{} palm-up takes ({} natural, {} ghost-assisted): weakest held alignment {p_weakest:.2} over {hold:.0} ms",
+            pos.len(),
+            pos.len() - assisted_pos,
+            assisted_pos
+        ),
+        format!(
+            "{} negative/other-gesture takes: strongest held alignment {n_strongest:.2}",
+            neg.len()
+        ),
+        format!(
+            "enter {enter:.2} leaves {:.2} clearance to both; exit keeps the baseline width {width:.2}; hold time not fitted (use the dial)",
+            best.0
+        ),
     ];
     if !unobservable.is_empty() {
-        explanation.push(format!("ignored (alignment never observable for the hold time): {}", unobservable.join(", ")));
+        explanation.push(format!(
+            "ignored (alignment never observable for the hold time): {}",
+            unobservable.join(", ")
+        ));
     }
     Ok(FitOutcome::Candidate {
-        changed: vec![(ids::PALM_UP_ENTER.into(), base, enter), (ids::PALM_UP_EXIT.into(), exit_d.current, exit)],
+        changed: vec![
+            (ids::PALM_UP_ENTER.into(), base, enter),
+            (ids::PALM_UP_EXIT.into(), exit_d.current, exit),
+        ],
         values,
         explanation,
         per_take,
@@ -224,7 +341,12 @@ pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPoli
 }
 
 /// `load` returns the raw take for a manifest entry. Only Fit-partition takes are read.
-pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy, load: &dyn Fn(&str) -> Result<Take, String>) -> Result<FitOutcome, String> {
+pub fn fit_pinch(
+    dataset: &FrozenDataset,
+    baseline: &Profile,
+    policy: &FitPolicy,
+    load: &dyn Fn(&str) -> Result<Take, String>,
+) -> Result<FitOutcome, String> {
     let mut pos = Vec::new();
     let mut neg = Vec::new();
     let mut assisted_pos = 0usize;
@@ -247,27 +369,53 @@ pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy
     let mut per_take: Vec<TakeGapSummary> = pos.iter().chain(neg.iter()).cloned().collect();
     per_take.sort_by(|a, b| a.take_id.cmp(&b.take_id));
     if !unobservable.is_empty() && pos.is_empty() && neg.is_empty() {
-        return Ok(FitOutcome::Unobservable { takes: unobservable });
+        return Ok(FitOutcome::Unobservable {
+            takes: unobservable,
+        });
     }
     let mut reasons = Vec::new();
     if pos.len() < policy.min_positive_takes {
-        reasons.push(format!("need ≥{} confirmed pinch takes in Fit, have {}", policy.min_positive_takes, pos.len()));
+        reasons.push(format!(
+            "need ≥{} confirmed pinch takes in Fit, have {}",
+            policy.min_positive_takes,
+            pos.len()
+        ));
     }
     if neg.len() < policy.min_negative_takes {
-        reasons.push(format!("need ≥{} confirmed negative takes in Fit, have {}", policy.min_negative_takes, neg.len()));
+        reasons.push(format!(
+            "need ≥{} confirmed negative takes in Fit, have {}",
+            policy.min_negative_takes,
+            neg.len()
+        ));
     }
     if !reasons.is_empty() {
         return Ok(FitOutcome::InsufficientEvidence { reasons, per_take });
     }
-    let p_worst = pos.iter().filter_map(|s| s.min_gap_m).fold(f64::MIN, f64::max);
-    let n_closest = neg.iter().filter_map(|s| s.min_gap_m).fold(f64::MAX, f64::min);
+    let p_worst = pos
+        .iter()
+        .filter_map(|s| s.min_gap_m)
+        .fold(f64::MIN, f64::max);
+    let n_closest = neg
+        .iter()
+        .filter_map(|s| s.min_gap_m)
+        .fold(f64::MAX, f64::min);
     if p_worst + policy.min_separation_m > n_closest {
         return Ok(FitOutcome::ConflictingIntents {
-            positives: pos.iter().filter(|s| s.min_gap_m.unwrap() + policy.min_separation_m > n_closest).map(|s| s.take_id.clone()).collect(),
-            negatives: neg.iter().filter(|s| s.min_gap_m.unwrap() < p_worst + policy.min_separation_m).map(|s| s.take_id.clone()).collect(),
+            positives: pos
+                .iter()
+                .filter(|s| s.min_gap_m.unwrap() + policy.min_separation_m > n_closest)
+                .map(|s| s.take_id.clone())
+                .collect(),
+            negatives: neg
+                .iter()
+                .filter(|s| s.min_gap_m.unwrap() < p_worst + policy.min_separation_m)
+                .map(|s| s.take_id.clone())
+                .collect(),
             detail: format!(
                 "worst pinch reached {:.1} mm but a negative reached {:.1} mm (need {:.1} mm clearance): the gap alone cannot separate these intents; record clearer examples or use a different recipe/context",
-                p_worst * 1e3, n_closest * 1e3, policy.min_separation_m * 1e3
+                p_worst * 1e3,
+                n_closest * 1e3,
+                policy.min_separation_m * 1e3
             ),
             per_take,
         });
@@ -275,11 +423,21 @@ pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy
     let enter_d = baseline.parameter(ids::PINCH_GAP_ENTER).unwrap().clone();
     let exit_d = baseline.parameter(ids::PINCH_GAP_EXIT).unwrap().clone();
     let base_enter = enter_d.current;
-    let lo = (p_worst).max(enter_d.min).max(base_enter - policy.max_change_m);
-    let hi = (n_closest).min(enter_d.max).min(base_enter + policy.max_change_m);
+    let lo = (p_worst)
+        .max(enter_d.min)
+        .max(base_enter - policy.max_change_m);
+    let hi = (n_closest)
+        .min(enter_d.max)
+        .min(base_enter + policy.max_change_m);
     if lo >= hi {
         return Ok(FitOutcome::InsufficientEvidence {
-            reasons: vec![format!("bounded range empty: separating band [{:.1}, {:.1}] mm lies outside ±{:.0} mm of baseline {:.1} mm", p_worst * 1e3, n_closest * 1e3, policy.max_change_m * 1e3, base_enter * 1e3)],
+            reasons: vec![format!(
+                "bounded range empty: separating band [{:.1}, {:.1}] mm lies outside ±{:.0} mm of baseline {:.1} mm",
+                p_worst * 1e3,
+                n_closest * 1e3,
+                policy.max_change_m * 1e3,
+                base_enter * 1e3
+            )],
             per_take,
         });
     }
@@ -297,23 +455,52 @@ pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy
     let width = (exit_d.current - base_enter).max(0.002);
     let exit = (enter + width).clamp(enter + 0.002, exit_d.max);
     let mut explanation = vec![
-        format!("{} pinch takes ({} natural, {} ghost-assisted): worst (largest) minimum gap {:.1} mm", pos.len(), pos.len() - assisted_pos, assisted_pos, p_worst * 1e3),
-        format!("{} negative takes: closest approach {:.1} mm", neg.len(), n_closest * 1e3),
-        format!("enter {:.1} mm leaves {:.1} mm clearance to both; exit keeps the baseline hysteresis width {:.1} mm", enter * 1e3, best.0 * 1e3, width * 1e3),
+        format!(
+            "{} pinch takes ({} natural, {} ghost-assisted): worst (largest) minimum gap {:.1} mm",
+            pos.len(),
+            pos.len() - assisted_pos,
+            assisted_pos,
+            p_worst * 1e3
+        ),
+        format!(
+            "{} negative takes: closest approach {:.1} mm",
+            neg.len(),
+            n_closest * 1e3
+        ),
+        format!(
+            "enter {:.1} mm leaves {:.1} mm clearance to both; exit keeps the baseline hysteresis width {:.1} mm",
+            enter * 1e3,
+            best.0 * 1e3,
+            width * 1e3
+        ),
     ];
     for s in &pos {
         if s.max_gap_after_min_m.unwrap_or(0.0) < exit {
-            explanation.push(format!("WARNING {}: no release above exit {:.1} mm observed after the pinch", s.take_id, exit * 1e3));
+            explanation.push(format!(
+                "WARNING {}: no release above exit {:.1} mm observed after the pinch",
+                s.take_id,
+                exit * 1e3
+            ));
         }
     }
     if !unobservable.is_empty() {
-        explanation.push(format!("ignored (gap never observable): {}", unobservable.join(", ")));
+        explanation.push(format!(
+            "ignored (gap never observable): {}",
+            unobservable.join(", ")
+        ));
     }
-    let mut values: BTreeMap<String, f64> = baseline.values().iter().map(|(k, v)| (k.0.clone(), *v)).collect();
+    let mut values: BTreeMap<String, f64> = baseline
+        .values()
+        .iter()
+        .map(|(k, v)| (k.0.clone(), *v))
+        .collect();
     values.insert(ids::PINCH_GAP_ENTER.into(), enter);
     values.insert(ids::PINCH_GAP_EXIT.into(), exit);
     // validate through the kernel (ranges + cross-constraints)
-    let typed: BTreeMap<ParameterId, f64> = values.iter().map(|(k, v)| (ParameterId(k.clone()), *v)).collect();
+    let typed: BTreeMap<ParameterId, f64> = values
+        .iter()
+        .map(|(k, v)| (ParameterId(k.clone()), *v))
+        .collect();
     Profile::from_values(0, &typed).map_err(|e| e.to_string())?;
     Ok(FitOutcome::Candidate {
         changed: vec![

@@ -16,7 +16,9 @@ pub fn replay(take: &Take, profile: &Profile) -> Result<Vec<EventDto>, String> {
     let mut out = Vec::new();
     for (i, input) in take.inputs.iter().enumerate() {
         // The live recorder only wrote inputs the engine accepted, so an error is corruption.
-        let f = e.push(input.clone()).map_err(|err| format!("input {i}: {err}"))?;
+        let f = e
+            .push(input.clone())
+            .map_err(|err| format!("input {i}: {err}"))?;
         out.extend(f.gestures.iter().map(codec::event_to_dto));
     }
     Ok(out)
@@ -43,15 +45,26 @@ pub fn compare_with_live(take: &Take) -> Result<ReplayComparison, String> {
         ));
     }
     let r = replay(take, &p)?;
-    let first = take.live_events.iter().zip(r.iter()).position(|(a, b)| a != b).or_else(|| {
-        (take.live_events.len() != r.len()).then(|| take.live_events.len().min(r.len()))
-    });
+    let first = take
+        .live_events
+        .iter()
+        .zip(r.iter())
+        .position(|(a, b)| a != b)
+        .or_else(|| {
+            (take.live_events.len() != r.len()).then(|| take.live_events.len().min(r.len()))
+        });
     Ok(ReplayComparison {
         take_id: take.header.take_id.clone(),
         profile_definition_hash: p.definition_hash().into(),
         live_events: take.live_events.len(),
         replay_events: r.len(),
         equal: first.is_none(),
-        first_difference: first.map(|i| format!("index {i}: live={:?} replay={:?}", take.live_events.get(i), r.get(i))),
+        first_difference: first.map(|i| {
+            format!(
+                "index {i}: live={:?} replay={:?}",
+                take.live_events.get(i),
+                r.get(i)
+            )
+        }),
     })
 }

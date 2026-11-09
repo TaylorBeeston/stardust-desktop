@@ -1,7 +1,11 @@
 //! Compile-checked adoption paths (this file only needs to type-check; nothing runs a server).
 #![allow(dead_code)]
+#![allow(
+    clippy::mutable_key_type,
+    reason = "InputMethod (a gluon Ref proxy) hashes by its stable ref identity; molecules keys its InputQueue map the same way"
+)]
 
-use stardust_gestures::{gestures, Gesture, GestureObserver, GestureRecognizer};
+use stardust_gestures::{Gesture, GestureObserver, GestureRecognizer, gestures};
 use stardust_xr_fusion::types::Timestamp;
 use stardust_xr_molecules::input_action::InputQueue;
 
@@ -12,9 +16,16 @@ fn molecules_client(queue: &InputQueue, recognizer: &mut GestureRecognizer, t: T
 }
 
 /// The observe-only observer feeds the same recognizer.
-fn observer_client(observer: &GestureObserver, recognizer: &mut GestureRecognizer, t: Timestamp) -> usize {
+fn observer_client(
+    observer: &GestureObserver,
+    recognizer: &mut GestureRecognizer,
+    t: Timestamp,
+) -> usize {
     let snaps = observer.input();
-    recognizer.update(snaps.iter().map(|(m, s)| (m, s.as_ref())), t).events.len()
+    recognizer
+        .update(snaps.iter().map(|(m, s)| (m, s.as_ref())), t)
+        .events
+        .len()
 }
 
 /// An asteroids app: one element.

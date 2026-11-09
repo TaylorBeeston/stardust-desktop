@@ -14,7 +14,11 @@ use hand_gestures::synthetic;
 use hand_gestures::*;
 use std::path::PathBuf;
 
-const TRACK: TrackKey = TrackKey { stream: StreamId(1), epoch: SourceEpoch(1), hand: HandId(1) };
+const TRACK: TrackKey = TrackKey {
+    stream: StreamId(1),
+    epoch: SourceEpoch(1),
+    hand: HandId(1),
+};
 
 fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("gesture-lab-test-{}-{}", name, std::process::id()));
@@ -53,11 +57,22 @@ impl Feeder {
             match script::at(&keys, self.t - start) {
                 Some(p) => {
                     self.obs += 1;
-                    batch.push(EngineInput::Observed(synthetic::sample(TRACK, Side::Right, self.obs, self.t, SpaceEpoch(1), p)));
+                    batch.push(EngineInput::Observed(synthetic::sample(
+                        TRACK,
+                        Side::Right,
+                        self.obs,
+                        self.t,
+                        SpaceEpoch(1),
+                        p,
+                    )));
                     visible = true;
                 }
                 None if visible => {
-                    batch.push(EngineInput::Missing { track: TRACK, at: SampleTime((self.t * 1e6) as u64), reason: MissingReason::NotTracked });
+                    batch.push(EngineInput::Missing {
+                        track: TRACK,
+                        at: SampleTime((self.t * 1e6) as u64),
+                        reason: MissingReason::NotTracked,
+                    });
                     visible = false;
                 }
                 None => {}
@@ -97,11 +112,17 @@ fn full_lifecycle_capture_confirm_fit_validate_commit_undo_reload() {
 
     // Prompt-suggested labels are not truth: fitting without confirmation is refused.
     s.fit();
-    assert!(matches!(s.last_fit(), Some(FitOutcome::InsufficientEvidence { .. })), "{:?}", s.last_fit());
+    assert!(
+        matches!(s.last_fit(), Some(FitOutcome::InsufficientEvidence { .. })),
+        "{:?}",
+        s.last_fit()
+    );
 
     s.confirm_labels();
     s.fit();
-    let Some(FitOutcome::Candidate { changed, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
+    let Some(FitOutcome::Candidate { changed, .. }) = s.last_fit() else {
+        panic!("{:?}", s.last_fit())
+    };
     let enter = changed[0].2;
     assert!((0.0095..0.031).contains(&enter), "fitted enter {enter}");
     assert_eq!(s.draft_values()[ids::PINCH_GAP_ENTER], enter);
@@ -118,7 +139,11 @@ fn full_lifecycle_capture_confirm_fit_validate_commit_undo_reload() {
     // Changing the draft after validation invalidates commit.
     s.set_param(ids::PALM_UP_HOLD_MS, 350.0);
     s.commit();
-    assert_eq!(s.store().head().unwrap(), 0, "draft changed since validation");
+    assert_eq!(
+        s.store().head().unwrap(),
+        0,
+        "draft changed since validation"
+    );
     s.set_param(ids::PALM_UP_HOLD_MS, 300.0);
     s.validate();
     s.commit();
@@ -137,10 +162,24 @@ fn full_lifecycle_capture_confirm_fit_validate_commit_undo_reload() {
     s2.set_param(ids::PINCH_GAP_ENTER, ((enter + 0.002) * 1e4).round() / 1e4);
     s2.validate();
     let r = s2.last_validation().unwrap();
-    assert!(matches!(r.verdict, Verdict::InsufficientEvidence(_)), "{r:#?}");
-    assert!(r.excluded.iter().all(|(_, why)| why.contains("already viewed")) && r.excluded.len() == 3, "{:?}", r.excluded);
+    assert!(
+        matches!(r.verdict, Verdict::InsufficientEvidence(_)),
+        "{r:#?}"
+    );
+    assert!(
+        r.excluded
+            .iter()
+            .all(|(_, why)| why.contains("already viewed"))
+            && r.excluded.len() == 3,
+        "{:?}",
+        r.excluded
+    );
     s2.commit();
-    assert_eq!(s2.store().head().unwrap(), 1, "no commit without untouched held-out data");
+    assert_eq!(
+        s2.store().head().unwrap(),
+        1,
+        "no commit without untouched held-out data"
+    );
     let mut f2 = Feeder { t: 0.0, obs: 0 };
     f2.take(&mut s2, TakeKind::HeldOutPinch, "pinch");
     f2.take(&mut s2, TakeKind::HeldOutPinch, "pinch");
@@ -179,8 +218,17 @@ fn every_take_replays_to_exactly_the_live_event_log() {
     // pinch-dropout: the live log shows a TrackingLost cancellation, never an Ended
     let last_pinch = take::list_takes(&dir).into_iter().rev().nth(1).unwrap();
     let t = take::load_take(&dir, &last_pinch).unwrap();
-    let tr: Vec<&str> = t.live_events.iter().filter(|e| e.gesture == "index_pinch").map(|e| e.transition.as_str()).collect();
-    assert_eq!(tr, vec!["started", "completed", "cancelled:trackinglost"], "{tr:?}");
+    let tr: Vec<&str> = t
+        .live_events
+        .iter()
+        .filter(|e| e.gesture == "index_pinch")
+        .map(|e| e.transition.as_str())
+        .collect();
+    assert_eq!(
+        tr,
+        vec!["started", "completed", "cancelled:trackinglost"],
+        "{tr:?}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -193,10 +241,15 @@ fn tampered_raw_take_is_detected() {
     let id = take::list_takes(&dir).pop().unwrap();
     let p = dir.join("takes").join(&id).join("inputs.jsonl");
     let mut text = std::fs::read_to_string(&p).unwrap();
-    text.push_str(&text.lines().last().unwrap().to_string());
+    let last = text.lines().last().unwrap().to_owned();
+    text.push_str(&last);
     text.push('\n');
     std::fs::write(&p, text).unwrap();
-    assert!(take::load_take(&dir, &id).unwrap_err().contains("hash mismatch"));
+    assert!(
+        take::load_take(&dir, &id)
+            .unwrap_err()
+            .contains("hash mismatch")
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -208,12 +261,18 @@ fn lineage_leak_across_partitions_is_rejected() {
     f.take(&mut s, TakeKind::FitPinch, "pinch");
     f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
     let ids_: Vec<String> = take::list_takes(&dir);
-    let headers: Vec<_> = ids_.iter().map(|i| take::load_take(&dir, i).unwrap()).map(|t| (t.header, t.seal.inputs_hash)).collect();
+    let headers: Vec<_> = ids_
+        .iter()
+        .map(|i| take::load_take(&dir, i).unwrap())
+        .map(|t| (t.header, t.seal.inputs_hash))
+        .collect();
     // Pretend the held-out take was derived from the fit take (same lineage root).
     let mut forged = headers.clone();
     forged[1].0.lineage_root = forged[0].0.lineage_root.clone();
     match dataset::freeze(&dir, &forged) {
-        Err(dataset::DatasetError::LineageLeak { partitions, .. }) => assert_eq!(partitions.len(), 2),
+        Err(dataset::DatasetError::LineageLeak { partitions, .. }) => {
+            assert_eq!(partitions.len(), 2)
+        }
         other => panic!("expected leak, got {other:?}"),
     }
     assert!(dataset::freeze(&dir, &headers).is_ok());
@@ -230,8 +289,16 @@ fn inseparable_examples_report_conflict_instead_of_a_threshold() {
     f.take(&mut s, TakeKind::FitNegative, "deep-near-miss"); // the same motion labelled negative
     s.confirm_labels();
     s.fit();
-    assert!(matches!(s.last_fit(), Some(FitOutcome::ConflictingIntents { .. })), "{:?}", s.last_fit());
-    assert_eq!(s.draft_values()[ids::PINCH_GAP_ENTER], 0.025, "draft untouched");
+    assert!(
+        matches!(s.last_fit(), Some(FitOutcome::ConflictingIntents { .. })),
+        "{:?}",
+        s.last_fit()
+    );
+    assert_eq!(
+        s.draft_values()[ids::PINCH_GAP_ENTER],
+        0.025,
+        "draft untouched"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -249,10 +316,16 @@ fn failed_validation_retires_viewed_takes_and_requires_fresh_ones() {
     assert!(matches!(r.verdict, Verdict::Failed(_)), "{r:#?}");
     assert_eq!(r.false_events, 1);
     for id in take::list_takes(&dir) {
-        assert_eq!(dataset::latest_assignment(&dir, &id).unwrap().partition, Partition::Development);
+        assert_eq!(
+            dataset::latest_assignment(&dir, &id).unwrap().partition,
+            Partition::Development
+        );
     }
     s.validate();
-    assert!(matches!(s.last_validation().unwrap().verdict, Verdict::InsufficientEvidence(_)));
+    assert!(matches!(
+        s.last_validation().unwrap().verdict,
+        Verdict::InsufficientEvidence(_)
+    ));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -266,10 +339,19 @@ fn excluded_and_unconfirmed_takes_never_enter_the_dataset() {
     f.take(&mut s, TakeKind::FitPinch, "pinch");
     s.exclude_last("tracking glitch");
     f.take(&mut s, TakeKind::FitNegative, "rest"); // left unconfirmed
-    let headers: Vec<_> = take::list_takes(&dir).iter().map(|i| take::load_take(&dir, i).unwrap()).map(|t| (t.header, t.seal.inputs_hash)).collect();
+    let headers: Vec<_> = take::list_takes(&dir)
+        .iter()
+        .map(|i| take::load_take(&dir, i).unwrap())
+        .map(|t| (t.header, t.seal.inputs_hash))
+        .collect();
     let ds = dataset::freeze(&dir, &headers).unwrap();
     assert_eq!(ds.manifest().entries.len(), 1);
-    let reasons: Vec<&str> = ds.manifest().left_out.iter().map(|(_, r)| r.as_str()).collect();
+    let reasons: Vec<&str> = ds
+        .manifest()
+        .left_out
+        .iter()
+        .map(|(_, r)| r.as_str())
+        .collect();
     assert!(reasons.iter().any(|r| r.starts_with("excluded")));
     assert!(reasons.iter().any(|r| r.contains("not confirmed")));
     // the exclusion is a new label revision; the prompt label is still in the log
@@ -292,8 +374,16 @@ fn store_compare_and_swap_rejects_stale_writer() {
     s.commit();
     assert_eq!(s.store().head().unwrap(), 1);
     let mut other = ProfileStore::open(&dir, "taylor-local").unwrap();
-    let err = other.commit(0, CommitRequest::RestoreAccepted(1), &fingerprint()).unwrap_err();
-    assert_eq!(err, StoreError::RevisionConflict { expected: 0, actual: 1 });
+    let err = other
+        .commit(0, CommitRequest::RestoreAccepted(1), &fingerprint())
+        .unwrap_err();
+    assert_eq!(
+        err,
+        StoreError::RevisionConflict {
+            expected: 0,
+            actual: 1
+        }
+    );
     assert_eq!(other.head().unwrap(), 1);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -311,14 +401,24 @@ fn activation_writes_the_shared_record_every_consumer_hot_reloads() {
     let pdir = stardust_gestures::profile::profile_dir_in(&dir, "taylor-local");
     let mut c = stardust_gestures::RecognizerCore::new(pdir);
     c.set_observed(fingerprint());
-    let hold = synthetic::PoseParams { pinch_gap_m: 0.009, ..synthetic::PoseParams::RELAXED };
+    let hold = synthetic::PoseParams {
+        pinch_gap_m: 0.009,
+        ..synthetic::PoseParams::RELAXED
+    };
     let (mut t, mut n) = (0.0, 0u64);
     let mut run = |c: &mut stardust_gestures::RecognizerCore, ms: f64, p| {
         let mut ev = vec![];
         let end = t + ms;
         while t < end {
             n += 1;
-            for fr in c.push(&[EngineInput::Observed(synthetic::sample(TRACK, Side::Right, n, t, SpaceEpoch(1), p))]) {
+            for fr in c.push(&[EngineInput::Observed(synthetic::sample(
+                TRACK,
+                Side::Right,
+                n,
+                t,
+                SpaceEpoch(1),
+                p,
+            ))]) {
                 ev.extend(fr.gestures);
             }
             t += 10.0;
@@ -326,31 +426,82 @@ fn activation_writes_the_shared_record_every_consumer_hot_reloads() {
         ev
     };
     run(&mut c, 200.0, synthetic::PoseParams::RELAXED);
-    assert_eq!(run(&mut c, 100.0, hold).iter().filter(|e| e.transition == GestureTransition::Completed).count(), 1);
-    assert!(c.shared_mut().check().map(|u| c.apply(u)).unwrap_or_default().is_empty(), "commit alone activates nothing");
+    assert_eq!(
+        run(&mut c, 100.0, hold)
+            .iter()
+            .filter(|e| e.transition == GestureTransition::Completed)
+            .count(),
+        1
+    );
+    assert!(
+        c.shared_mut()
+            .check()
+            .map(|u| c.apply(u))
+            .unwrap_or_default()
+            .is_empty(),
+        "commit alone activates nothing"
+    );
     s.activate_head();
     assert_eq!(s.store().active().unwrap().revision, 1);
     let u = c.shared_mut().check().expect("ACTIVE changed");
     let cancelled = c.apply(u);
-    assert_eq!(cancelled.iter().map(|e| e.transition).collect::<Vec<_>>(), vec![GestureTransition::Cancelled(Cancellation::ProfileChanged)]);
-    assert!(matches!(c.status(), stardust_gestures::ProfileStatus::Active { revision: 1, note: None, .. }), "{:?}", c.status());
-    assert!(run(&mut c, 300.0, hold).is_empty(), "still held: no Started under the new profile");
+    assert_eq!(
+        cancelled.iter().map(|e| e.transition).collect::<Vec<_>>(),
+        vec![GestureTransition::Cancelled(Cancellation::ProfileChanged)]
+    );
+    assert!(
+        matches!(
+            c.status(),
+            stardust_gestures::ProfileStatus::Active {
+                revision: 1,
+                note: None,
+                ..
+            }
+        ),
+        "{:?}",
+        c.status()
+    );
+    assert!(
+        run(&mut c, 300.0, hold).is_empty(),
+        "still held: no Started under the new profile"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn codec_preserves_missing_versus_zero() {
-    let base = || HandSample::builder(TRACK, Side::Left, ObservationId(3), SampleTime(5), SpaceEpoch(2), synthetic::provenance());
+    let base = || {
+        HandSample::builder(
+            TRACK,
+            Side::Left,
+            ObservationId(3),
+            SampleTime(5),
+            SpaceEpoch(2),
+            synthetic::provenance(),
+        )
+    };
     let s = base()
-        .joint(JointId::Tip(Finger::Thumb), Availability::Unknown(MissingReason::Occluded))
+        .joint(
+            JointId::Tip(Finger::Thumb),
+            Availability::Unknown(MissingReason::Occluded),
+        )
         .native(NativeMetric::PinchStrength, Availability::Known(0.0))
-        .native(NativeMetric::GrabStrength, Availability::Unknown(MissingReason::NotPublished))
+        .native(
+            NativeMetric::GrabStrength,
+            Availability::Unknown(MissingReason::NotPublished),
+        )
         .build()
         .unwrap();
     let back = codec::dto_to_sample(&codec::sample_to_dto(&s)).unwrap();
     assert_eq!(back, s);
-    assert_eq!(back.native(NativeMetric::PinchStrength), Availability::Known(0.0));
-    assert_eq!(back.native(NativeMetric::GrabStrength), Availability::Unknown(MissingReason::NotPublished));
+    assert_eq!(
+        back.native(NativeMetric::PinchStrength),
+        Availability::Known(0.0)
+    );
+    assert_eq!(
+        back.native(NativeMetric::GrabStrength),
+        Availability::Unknown(MissingReason::NotPublished)
+    );
     assert_eq!(back.up(), Availability::Unknown(MissingReason::NoContext));
 }
 
@@ -369,9 +520,18 @@ fn synthetic_declared_source_is_never_compatible_with_another_source() {
     let mut s2 = CalibrationSession::open(&dir, "taylor-local", "s2", real).unwrap();
     s2.validate();
     let r = s2.last_validation().unwrap();
-    assert!(matches!(r.verdict, Verdict::InsufficientEvidence(_)), "{r:#?}");
+    assert!(
+        matches!(r.verdict, Verdict::InsufficientEvidence(_)),
+        "{r:#?}"
+    );
     assert_eq!(r.excluded.len(), 3);
-    assert!(r.excluded.iter().all(|(_, why)| why.starts_with("unsupported") && why.contains("declared_source")), "{:?}", r.excluded);
+    assert!(
+        r.excluded
+            .iter()
+            .all(|(_, why)| why.starts_with("unsupported") && why.contains("declared_source")),
+        "{:?}",
+        r.excluded
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -386,18 +546,33 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[test]
 fn guidance_fades_and_switches_itself_off() {
     let mut g = Guidance::default();
-    assert_eq!((g.mode, g.prompt()), (GuidanceMode::Off, PromptCondition::NaturalNoCue));
+    assert_eq!(
+        (g.mode, g.prompt()),
+        (GuidanceMode::Off, PromptCondition::NaturalNoCue)
+    );
     g.cycle();
-    assert_eq!((g.prompt(), g.opacity()), (PromptCondition::PersonalGhost, 1.0));
+    assert_eq!(
+        (g.prompt(), g.opacity()),
+        (PromptCondition::PersonalGhost, 1.0)
+    );
     g.after_assisted_take();
-    assert_eq!((g.prompt(), g.opacity()), (PromptCondition::FadedGhost, 0.6));
+    assert_eq!(
+        (g.prompt(), g.opacity()),
+        (PromptCondition::FadedGhost, 0.6)
+    );
     g.after_assisted_take();
     assert_eq!(g.opacity(), 0.3);
     g.after_assisted_take();
-    assert_eq!((g.mode, g.prompt()), (GuidanceMode::Off, PromptCondition::NaturalNoCue));
+    assert_eq!(
+        (g.mode, g.prompt()),
+        (GuidanceMode::Off, PromptCondition::NaturalNoCue)
+    );
     g.cycle();
     g.cycle();
-    assert_eq!((g.mode, g.prompt()), (GuidanceMode::Generic, PromptCondition::GenericGhost));
+    assert_eq!(
+        (g.mode, g.prompt()),
+        (GuidanceMode::Generic, PromptCondition::GenericGhost)
+    );
 }
 
 #[test]
@@ -405,25 +580,52 @@ fn personal_ghost_needs_a_confirmed_natural_take_and_is_the_persons_own_unwarped
     let dir = tmp("ghost");
     let mut s = session(&dir);
     let mut f = Feeder { t: 0.0, obs: 0 };
-    assert!(guidance::personal_ghost(&dir, "index_pinch").is_err(), "nothing recorded yet");
+    assert!(
+        guidance::personal_ghost(&dir, "index_pinch").is_err(),
+        "nothing recorded yet"
+    );
     f.take(&mut s, TakeKind::FitPinch, "pinch");
-    assert!(guidance::personal_ghost(&dir, "index_pinch").is_err(), "unconfirmed labels are not enough");
+    assert!(
+        guidance::personal_ghost(&dir, "index_pinch").is_err(),
+        "unconfirmed labels are not enough"
+    );
     s.confirm_labels();
     let g = guidance::personal_ghost(&dir, "index_pinch").unwrap();
-    let GhostSource::Personal { take_id, observation, value, .. } = &g.source else { panic!() };
+    let GhostSource::Personal {
+        take_id,
+        observation,
+        value,
+        ..
+    } = &g.source
+    else {
+        panic!()
+    };
     assert!(*value < 0.0101, "apex is the tightest pinch: {value}");
     // joints equal the recorded sample's joints relative to its palm (no warping)
     let t = take::load_take(&dir, take_id).unwrap();
-    let sample = t.inputs.iter().find_map(|i| match i { EngineInput::Observed(s) if s.observation().0 == *observation => Some(s.clone()), _ => None }).unwrap();
+    let sample = t
+        .inputs
+        .iter()
+        .find_map(|i| match i {
+            EngineInput::Observed(s) if s.observation().0 == *observation => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap();
     let palm = sample.joint(JointId::Palm).known().unwrap().position.0;
     for (k, id) in guidance::DRAW_ORDER.iter().enumerate() {
         let j = sample.joint(*id).known().unwrap().position.0;
-        assert_eq!(g.joints_rel_palm[k], [j[0] - palm[0], j[1] - palm[1], j[2] - palm[2]]);
+        assert_eq!(
+            g.joints_rel_palm[k],
+            [j[0] - palm[0], j[1] - palm[1], j[2] - palm[2]]
+        );
     }
     // placement is a rigid translation beside the live hand: all pairwise distances kept
     let live = [0.3, -0.1, -0.4];
     let placed = guidance::place(&g, live);
-    assert!(dist(placed[1], live) > 0.12, "beside, not on top of, the live hand");
+    assert!(
+        dist(placed[1], live) > 0.12,
+        "beside, not on top of, the live hand"
+    );
     for a in 0..26 {
         for b in 0..26 {
             let r = dist(g.joints_rel_palm[a], g.joints_rel_palm[b]);
@@ -437,7 +639,9 @@ fn personal_ghost_needs_a_confirmed_natural_take_and_is_the_persons_own_unwarped
 fn generic_ghost_is_labelled_and_scaled_to_the_live_hand() {
     let g = guidance::generic_ghost("index_pinch", None);
     let base = guidance::hand_size(&g.joints_rel_palm);
-    assert!(matches!(&g.source, GhostSource::Generic { exemplar, scale } if exemplar.contains("synthetic") && *scale == 1.0));
+    assert!(
+        matches!(&g.source, GhostSource::Generic { exemplar, scale } if exemplar.contains("synthetic") && *scale == 1.0)
+    );
     let g2 = guidance::generic_ghost("index_pinch", Some(base * 1.2));
     assert!((guidance::hand_size(&g2.joints_rel_palm) / base - 1.2).abs() < 1e-3);
     assert!(g2.source.describe().contains("GENERIC"));
@@ -461,27 +665,50 @@ fn assisted_takes_record_their_cue_and_heldout_takes_never_show_one() {
     f.take(&mut s, TakeKind::FitPinch, "pinch");
     f.take(&mut s, TakeKind::FitPinch, "pinch");
     let ids_: Vec<String> = take::list_takes(&dir);
-    let h: Vec<_> = ids_.iter().map(|i| take::load_take(&dir, i).unwrap().header).collect();
+    let h: Vec<_> = ids_
+        .iter()
+        .map(|i| take::load_take(&dir, i).unwrap().header)
+        .collect();
     let prompts: Vec<_> = h.iter().map(|x| x.prompt.clone()).collect();
-    assert_eq!(prompts, vec![
-        PromptCondition::NaturalNoCue,
-        PromptCondition::PersonalGhost,
-        PromptCondition::ValidationNoCue,
-        PromptCondition::FadedGhost,
-        PromptCondition::FadedGhost,
-    ]);
+    assert_eq!(
+        prompts,
+        vec![
+            PromptCondition::NaturalNoCue,
+            PromptCondition::PersonalGhost,
+            PromptCondition::ValidationNoCue,
+            PromptCondition::FadedGhost,
+            PromptCondition::FadedGhost,
+        ]
+    );
     assert!(h[2].cue.is_none());
     let c = h[1].cue.as_ref().unwrap();
     assert!(matches!(&c.source, GhostSource::Personal { take_id, .. } if *take_id == ids_[0]));
-    assert_eq!((h[1].cue.as_ref().unwrap().opacity, h[3].cue.as_ref().unwrap().opacity, h[4].cue.as_ref().unwrap().opacity), (1.0, 0.6, 0.3));
-    assert_eq!(s.guidance().mode, GuidanceMode::Off, "faded out after three assisted takes");
+    assert_eq!(
+        (
+            h[1].cue.as_ref().unwrap().opacity,
+            h[3].cue.as_ref().unwrap().opacity,
+            h[4].cue.as_ref().unwrap().opacity
+        ),
+        (1.0, 0.6, 0.3)
+    );
+    assert_eq!(
+        s.guidance().mode,
+        GuidanceMode::Off,
+        "faded out after three assisted takes"
+    );
     // the assisted label keeps its condition; fit reports natural vs assisted positives
     s.confirm_labels();
     f.take(&mut s, TakeKind::FitNegative, "near-miss");
     s.confirm_labels();
     s.fit();
-    let Some(FitOutcome::Candidate { explanation, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
-    assert!(explanation[0].contains("1 natural, 3 ghost-assisted"), "{}", explanation[0]);
+    let Some(FitOutcome::Candidate { explanation, .. }) = s.last_fit() else {
+        panic!("{:?}", s.last_fit())
+    };
+    assert!(
+        explanation[0].contains("1 natural, 3 ghost-assisted"),
+        "{}",
+        explanation[0]
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -496,9 +723,17 @@ fn sustained_palm_up_is_the_level_held_for_the_whole_hold_window() {
     f.take(&mut s, TakeKind::FitNegative, "palm-up-brief");
     f.take(&mut s, TakeKind::FitNegative, "palm-tilt");
     let ids_ = take::list_takes(&dir);
-    let v = |i: usize| gesture_lab::fit::sustained_palm_up(&take::load_take(&dir, &ids_[i]).unwrap(), 300.0).0.unwrap();
+    let v = |i: usize| {
+        gesture_lab::fit::sustained_palm_up(&take::load_take(&dir, &ids_[i]).unwrap(), 300.0)
+            .0
+            .unwrap()
+    };
     assert!(v(0) > 0.95, "held palm-up {}", v(0));
-    assert!(v(1) < 0.9, "a 150 ms flash is not held for 300 ms: {}", v(1));
+    assert!(
+        v(1) < 0.9,
+        "a 150 ms flash is not held for 300 ms: {}",
+        v(1)
+    );
     assert!((v(2) - 0.55).abs() < 0.03, "tilt held at ~0.55: {}", v(2));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -517,10 +752,20 @@ fn palm_up_fit_then_validation_requires_held_out_palm_up_data() {
     s.cycle_target();
     assert_eq!(s.target(), "palm_up_hold");
     s.fit();
-    let Some(FitOutcome::Candidate { changed, explanation, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
+    let Some(FitOutcome::Candidate {
+        changed,
+        explanation,
+        ..
+    }) = s.last_fit()
+    else {
+        panic!("{:?}", s.last_fit())
+    };
     assert_eq!(changed[0].0, ids::PALM_UP_ENTER);
     let enter = changed[0].2;
-    assert!((0.6..0.95).contains(&enter), "fitted palm-up enter {enter}; {explanation:?}");
+    assert!(
+        (0.6..0.95).contains(&enter),
+        "fitted palm-up enter {enter}; {explanation:?}"
+    );
     assert!(s.draft_values()[ids::PALM_UP_EXIT] <= enter - 0.02);
     // only palm-up changed vs HEAD: palm-up held-out data is required, pinch data is not enough
     f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
@@ -529,7 +774,11 @@ fn palm_up_fit_then_validation_requires_held_out_palm_up_data() {
     s.validate();
     let r = s.last_validation().unwrap().clone();
     assert_eq!(r.required_gestures, vec!["palm_up_hold".to_string()]);
-    assert!(matches!(&r.verdict, Verdict::InsufficientEvidence(v) if v.iter().any(|x| x.contains("held-out palm_up_hold"))), "{:?}", r.verdict);
+    assert!(
+        matches!(&r.verdict, Verdict::InsufficientEvidence(v) if v.iter().any(|x| x.contains("held-out palm_up_hold"))),
+        "{:?}",
+        r.verdict
+    );
     f.take(&mut s, TakeKind::HeldOutPalmUp, "palm-up-hold");
     f.take(&mut s, TakeKind::HeldOutPalmUp, "palm-up-hold");
     f.take(&mut s, TakeKind::HeldOutNegative, "palm-tilt");
@@ -540,7 +789,10 @@ fn palm_up_fit_then_validation_requires_held_out_palm_up_data() {
     assert_eq!(r.verdict, Verdict::Passed, "{r:#?}");
     let g = &r.per_gesture["palm_up_hold"];
     assert_eq!((g.positive_takes, g.recalled, g.false_events), (2, 2, 0));
-    assert!(g.negative_takes >= 3, "pinch, near-miss and tilt takes are palm-up negatives");
+    assert!(
+        g.negative_takes >= 3,
+        "pinch, near-miss and tilt takes are palm-up negatives"
+    );
     s.commit();
     assert_eq!(s.store().head().unwrap(), 1);
     std::fs::remove_dir_all(&dir).ok();
@@ -557,8 +809,16 @@ fn conflicting_palm_up_examples_are_reported_not_fitted() {
     s.confirm_labels();
     s.cycle_target();
     s.fit();
-    assert!(matches!(s.last_fit(), Some(FitOutcome::ConflictingIntents { .. })), "{:?}", s.last_fit());
-    assert_eq!(s.draft_values()[ids::PALM_UP_ENTER], 0.80, "draft untouched");
+    assert!(
+        matches!(s.last_fit(), Some(FitOutcome::ConflictingIntents { .. })),
+        "{:?}",
+        s.last_fit()
+    );
+    assert_eq!(
+        s.draft_values()[ids::PALM_UP_ENTER],
+        0.80,
+        "draft untouched"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -566,12 +826,19 @@ fn conflicting_palm_up_examples_are_reported_not_fitted() {
 fn changed_parameters_without_a_recipe_block_validation() {
     let head = Profile::starter();
     let mut d = head.edit();
-    d.set(&ParameterId::new(ids::OPEN_SPREAD_ENTER), 0.09).unwrap();
+    d.set(&ParameterId::new(ids::OPEN_SPREAD_ENTER), 0.09)
+        .unwrap();
     d.set(&ParameterId::new(ids::MAX_GAP_MS), 200.0).unwrap();
     let cand = d.validate().unwrap();
     let (g, blocked) = gesture_lab::validate::changed_gestures(&cand, &head);
     assert!(g.is_empty());
-    assert_eq!(blocked, vec![ids::MAX_GAP_MS.to_string(), ids::OPEN_SPREAD_ENTER.to_string()]);
+    assert_eq!(
+        blocked,
+        vec![
+            ids::MAX_GAP_MS.to_string(),
+            ids::OPEN_SPREAD_ENTER.to_string()
+        ]
+    );
 }
 
 // ---------------- time-range labels ----------------
@@ -586,28 +853,62 @@ fn suggested_ranges_are_typed_suggestions_until_a_person_confirms_and_trims_them
     s.suggest_ranges();
     let p = s.pending_ranges().unwrap().clone();
     assert_eq!(p.suggested.len(), 3, "{}", p.describe());
-    assert!(p.suggested.windows(2).all(|w| w[0].end_ns <= w[1].start_ns), "non-overlapping");
+    assert!(
+        p.suggested.windows(2).all(|w| w[0].end_ns <= w[1].start_ns),
+        "non-overlapping"
+    );
     let id = take::list_takes(&dir).pop().unwrap();
     let t = take::load_take(&dir, &id).unwrap();
     // each range contains its pinch apex (gap ~9 mm)
     for r in &p.suggested {
-        let min = ranges::observed(&t).into_iter().filter(|x| r.contains(x.at().0)).filter_map(|x| PoseModel::feature(x, Feature::IndexThumbGap).value.known()).fold(1.0f32, f32::min);
+        let min = ranges::observed(&t)
+            .into_iter()
+            .filter(|x| r.contains(x.at().0))
+            .filter_map(|x| PoseModel::feature(x, Feature::IndexThumbGap).value.known())
+            .fold(1.0f32, f32::min);
         assert!(min < 0.011, "range without a pinch: {min}");
     }
     let a = dataset::latest_annotation(&dir, &id).unwrap();
     assert!(matches!(a.origin, AnnotationOrigin::ModelSuggested { .. }));
-    let headers: Vec<_> = take::list_takes(&dir).iter().map(|i| take::load_take(&dir, i).unwrap()).map(|t| (t.header, t.seal.inputs_hash)).collect();
-    assert!(dataset::freeze(&dir, &headers).unwrap().manifest().entries.is_empty(), "suggestions never count");
+    let headers: Vec<_> = take::list_takes(&dir)
+        .iter()
+        .map(|i| take::load_take(&dir, i).unwrap())
+        .map(|t| (t.header, t.seal.inputs_hash))
+        .collect();
+    assert!(
+        dataset::freeze(&dir, &headers)
+            .unwrap()
+            .manifest()
+            .entries
+            .is_empty(),
+        "suggestions never count"
+    );
     // trim the first range start by +100 ms, then confirm
     s.set_range_trim(true, 100.0);
     s.confirm_labels();
     let log = dataset::annotations(&dir, &id);
     let last = log.last().unwrap();
-    assert!(matches!(last.origin, AnnotationOrigin::UserConfirmed { .. }));
-    assert_eq!(last.intervals[0].start_ns, p.suggested[0].start_ns + 100_000_000);
+    assert!(matches!(
+        last.origin,
+        AnnotationOrigin::UserConfirmed { .. }
+    ));
+    assert_eq!(
+        last.intervals[0].start_ns,
+        p.suggested[0].start_ns + 100_000_000
+    );
     assert_eq!(last.intervals[1], p.suggested[1]);
-    assert_eq!(last.intended, IntendedClass::Gesture { gesture: "index_pinch".into(), count: 3 });
-    assert!(log.iter().any(|a| matches!(a.origin, AnnotationOrigin::ModelSuggested { .. })), "suggestion kept in history");
+    assert_eq!(
+        last.intended,
+        IntendedClass::Gesture {
+            gesture: "index_pinch".into(),
+            count: 3
+        }
+    );
+    assert!(
+        log.iter()
+            .any(|a| matches!(a.origin, AnnotationOrigin::ModelSuggested { .. })),
+        "suggestion kept in history"
+    );
     let total = t.seal.valid_observation_ms;
     let outside = ranges::valid_ms_outside(&t, &last.intervals.iter().collect::<Vec<_>>());
     assert!(outside > 0.0 && outside < total);
@@ -633,9 +934,21 @@ fn a_multi_episode_take_validates_by_ranges_with_latency() {
     let r = s.last_validation().unwrap().clone();
     assert_eq!(r.verdict, Verdict::Passed, "{r:#?}");
     let g = &r.per_gesture["index_pinch"];
-    assert_eq!((g.positive_takes, g.recalled, g.duplicate_completions, g.range_episodes), (4, 4, 0, 3));
+    assert_eq!(
+        (
+            g.positive_takes,
+            g.recalled,
+            g.duplicate_completions,
+            g.range_episodes
+        ),
+        (4, 4, 0, 3)
+    );
     assert_eq!(g.latency_ms.len(), 3);
-    assert!(g.latency_ms.iter().all(|l| (0.0..800.0).contains(l)), "{:?}", g.latency_ms);
+    assert!(
+        g.latency_ms.iter().all(|l| (0.0..800.0).contains(l)),
+        "{:?}",
+        g.latency_ms
+    );
     assert!(r.notes.iter().any(|n| n.contains("onset latency")));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -650,7 +963,11 @@ fn without_ranges_the_same_take_counts_duplicates() {
     s.confirm_labels();
     s.validate();
     let r = s.last_validation().unwrap();
-    assert!(matches!(&r.verdict, Verdict::Failed(v) if v.iter().any(|x| x.contains("duplicate"))), "{:?}", r.verdict);
+    assert!(
+        matches!(&r.verdict, Verdict::Failed(v) if v.iter().any(|x| x.contains("duplicate"))),
+        "{:?}",
+        r.verdict
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -665,9 +982,21 @@ fn fit_uses_range_segments_and_time_outside_them() {
     f.take(&mut s, TakeKind::FitNegative, "near-miss");
     s.confirm_labels();
     s.fit();
-    let Some(FitOutcome::Candidate { per_take, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
-    assert_eq!(per_take.iter().filter(|p| p.take_id.contains("#range")).count(), 3);
-    assert!(per_take.iter().any(|p| p.take_id.contains("#outside") && p.class == "negative"));
+    let Some(FitOutcome::Candidate { per_take, .. }) = s.last_fit() else {
+        panic!("{:?}", s.last_fit())
+    };
+    assert_eq!(
+        per_take
+            .iter()
+            .filter(|p| p.take_id.contains("#range"))
+            .count(),
+        3
+    );
+    assert!(
+        per_take
+            .iter()
+            .any(|p| p.take_id.contains("#outside") && p.class == "negative")
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -694,7 +1023,10 @@ fn every_suggested_range_can_be_trimmed_and_ranges_never_overlap() {
     assert_eq!(got[0].start_ns, sug[0].start_ns + 50 * ms);
     assert_eq!(got[0].end_ns, sug[0].end_ns);
     assert_eq!(got[1].end_ns, sug[1].end_ns - 120 * ms);
-    assert_eq!((got[2].start_ns, got[2].end_ns), (sug[2].start_ns + 80 * ms, sug[2].end_ns - 40 * ms));
+    assert_eq!(
+        (got[2].start_ns, got[2].end_ns),
+        (sug[2].start_ns + 80 * ms, sug[2].end_ns - 40 * ms)
+    );
     // a trim that would overlap the previous range is clamped to its end
     let span = (sug[0].start_ns, sug[2].end_ns);
     let clamped = ranges::trim(&sug, &[(0.0, 0.0), (-5000.0, 0.0)], span);
@@ -728,18 +1060,39 @@ fn concurrent_commits_have_exactly_one_winner_and_head_survives_an_interrupted_w
         .into_iter()
         .map(|h| h.join().unwrap())
         .collect();
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
-    assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| matches!(e, StoreError::RevisionConflict { expected: 1, .. })));
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .filter_map(|r| r.as_ref().err())
+            .all(|e| matches!(e, StoreError::RevisionConflict { expected: 1, .. }))
+    );
     let store = ProfileStore::open(&dir, "taylor-local").unwrap();
     assert_eq!(store.head().unwrap(), 2);
-    assert_eq!(store.history().unwrap().len(), 2, "no partial or duplicate revisions");
+    assert_eq!(
+        store.history().unwrap().len(),
+        2,
+        "no partial or duplicate revisions"
+    );
     // a writer that created revision 2 but stopped before HEAD: HEAD rolls forward, commits continue
     let root = store.root().to_path_buf();
     std::fs::write(root.join("HEAD"), r#"{"revision":1}"#).unwrap();
     assert_eq!(store.head().unwrap(), 2);
     let mut st = ProfileStore::open(&dir, "taylor-local").unwrap();
-    assert_eq!(st.commit(2, CommitRequest::RestoreAccepted(1), &fingerprint()).unwrap().revision, 3);
-    let leftovers: Vec<_> = walk(&root).into_iter().filter(|p| p.to_string_lossy().ends_with(".tmp")).collect();
+    assert_eq!(
+        st.commit(2, CommitRequest::RestoreAccepted(1), &fingerprint())
+            .unwrap()
+            .revision,
+        3
+    );
+    let leftovers: Vec<_> = walk(&root)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().ends_with(".tmp"))
+        .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -748,7 +1101,11 @@ fn walk(d: &std::path::Path) -> Vec<PathBuf> {
     let mut out = vec![];
     for e in std::fs::read_dir(d).unwrap().flatten() {
         let p = e.path();
-        if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
+        if p.is_dir() {
+            out.extend(walk(&p))
+        } else {
+            out.push(p)
+        }
     }
     out
 }

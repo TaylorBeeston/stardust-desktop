@@ -1,6 +1,9 @@
 //! Pure pose evaluation: features, gates and explainable evidence. No time, no latches.
 
-use crate::hand::{Availability, Finger, HandSample, JointId, MissingReason, NativeMetric, ObservationId, SampleTime, TrackKey, UnitVector, UpSource};
+use crate::hand::{
+    Availability, Finger, HandSample, JointId, MissingReason, NativeMetric, ObservationId,
+    SampleTime, TrackKey, UnitVector, UpSource,
+};
 use crate::profile::{ParameterId, PoseId, Profile, Unit};
 
 /// Observable features. Geometric and native features are distinct and never substituted.
@@ -43,10 +46,18 @@ pub enum Direction {
 /// Where a feature value came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MetricOrigin {
-    Geometry { algorithm: &'static str },
-    Native { metric: NativeMetric, semantics: String },
+    Geometry {
+        algorithm: &'static str,
+    },
+    Native {
+        metric: NativeMetric,
+        semantics: String,
+    },
     /// Geometry combined with a context vector whose provenance is recorded.
-    GeometryWithContext { algorithm: &'static str, up: UpSource },
+    GeometryWithContext {
+        algorithm: &'static str,
+        up: UpSource,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +121,9 @@ const SPREAD_ALGO: &str = "mean-palm-to-4-fingertips-v1";
 
 impl PoseModel {
     pub fn new(profile: &Profile) -> Self {
-        PoseModel { profile: profile.clone() }
+        PoseModel {
+            profile: profile.clone(),
+        }
     }
     pub fn profile(&self) -> &Profile {
         &self.profile
@@ -119,13 +132,20 @@ impl PoseModel {
     pub fn feature(sample: &HandSample, feature: Feature) -> FeatureValue {
         match feature {
             Feature::IndexThumbGap => FeatureValue {
-                value: match (sample.joint(JointId::Tip(Finger::Thumb)), sample.joint(JointId::Tip(Finger::Index))) {
+                value: match (
+                    sample.joint(JointId::Tip(Finger::Thumb)),
+                    sample.joint(JointId::Tip(Finger::Index)),
+                ) {
                     (Availability::Known(t), Availability::Known(i)) => {
                         Availability::Known(t.position.distance(&i.position))
                     }
-                    (Availability::Unknown(r), _) | (_, Availability::Unknown(r)) => Availability::Unknown(r),
+                    (Availability::Unknown(r), _) | (_, Availability::Unknown(r)) => {
+                        Availability::Unknown(r)
+                    }
                 },
-                origin: MetricOrigin::Geometry { algorithm: TIP_GAP_ALGO },
+                origin: MetricOrigin::Geometry {
+                    algorithm: TIP_GAP_ALGO,
+                },
             },
             Feature::PalmUpAlignment => {
                 let (value, up_src) = match (sample.joint(JointId::Palm), sample.up()) {
@@ -136,10 +156,20 @@ impl PoseModel {
                             Err(_) => (Availability::Unknown(MissingReason::InvalidGeometry), src),
                         }
                     }
-                    (Availability::Unknown(r), Availability::Known((_, src))) => (Availability::Unknown(r), src),
-                    (_, Availability::Unknown(r)) => (Availability::Unknown(r), UpSource::AssumedSpaceConvention),
+                    (Availability::Unknown(r), Availability::Known((_, src))) => {
+                        (Availability::Unknown(r), src)
+                    }
+                    (_, Availability::Unknown(r)) => {
+                        (Availability::Unknown(r), UpSource::AssumedSpaceConvention)
+                    }
                 };
-                FeatureValue { value, origin: MetricOrigin::GeometryWithContext { algorithm: PALM_UP_ALGO, up: up_src } }
+                FeatureValue {
+                    value,
+                    origin: MetricOrigin::GeometryWithContext {
+                        algorithm: PALM_UP_ALGO,
+                        up: up_src,
+                    },
+                }
             }
             Feature::FingertipSpread => {
                 let palm = sample.joint(JointId::Palm);
@@ -162,7 +192,12 @@ impl PoseModel {
                         }
                     }
                 };
-                FeatureValue { value, origin: MetricOrigin::Geometry { algorithm: SPREAD_ALGO } }
+                FeatureValue {
+                    value,
+                    origin: MetricOrigin::Geometry {
+                        algorithm: SPREAD_ALGO,
+                    },
+                }
             }
             Feature::NativePinch => FeatureValue {
                 value: sample.native(NativeMetric::PinchStrength),
@@ -195,7 +230,9 @@ impl PoseModel {
                                 };
                                 (Availability::Known(a), Availability::Known(b))
                             }
-                            Availability::Unknown(r) => (Availability::Unknown(r), Availability::Unknown(r)),
+                            Availability::Unknown(r) => {
+                                (Availability::Unknown(r), Availability::Unknown(r))
+                            }
                         };
                         let pass = |m: Availability<f32>| match m {
                             Availability::Known(m) => Availability::Known(m >= 0.0),
@@ -261,6 +298,11 @@ impl PoseModel {
                 }
             })
             .collect();
-        PoseFrame { track: sample.track(), observation: sample.observation(), at: sample.at(), evidence }
+        PoseFrame {
+            track: sample.track(),
+            observation: sample.observation(),
+            at: sample.at(),
+            evidence,
+        }
     }
 }

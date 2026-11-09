@@ -37,7 +37,12 @@ pub enum PromptCondition {
 }
 impl PromptCondition {
     pub fn is_assisted(&self) -> bool {
-        matches!(self, PromptCondition::GenericGhost | PromptCondition::PersonalGhost | PromptCondition::FadedGhost)
+        matches!(
+            self,
+            PromptCondition::GenericGhost
+                | PromptCondition::PersonalGhost
+                | PromptCondition::FadedGhost
+        )
     }
 }
 
@@ -129,12 +134,32 @@ impl TakeWriter {
     pub fn create(data: &Path, header: TakeHeader) -> std::io::Result<TakeWriter> {
         let dir = takes_dir(data).join(&header.take_id);
         fs::create_dir_all(&dir)?;
-        let mut h = OpenOptions::new().write(true).create_new(true).open(dir.join("header.json"))?;
+        let mut h = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join("header.json"))?;
         h.write_all(serde_json::to_string_pretty(&header)?.as_bytes())?;
         h.sync_all()?;
-        let inputs = OpenOptions::new().append(true).create_new(true).open(dir.join("inputs.jsonl"))?;
-        let events = OpenOptions::new().append(true).create_new(true).open(dir.join("live-events.jsonl"))?;
-        Ok(TakeWriter { dir, inputs, events, n_inputs: 0, n_observed: 0, first: None, last_obs: None, last: None, valid_ns: 0, header })
+        let inputs = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(dir.join("inputs.jsonl"))?;
+        let events = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(dir.join("live-events.jsonl"))?;
+        Ok(TakeWriter {
+            dir,
+            inputs,
+            events,
+            n_inputs: 0,
+            n_observed: 0,
+            first: None,
+            last_obs: None,
+            last: None,
+            valid_ns: 0,
+            header,
+        })
     }
     pub fn header(&self) -> &TakeHeader {
         &self.header
@@ -166,7 +191,11 @@ impl TakeWriter {
         self.first.get_or_insert(at);
         self.last = Some(at);
         for e in live {
-            writeln!(self.events, "{}", serde_json::to_string(&codec::event_to_dto(e))?)?;
+            writeln!(
+                self.events,
+                "{}",
+                serde_json::to_string(&codec::event_to_dto(e))?
+            )?;
         }
         Ok(())
     }
@@ -185,7 +214,10 @@ impl TakeWriter {
             last_at_ns: self.last,
             valid_observation_ms: self.valid_ns as f64 / 1e6,
         };
-        let mut f = OpenOptions::new().write(true).create_new(true).open(self.dir.join("seal.json"))?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.dir.join("seal.json"))?;
         f.write_all(serde_json::to_string_pretty(&seal)?.as_bytes())?;
         f.sync_all()?;
         let _ = &mut self.events;
@@ -195,7 +227,12 @@ impl TakeWriter {
 
 pub fn list_takes(data: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(takes_dir(data))
-        .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.path().join("seal.json").exists()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.path().join("seal.json").exists())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
         .unwrap_or_default();
     v.sort();
     v
@@ -204,11 +241,14 @@ pub fn list_takes(data: &Path) -> Vec<String> {
 pub fn load_take(data: &Path, id: &str) -> Result<Take, String> {
     let dir = takes_dir(data).join(id);
     let rd = |f: &str| fs::read_to_string(dir.join(f)).map_err(|e| format!("{id}/{f}: {e}"));
-    let header: TakeHeader = serde_json::from_str(&rd("header.json")?).map_err(|e| e.to_string())?;
+    let header: TakeHeader =
+        serde_json::from_str(&rd("header.json")?).map_err(|e| e.to_string())?;
     let seal: Seal = serde_json::from_str(&rd("seal.json")?).map_err(|e| e.to_string())?;
     let raw = fs::read(dir.join("inputs.jsonl")).map_err(|e| e.to_string())?;
     if content_hash(&raw) != seal.inputs_hash {
-        return Err(format!("{id}: inputs hash mismatch (raw take modified after seal)"));
+        return Err(format!(
+            "{id}: inputs hash mismatch (raw take modified after seal)"
+        ));
     }
     let mut inputs = Vec::new();
     for line in BufReader::new(raw.as_slice()).lines() {
@@ -220,5 +260,10 @@ pub fn load_take(data: &Path, id: &str) -> Result<Take, String> {
     for line in rd("live-events.jsonl")?.lines() {
         live_events.push(serde_json::from_str(line).map_err(|e| e.to_string())?);
     }
-    Ok(Take { header, inputs, live_events, seal })
+    Ok(Take {
+        header,
+        inputs,
+        live_events,
+        seal,
+    })
 }

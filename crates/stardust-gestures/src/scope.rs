@@ -59,7 +59,10 @@ pub struct ScopeDetector {
 impl ScopeDetector {
     /// `want_global`: whether the app asked for global observation at all.
     pub fn new(want_global: bool) -> Self {
-        ScopeDetector { want_global, ..Default::default() }
+        ScopeDetector {
+            want_global,
+            ..Default::default()
+        }
     }
     /// A delivery to the element's own field from method `m` with `order`.
     pub fn local_delivery(&mut self, m: u64, order: u32) -> GlobalAction {
@@ -68,7 +71,11 @@ impl ScopeDetector {
         } else {
             self.not_honoured.insert(m);
         }
-        if self.want_global && !self.global_live && self.torn_down.is_none() && !self.honoured.is_empty() {
+        if self.want_global
+            && !self.global_live
+            && self.torn_down.is_none()
+            && !self.honoured.is_empty()
+        {
             self.global_live = true;
             return GlobalAction::Create;
         }
@@ -83,7 +90,9 @@ impl ScopeDetector {
         self.not_honoured.insert(m);
         if self.global_live {
             self.global_live = false;
-            self.torn_down = Some(format!("an input method that does not honour {OBSERVER_INTERFACE} reached the global field"));
+            self.torn_down = Some(format!(
+                "an input method that does not honour {OBSERVER_INTERFACE} reached the global field"
+            ));
             return GlobalAction::TearDown;
         }
         GlobalAction::None
@@ -91,7 +100,9 @@ impl ScopeDetector {
     /// The current scope, with the reason when app-local.
     pub fn scope(&self) -> Scope {
         if self.global_live {
-            return Scope::Global { honoured_by: self.honoured.len() };
+            return Scope::Global {
+                honoured_by: self.honoured.len(),
+            };
         }
         let reason = if !self.want_global {
             "global observation not requested".to_string()

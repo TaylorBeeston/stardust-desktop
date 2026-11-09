@@ -71,10 +71,19 @@ fn log_dir(data: &Path, kind: &str, take: &str) -> PathBuf {
     data.join(kind).join(take)
 }
 
-fn append<T: Serialize>(data: &Path, kind: &str, take: &str, rev: u32, v: &T) -> std::io::Result<()> {
+fn append<T: Serialize>(
+    data: &Path,
+    kind: &str,
+    take: &str,
+    rev: u32,
+    v: &T,
+) -> std::io::Result<()> {
     let dir = log_dir(data, kind, take);
     fs::create_dir_all(&dir)?;
-    let mut f = OpenOptions::new().write(true).create_new(true).open(dir.join(format!("{rev:06}.json")))?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(format!("{rev:06}.json")))?;
     f.write_all(serde_json::to_string_pretty(v)?.as_bytes())?;
     f.sync_all()
 }
@@ -84,7 +93,10 @@ fn revisions<T: for<'a> Deserialize<'a>>(data: &Path, kind: &str, take: &str) ->
         .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
         .unwrap_or_default();
     files.sort();
-    files.iter().filter_map(|p| serde_json::from_str(&fs::read_to_string(p).ok()?).ok()).collect()
+    files
+        .iter()
+        .filter_map(|p| serde_json::from_str(&fs::read_to_string(p).ok()?).ok())
+        .collect()
 }
 
 pub fn annotations(data: &Path, take: &str) -> Vec<Annotation> {
@@ -93,12 +105,38 @@ pub fn annotations(data: &Path, take: &str) -> Vec<Annotation> {
 pub fn latest_annotation(data: &Path, take: &str) -> Option<Annotation> {
     annotations(data, take).pop()
 }
-pub fn add_annotation(data: &Path, take: &str, intended: IntendedClass, origin: AnnotationOrigin, prompt: PromptCondition, reason: &str) -> std::io::Result<Annotation> {
+pub fn add_annotation(
+    data: &Path,
+    take: &str,
+    intended: IntendedClass,
+    origin: AnnotationOrigin,
+    prompt: PromptCondition,
+    reason: &str,
+) -> std::io::Result<Annotation> {
     add_annotation_with_intervals(data, take, intended, origin, prompt, reason, vec![])
 }
-pub fn add_annotation_with_intervals(data: &Path, take: &str, intended: IntendedClass, origin: AnnotationOrigin, prompt: PromptCondition, reason: &str, intervals: Vec<IntervalLabel>) -> std::io::Result<Annotation> {
-    let rev = annotations(data, take).last().map(|a| a.revision + 1).unwrap_or(1);
-    let a = Annotation { take_id: take.into(), revision: rev, intended, origin, prompt, reason: reason.into(), intervals };
+pub fn add_annotation_with_intervals(
+    data: &Path,
+    take: &str,
+    intended: IntendedClass,
+    origin: AnnotationOrigin,
+    prompt: PromptCondition,
+    reason: &str,
+    intervals: Vec<IntervalLabel>,
+) -> std::io::Result<Annotation> {
+    let rev = annotations(data, take)
+        .last()
+        .map(|a| a.revision + 1)
+        .unwrap_or(1);
+    let a = Annotation {
+        take_id: take.into(),
+        revision: rev,
+        intended,
+        origin,
+        prompt,
+        reason: reason.into(),
+        intervals,
+    };
     append(data, "annotations", take, rev, &a)?;
     Ok(a)
 }
@@ -106,9 +144,24 @@ pub fn add_annotation_with_intervals(data: &Path, take: &str, intended: Intended
 pub fn latest_assignment(data: &Path, take: &str) -> Option<Assignment> {
     revisions::<Assignment>(data, "assignments", take).pop()
 }
-pub fn assign(data: &Path, take: &str, partition: Partition, lineage_root: &str, reason: &str) -> std::io::Result<Assignment> {
-    let rev = revisions::<Assignment>(data, "assignments", take).last().map(|a| a.revision + 1).unwrap_or(1);
-    let a = Assignment { take_id: take.into(), revision: rev, partition, lineage_root: lineage_root.into(), reason: reason.into() };
+pub fn assign(
+    data: &Path,
+    take: &str,
+    partition: Partition,
+    lineage_root: &str,
+    reason: &str,
+) -> std::io::Result<Assignment> {
+    let rev = revisions::<Assignment>(data, "assignments", take)
+        .last()
+        .map(|a| a.revision + 1)
+        .unwrap_or(1);
+    let a = Assignment {
+        take_id: take.into(),
+        revision: rev,
+        partition,
+        lineage_root: lineage_root.into(),
+        reason: reason.into(),
+    };
     append(data, "assignments", take, rev, &a)?;
     Ok(a)
 }
@@ -137,7 +190,10 @@ pub struct DatasetManifest {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DatasetError {
     /// Descendants of one raw lineage were assigned to different partitions.
-    LineageLeak { lineage_root: String, partitions: Vec<Partition> },
+    LineageLeak {
+        lineage_root: String,
+        partitions: Vec<Partition>,
+    },
 }
 
 /// Immutable snapshot; only constructible via [`freeze`].
@@ -150,7 +206,10 @@ impl FrozenDataset {
         &self.manifest
     }
     pub fn entries(&self, p: Partition) -> impl Iterator<Item = &ManifestEntry> {
-        self.manifest.entries.iter().filter(move |e| e.partition == p)
+        self.manifest
+            .entries
+            .iter()
+            .filter(move |e| e.partition == p)
     }
 }
 
@@ -164,7 +223,10 @@ pub fn freeze(data: &Path, takes: &[(TakeHeader, String)]) -> Result<FrozenDatas
             left_out.push((h.take_id.clone(), "no partition assignment".into()));
             continue;
         };
-        by_root.entry(h.lineage_root.clone()).or_default().push(asg.partition.clone());
+        by_root
+            .entry(h.lineage_root.clone())
+            .or_default()
+            .push(asg.partition.clone());
         let Some(ann) = latest_annotation(data, &h.take_id) else {
             left_out.push((h.take_id.clone(), "no label".into()));
             continue;
@@ -193,11 +255,20 @@ pub fn freeze(data: &Path, takes: &[(TakeHeader, String)]) -> Result<FrozenDatas
         if parts.iter().any(|p| p != first) {
             let mut ps = parts.clone();
             ps.dedup();
-            return Err(DatasetError::LineageLeak { lineage_root: root, partitions: ps });
+            return Err(DatasetError::LineageLeak {
+                lineage_root: root,
+                partitions: ps,
+            });
         }
     }
     entries.sort_by(|a, b| a.take_id.cmp(&b.take_id));
     let body = serde_json::to_vec(&(&entries, &left_out)).expect("serialize manifest");
     let hash = content_hash(&body);
-    Ok(FrozenDataset { manifest: DatasetManifest { entries, left_out, hash } })
+    Ok(FrozenDataset {
+        manifest: DatasetManifest {
+            entries,
+            left_out,
+            hash,
+        },
+    })
 }

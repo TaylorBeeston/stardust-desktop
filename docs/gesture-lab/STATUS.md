@@ -99,6 +99,22 @@ Behaviour is unchanged: completions are identical (104 / 208).
 
 **What's left, and why:** the remaining ~16 allocations per sample are the explanation the engine returns every frame (per-pose evidence, latches, temporal "why"), which the lab and `on_frame` show, plus the sample's own `BTreeMap` and provenance strings. Removing them would mean an opt-out explanation mode or an arena: more API for a cost below a microsecond. Not done; flagged for Taylor.
 
+### 7. Hygiene (Measured)
+- **`cargo fmt`:** the three crates of this work (`stardust-desktop-hand-gestures`, `stardust-gestures`, `gesture-lab`) were reformatted; `cargo fmt --check` is clean for them. There is no `rustfmt.toml`. Other crates were left alone (e.g. palm-reach still has 12 diffs); they aren't part of this work.
+- **`cargo clippy --all-targets -- -D warnings`** is clean for the three crates. Fixes: 10 collapsible `if`s and small rewrites (`clippy --fix`), type aliases for callback types, `?` in `UpTracker::poll`, and `SharedUpdate::Activated` boxed (rare, large). `clippy::mutable_key_type` is allowed with a stated reason: `InputMethod` hashes by its stable ref identity, as molecules' own `InputQueue` map does.
+- **Dead code removed:** `CalibrationSession::dial_released` and `audition` (an A/B helper never wired into the UI). Kept deliberately: `Profile::pose_name` (pairs with `gesture_name`) and `GestureObserver::take_dirty` (documented API mirroring `InputQueue::handle_events`).
+- **Every verify skill, end to end, on the final code:**
+  - **verify-gesture-core:** `core-verify.sh` passes, live unchanged (`.verify-evidence/gesture-core/20261109-000845-2137492/`).
+  - **verify-gesture-lab:** journey 26/26, ghost 11/11, palm-up 8/8, ranges 9/9, gravity 10/10 (stage + assumed), robustness 7/7.
+  - **verify-stardust-gestures:**
+    - examples 8/8;
+    - server branch `3f1a7c3`, ancestry doctor OK, server tests 58 passed / 12 ignored, incl. 4 `observer_tests`;
+    - A/B branch 5/5 and control 3/3 (`…/20261109-000803-2133872`, `…/20261109-000821-2135484`).
+  - **verify-stardust-desktop** (not this work's crates; safe subset only):
+    - doctor 8 ok / 0 bad, `ipc-scenarios.sh` ALL OK (private temp sock), `cargo test --workspace` all pass;
+    - headless-vr / `scripts/verify.sh` / side-harness **not run**: they install into `~/.local`, which this milestone's rules forbid.
+- **Milestone-wide live invariance:** `.verify-evidence/gesture-baseline/live-invariance-m4.json` (M4 start vs now) is unchanged: 6 services, 23 processes, 6 installed binaries. No `/tmp/glr.*` run dirs or test dirs left.
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.

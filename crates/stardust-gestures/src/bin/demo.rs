@@ -5,14 +5,22 @@
 //! `select` on it, so observe-only behaviour during someone else's capture is observable.
 //! Logs `DEMO_EVENT {...}` lines for verification. Performs no actions.
 
+#![allow(
+    clippy::mutable_key_type,
+    reason = "InputMethod (a gluon Ref proxy) hashes by its stable ref identity; molecules keys its InputQueue map the same way"
+)]
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stardust_gestures::{Gesture, GestureFrame, ProfileStatus, Scope};
 use stardust_xr_asteroids::{
+    ClientState, Component, ComponentCreateInfo, Context, CustomElement as _, Element, Entity,
+    Inners, Migrate, Reify, Tasker, Transformable as _,
     elements::{Spatial as SpatialEl, Text},
-    ClientState, Component, ComponentCreateInfo, Context, CustomElement as _, Element, Entity, Inners, Migrate, Reify, Tasker, Transformable as _,
 };
-use stardust_xr_fusion::{client::FrameInfo, fields::Shape, suis::InputDataType, types::rgba_linear};
+use stardust_xr_fusion::{
+    client::FrameInfo, fields::Shape, suis::InputDataType, types::rgba_linear,
+};
 use stardust_xr_molecules::input_action::InputQueue;
 use std::collections::HashSet;
 
@@ -22,6 +30,9 @@ const PAD: [f32; 3] = [0.66, -0.30, -0.45];
 fn log(event: &str, detail: serde_json::Value) {
     tracing::info!(target: "stardust_gestures_demo", "DEMO_EVENT {}", json!({"event": event, "detail": detail}));
 }
+
+/// (local, global, global pointers, honoured, not honoured, global live, local pointers, local hands)
+type Stats = (usize, usize, usize, usize, usize, bool, usize, usize);
 
 #[derive(Default, Serialize, Deserialize)]
 struct Demo {
@@ -36,7 +47,7 @@ struct Demo {
     #[serde(skip)]
     pad_order: Option<u32>,
     #[serde(skip)]
-    last_stats: Option<(usize, usize, usize, usize, usize, bool, usize, usize)>,
+    last_stats: Option<Stats>,
 }
 impl Migrate for Demo {
     type Old = Self;
@@ -52,12 +63,38 @@ pub struct PadInner {
 impl Component<Demo> for CapturePad {
     type Inner = PadInner;
     type Error = stardust_xr_fusion::Error;
-    async fn create_inner(&self, context: &Context, info: ComponentCreateInfo<'_>) -> Result<PadInner, Self::Error> {
-        let queue = InputQueue::new(&context.stardust_client, info.spatial.clone(), info.field.clone(), info.parent_space.clone()).await?;
-        Ok(PadInner { queue, requested: HashSet::new() })
+    async fn create_inner(
+        &self,
+        context: &Context,
+        info: ComponentCreateInfo<'_>,
+    ) -> Result<PadInner, Self::Error> {
+        let queue = InputQueue::new(
+            &context.stardust_client,
+            info.spatial.clone(),
+            info.field.clone(),
+            info.parent_space.clone(),
+        )
+        .await?;
+        Ok(PadInner {
+            queue,
+            requested: HashSet::new(),
+        })
     }
-    fn diff(&self, _: &Self, _: &Context, _: ComponentCreateInfo<'_>, _: &mut Inners<'_, Demo, Self>) {}
-    fn frame(&self, _: &Context, _: &FrameInfo, state: &mut Demo, inners: &mut Inners<'_, Demo, Self>) {
+    fn diff(
+        &self,
+        _: &Self,
+        _: &Context,
+        _: ComponentCreateInfo<'_>,
+        _: &mut Inners<'_, Demo, Self>,
+    ) {
+    }
+    fn frame(
+        &self,
+        _: &Context,
+        _: &FrameInfo,
+        state: &mut Demo,
+        inners: &mut Inners<'_, Demo, Self>,
+    ) {
         let inner = inners.self_inner();
         inner.queue.handle_events();
         let mut captured = false;
@@ -75,7 +112,10 @@ impl Component<Demo> for CapturePad {
             captured |= snap.captured();
             if Some(snap.semantic.order) != state.pad_order {
                 state.pad_order = Some(snap.semantic.order);
-                log("capture_pad_order", json!({"order": snap.semantic.order, "captured": snap.captured()}));
+                log(
+                    "capture_pad_order",
+                    json!({"order": snap.semantic.order, "captured": snap.captured()}),
+                );
             }
         }
         if captured != state.pad_captured {
@@ -86,7 +126,12 @@ impl Component<Demo> for CapturePad {
 }
 
 impl Reify for Demo {
-    fn reify(&self, _context: &Context, _tasks: impl Tasker<Self>, _props: ()) -> impl Element<Self> {
+    fn reify(
+        &self,
+        _context: &Context,
+        _tasks: impl Tasker<Self>,
+        _props: (),
+    ) -> impl Element<Self> {
         let white = rgba_linear!(0.9, 0.95, 1.0, 1.0);
         SpatialEl::default()
             .build()
@@ -162,17 +207,25 @@ impl ClientState for Demo {
         // projected for the verification camera (origin, −Z, 100° vertical FOV, 1280×720)
         let screen = |p: [f32; 3]| {
             let f = 360.0 / (50f32).to_radians().tan();
-            ((640.0 + p[0] / -p[2] * f).round() as i32, (360.0 - p[1] / -p[2] * f).round() as i32)
+            (
+                (640.0 + p[0] / -p[2] * f).round() as i32,
+                (360.0 - p[1] / -p[2] * f).round() as i32,
+            )
         };
         for (name, p) in [("capture pad", PAD), ("gesture zone", ZONE)] {
             let (x, y) = screen(p);
             tracing::info!(target: "stardust_gestures_demo", "UI_TARGET demo \"{name}\" {x} {y}");
         }
-        log("open", json!({"profile_dir": stardust_gestures::profile::profile_dir(), "observer_interface": stardust_gestures::OBSERVER_INTERFACE}));
+        log(
+            "open",
+            json!({"profile_dir": stardust_gestures::profile::profile_dir(), "observer_interface": stardust_gestures::OBSERVER_INTERFACE}),
+        );
     }
     fn on_frame(&mut self, _: &Context, _: &FrameInfo) {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::info!(target: "stardust_gestures_demo", "STARDUST_GESTURES_DEMO_READY"));
+        ONCE.call_once(
+            || tracing::info!(target: "stardust_gestures_demo", "STARDUST_GESTURES_DEMO_READY"),
+        );
     }
 }
 
@@ -180,11 +233,16 @@ impl ClientState for Demo {
 async fn main() {
     tracing_subscriber::fmt()
         .compact()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env().add_directive("stardust_gestures_demo=info".parse().unwrap()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("stardust_gestures_demo=info".parse().unwrap()),
+        )
         .init();
     if std::env::var_os("STARDUST_INSTANCE").is_none() {
         eprintln!("refusing to guess a Stardust server: set STARDUST_INSTANCE");
         std::process::exit(2);
     }
-    stardust_xr_asteroids::client::run::<Demo>(&[]).await.expect("demo client");
+    stardust_xr_asteroids::client::run::<Demo>(&[])
+        .await
+        .expect("demo client");
 }

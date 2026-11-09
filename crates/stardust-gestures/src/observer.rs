@@ -12,7 +12,10 @@ use stardust_xr_fusion::{
     fields::{Field, FieldRef},
     query::{QueryableExt, QueryableInterface, QueryableObject},
     spatial::{Spatial, SpatialRef},
-    suis::{InputHandler as InputHandlerProxy, InputHandlerHandler, InputMethod, SemanticData, SpatialData},
+    suis::{
+        InputHandler as InputHandlerProxy, InputHandlerHandler, InputMethod, SemanticData,
+        SpatialData,
+    },
     types::Timestamp,
 };
 use stardust_xr_molecules::input_action::InputSnapshot;
@@ -47,10 +50,24 @@ impl InputHandlerHandler for ObserverInner {
     async fn get_field(&self, _ctx: Context) -> FieldRef {
         self.field.clone()
     }
-    async fn input_gained(&self, _ctx: Context, method: InputMethod, time: Timestamp, spatial: SpatialData, semantic: SemanticData) {
+    async fn input_gained(
+        &self,
+        _ctx: Context,
+        method: InputMethod,
+        time: Timestamp,
+        spatial: SpatialData,
+        semantic: SemanticData,
+    ) {
         self.store(method, time, spatial, semantic);
     }
-    async fn input_updated(&self, _ctx: Context, method: InputMethod, time: Timestamp, spatial: SpatialData, semantic: SemanticData) {
+    async fn input_updated(
+        &self,
+        _ctx: Context,
+        method: InputMethod,
+        time: Timestamp,
+        spatial: SpatialData,
+        semantic: SemanticData,
+    ) {
         self.store(method, time, spatial, semantic);
     }
     async fn input_left(&self, _ctx: Context, method: InputMethod, _time: Timestamp) {
@@ -60,8 +77,19 @@ impl InputHandlerHandler for ObserverInner {
     }
 }
 impl ObserverInner {
-    fn store(&self, method: InputMethod, time: Timestamp, spatial: SpatialData, semantic: SemanticData) {
-        let snap = Arc::new(InputSnapshot { method: method.clone(), spatial, semantic, time });
+    fn store(
+        &self,
+        method: InputMethod,
+        time: Timestamp,
+        spatial: SpatialData,
+        semantic: SemanticData,
+    ) {
+        let snap = Arc::new(InputSnapshot {
+            method: method.clone(),
+            spatial,
+            semantic,
+            time,
+        });
         let mut s = self.state.lock().unwrap();
         s.current.insert(method, snap);
         s.dirty = true;
@@ -83,10 +111,21 @@ pub fn method_key(m: &InputMethod) -> u64 {
 
 impl GestureObserver {
     /// Observe input routed to `field`. Coordinates are reported relative to `reference_space`.
-    pub async fn new<H: ClientHandler>(client: &Client<H>, query_spatial: Spatial, field: Field, reference_space: SpatialRef) -> stardust_xr_fusion::Result<Self> {
+    pub async fn new<H: ClientHandler>(
+        client: &Client<H>,
+        query_spatial: Spatial,
+        field: Field,
+        reference_space: SpatialRef,
+    ) -> stardust_xr_fusion::Result<Self> {
         Self::with_owned_field(client, query_spatial, field, reference_space, false).await
     }
-    pub(crate) async fn with_owned_field<H: ClientHandler>(client: &Client<H>, query_spatial: Spatial, field: Field, reference_space: SpatialRef, own: bool) -> stardust_xr_fusion::Result<Self> {
+    pub(crate) async fn with_owned_field<H: ClientHandler>(
+        client: &Client<H>,
+        query_spatial: Spatial,
+        field: Field,
+        reference_space: SpatialRef,
+        own: bool,
+    ) -> stardust_xr_fusion::Result<Self> {
         let inner = ObserverInner {
             field: field.field_ref().await?,
             reference_space,
@@ -97,11 +136,18 @@ impl GestureObserver {
         let (node, handler) = InputHandlerProxy::new_node(inner)?;
         let queryable = QueryableObject::new(client, query_spatial, field.clone()).await?;
         // marker first: a query requiring the handler interface then always sees both
-        let marker = queryable.add_interface(&handler, OBSERVER_INTERFACE).await??;
-        let suis = queryable.add_interface(&handler, InputHandlerProxy::QUERY_INTERFACE).await??;
+        let marker = queryable
+            .add_interface(&handler, OBSERVER_INTERFACE)
+            .await??;
+        let suis = queryable
+            .add_interface(&handler, InputHandlerProxy::QUERY_INTERFACE)
+            .await??;
         let _ = node._queryable.set(queryable);
         let _ = node._interfaces.set((marker, suis));
-        Ok(GestureObserver { node, _field: own.then_some(field) })
+        Ok(GestureObserver {
+            node,
+            _field: own.then_some(field),
+        })
     }
 
     /// Current routed snapshots (method → latest data).

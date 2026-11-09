@@ -24,17 +24,17 @@ pub use engine::{
     TemporalPhase,
 };
 pub use hand::{
-    Availability, ClockBasis, Error, Finger, HandId, HandSample, HandSampleBuilder, Joint,
-    JointId, MissingReason, NativeMetric, ObservationId, Point3, Provenance, Rotation, SampleTime,
-    Side, SourceDescriptor, SourceEpoch, SpaceEpoch, StreamId, TrackKey, UnitVector, UpSource,
+    Availability, ClockBasis, Error, Finger, HandId, HandSample, HandSampleBuilder, Joint, JointId,
+    MissingReason, NativeMetric, ObservationId, Point3, Provenance, Rotation, SampleTime, Side,
+    SourceDescriptor, SourceEpoch, SpaceEpoch, StreamId, TrackKey, UnitVector, UpSource,
 };
 pub use pose::{
     Direction, Feature, FeatureValue, GateEvidence, MetricOrigin, PoseEvidence, PoseFrame,
     PoseModel,
 };
 pub use profile::{
-    ConditionSpec, EngineSettings, GestureId, GestureSpec, ParameterDescriptor, ParameterId, PoseId, PoseSpec,
-    Profile, ProfileDraft, RearmSpec, RecipeSpec, Unit, DEFINITION_SCHEMA, ids,
+    ConditionSpec, DEFINITION_SCHEMA, EngineSettings, GestureId, GestureSpec, ParameterDescriptor,
+    ParameterId, PoseId, PoseSpec, Profile, ProfileDraft, RearmSpec, RecipeSpec, Unit, ids,
 };
 
 /// Version of the feature algorithms. Bump when any derived feature's math changes so that

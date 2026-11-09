@@ -6,17 +6,22 @@
 //! the stardust-gestures add-on recognizer, which reads the shared ACTIVE profile from disk
 //! exactly like every other consumer. Activation only writes that shared record.
 
+use crate::dataset::IntervalLabel;
 use crate::dataset::{self, AnnotationOrigin, IntendedClass};
 use crate::fit::{self, FitOutcome, FitPolicy};
 use crate::guidance::{self, CueRecord, Ghost, Guidance, GuidanceMode};
-use crate::dataset::IntervalLabel;
-use crate::ranges;
 use crate::hash::content_hash;
+use crate::ranges;
 use crate::replay;
 use crate::store::{CommitRequest, ProfileStore};
-use crate::take::{self, Consent, Partition, PromptCondition, SourceFingerprint, Take, TakeHeader, TakeIntent, TakeWriter};
+use crate::take::{
+    self, Consent, Partition, PromptCondition, SourceFingerprint, Take, TakeHeader, TakeIntent,
+    TakeWriter,
+};
 use crate::validate::{self, AcceptancePolicy, ValidatedCandidate, ValidationReport, Verdict};
-use hand_gestures::{Engine, EngineInput, ENGINE_VERSION, FEATURE_ALGORITHM_VERSION, ParameterId, Profile};
+use hand_gestures::{
+    ENGINE_VERSION, Engine, EngineInput, FEATURE_ALGORITHM_VERSION, ParameterId, Profile,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,16 +37,52 @@ pub enum TakeKind {
 }
 impl TakeKind {
     fn intent(self) -> (TakeIntent, Partition, PromptCondition) {
-        let pinch = |d: &str| TakeIntent { gesture: "index_pinch".into(), expected_count: 1, description: d.into() };
-        let neg = |d: &str| TakeIntent { gesture: "none".into(), expected_count: 0, description: d.into() };
-        let palm = |d: &str| TakeIntent { gesture: "palm_up_hold".into(), expected_count: 1, description: d.into() };
+        let pinch = |d: &str| TakeIntent {
+            gesture: "index_pinch".into(),
+            expected_count: 1,
+            description: d.into(),
+        };
+        let neg = |d: &str| TakeIntent {
+            gesture: "none".into(),
+            expected_count: 0,
+            description: d.into(),
+        };
+        let palm = |d: &str| TakeIntent {
+            gesture: "palm_up_hold".into(),
+            expected_count: 1,
+            description: d.into(),
+        };
         match self {
-            TakeKind::FitPinch => (pinch("one natural index pinch"), Partition::Fit, PromptCondition::NaturalNoCue),
-            TakeKind::FitNegative => (neg("rest / near-miss / ordinary movement, no pinch intended"), Partition::Fit, PromptCondition::NaturalNoCue),
-            TakeKind::HeldOutPinch => (pinch("one natural index pinch (held-out, no cue)"), Partition::SealedValidation, PromptCondition::ValidationNoCue),
-            TakeKind::HeldOutNegative => (neg("no gesture intended (held-out, no cue)"), Partition::SealedValidation, PromptCondition::ValidationNoCue),
-            TakeKind::FitPalmUp => (palm("one natural palm-up hold"), Partition::Fit, PromptCondition::NaturalNoCue),
-            TakeKind::HeldOutPalmUp => (palm("one natural palm-up hold (held-out, no cue)"), Partition::SealedValidation, PromptCondition::ValidationNoCue),
+            TakeKind::FitPinch => (
+                pinch("one natural index pinch"),
+                Partition::Fit,
+                PromptCondition::NaturalNoCue,
+            ),
+            TakeKind::FitNegative => (
+                neg("rest / near-miss / ordinary movement, no pinch intended"),
+                Partition::Fit,
+                PromptCondition::NaturalNoCue,
+            ),
+            TakeKind::HeldOutPinch => (
+                pinch("one natural index pinch (held-out, no cue)"),
+                Partition::SealedValidation,
+                PromptCondition::ValidationNoCue,
+            ),
+            TakeKind::HeldOutNegative => (
+                neg("no gesture intended (held-out, no cue)"),
+                Partition::SealedValidation,
+                PromptCondition::ValidationNoCue,
+            ),
+            TakeKind::FitPalmUp => (
+                palm("one natural palm-up hold"),
+                Partition::Fit,
+                PromptCondition::NaturalNoCue,
+            ),
+            TakeKind::HeldOutPalmUp => (
+                palm("one natural palm-up hold (held-out, no cue)"),
+                Partition::SealedValidation,
+                PromptCondition::ValidationNoCue,
+            ),
         }
     }
     pub fn label(self) -> &'static str {
@@ -79,8 +120,16 @@ impl PendingRanges {
             .iter()
             .enumerate()
             .map(|(k, r)| {
-                let txt = format!("{:.2}-{:.2}s", (r.start_ns - self.span.0) as f64 / 1e9, (r.end_ns - self.span.0) as f64 / 1e9);
-                if k == self.selected { format!("[{}] {txt}", k + 1) } else { format!("{} {txt}", k + 1) }
+                let txt = format!(
+                    "{:.2}-{:.2}s",
+                    (r.start_ns - self.span.0) as f64 / 1e9,
+                    (r.end_ns - self.span.0) as f64 / 1e9
+                );
+                if k == self.selected {
+                    format!("[{}] {txt}", k + 1)
+                } else {
+                    format!("{} {txt}", k + 1)
+                }
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -123,7 +172,12 @@ fn values_of(p: &Profile) -> BTreeMap<String, f64> {
 }
 
 impl CalibrationSession {
-    pub fn open(data: &Path, user: &str, session_id: &str, source: SourceFingerprint) -> Result<Self, String> {
+    pub fn open(
+        data: &Path,
+        user: &str,
+        session_id: &str,
+        source: SourceFingerprint,
+    ) -> Result<Self, String> {
         let store = ProfileStore::open(data, user).map_err(|e| e.to_string())?;
         let (head, head_rev) = store.load_head_profile().map_err(|e| e.to_string())?;
         let draft = store.load_draft().unwrap_or_else(|| values_of(&head));
@@ -182,7 +236,9 @@ impl CalibrationSession {
         replay::profile_of(&self.draft, 0).ok()
     }
     pub fn recording(&self) -> Option<(TakeKind, u64, u32)> {
-        self.recording.as_ref().map(|r| (r.kind, r.writer.n_observed(), r.completions))
+        self.recording
+            .as_ref()
+            .map(|r| (r.kind, r.writer.n_observed(), r.completions))
     }
     pub fn last_fit(&self) -> Option<&FitOutcome> {
         self.last_fit.as_ref()
@@ -197,16 +253,25 @@ impl CalibrationSession {
 
     /// Feed one adapter batch to the take being recorded (if any).
     pub fn ingest(&mut self, inputs: &[EngineInput]) {
-        let Some(rec) = &mut self.recording else { return };
+        let Some(rec) = &mut self.recording else {
+            return;
+        };
         for i in inputs {
             match rec.engine.push(i.clone()) {
                 Ok(f) => {
-                    rec.completions += f.gestures.iter().filter(|e| e.gesture_name == "index_pinch" && e.transition == hand_gestures::GestureTransition::Completed).count() as u32;
+                    rec.completions += f
+                        .gestures
+                        .iter()
+                        .filter(|e| {
+                            e.gesture_name == "index_pinch"
+                                && e.transition == hand_gestures::GestureTransition::Completed
+                        })
+                        .count() as u32;
                     // exact duplicates changed nothing in the engine; don't record them
-                    if !f.duplicate {
-                        if let Err(e) = rec.writer.push(i, &f.gestures) {
-                            tracing::warn!("take write failed: {e}");
-                        }
+                    if !f.duplicate
+                        && let Err(e) = rec.writer.push(i, &f.gestures)
+                    {
+                        tracing::warn!("take write failed: {e}");
                     }
                 }
                 Err(e) => tracing::debug!("take engine rejected input: {e}"),
@@ -234,7 +299,12 @@ impl CalibrationSession {
             match self.ghost() {
                 Some(g) => (
                     self.guidance.prompt(),
-                    Some(CueRecord { mode: self.guidance.mode, source: g.source, opacity: self.guidance.opacity(), placement: guidance::PLACEMENT.into() }),
+                    Some(CueRecord {
+                        mode: self.guidance.mode,
+                        source: g.source,
+                        opacity: self.guidance.opacity(),
+                        placement: guidance::PLACEMENT.into(),
+                    }),
                 ),
                 None => (base_prompt, None),
             }
@@ -245,11 +315,19 @@ impl CalibrationSession {
             take_id: take_id.clone(),
             session_id: self.session_id.clone(),
             user_key: self.user.clone(),
-            created_unix_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+            created_unix_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
             intent,
             requested_partition: partition,
             prompt: prompt.clone(),
-            consent: Consent { purpose: "local gesture calibration".into(), retention: "until deleted by the user".into(), camera_images: false, upload: false },
+            consent: Consent {
+                purpose: "local gesture calibration".into(),
+                retention: "until deleted by the user".into(),
+                camera_images: false,
+                upload: false,
+            },
             source: self.source.clone(),
             profile_values: values_of(&profile),
             profile_definition_hash: profile.definition_hash().into(),
@@ -262,8 +340,22 @@ impl CalibrationSession {
         };
         match TakeWriter::create(&self.data, header) {
             Ok(writer) => {
-                self.recording = Some(Recording { writer, engine: Engine::new(profile), kind, completions: 0, assisted });
-                self.say(format!("recording {take_id} ({}{})", kind.label(), if assisted { ", ghost-assisted" } else { ", no cue" }));
+                self.recording = Some(Recording {
+                    writer,
+                    engine: Engine::new(profile),
+                    kind,
+                    completions: 0,
+                    assisted,
+                });
+                self.say(format!(
+                    "recording {take_id} ({}{})",
+                    kind.label(),
+                    if assisted {
+                        ", ghost-assisted"
+                    } else {
+                        ", no cue"
+                    }
+                ));
                 self.log("take_begin", json!({"take": take_id, "kind": kind.label(), "prompt": prompt, "assisted": assisted}));
             }
             Err(e) => self.say(format!("could not start take: {e}")),
@@ -285,13 +377,36 @@ impl CalibrationSession {
         match rec.writer.seal() {
             Ok(seal) => {
                 let intended = if header.intent.expected_count > 0 {
-                    IntendedClass::Gesture { gesture: header.intent.gesture.clone(), count: header.intent.expected_count }
+                    IntendedClass::Gesture {
+                        gesture: header.intent.gesture.clone(),
+                        count: header.intent.expected_count,
+                    }
                 } else {
-                    IntendedClass::Negative { description: header.intent.description.clone() }
+                    IntendedClass::Negative {
+                        description: header.intent.description.clone(),
+                    }
                 };
-                let _ = dataset::add_annotation(&self.data, &header.take_id, intended, AnnotationOrigin::PromptSuggested, header.prompt.clone(), "from the take button the person chose; not yet confirmed");
-                let _ = dataset::assign(&self.data, &header.take_id, header.requested_partition.clone(), &header.lineage_root, "requested at capture");
-                self.say(format!("sealed {} ({} obs, {:.1}s valid) — review, then Confirm labels", header.take_id, seal.n_observed, seal.valid_observation_ms / 1e3));
+                let _ = dataset::add_annotation(
+                    &self.data,
+                    &header.take_id,
+                    intended,
+                    AnnotationOrigin::PromptSuggested,
+                    header.prompt.clone(),
+                    "from the take button the person chose; not yet confirmed",
+                );
+                let _ = dataset::assign(
+                    &self.data,
+                    &header.take_id,
+                    header.requested_partition.clone(),
+                    &header.lineage_root,
+                    "requested at capture",
+                );
+                self.say(format!(
+                    "sealed {} ({} obs, {:.1}s valid) — review, then Confirm labels",
+                    header.take_id,
+                    seal.n_observed,
+                    seal.valid_observation_ms / 1e3
+                ));
                 self.log("take_sealed", json!({"take": header.take_id, "n_inputs": seal.n_inputs, "n_observed": seal.n_observed, "live_completions": completions, "inputs_hash": seal.inputs_hash, "live_events_hash": seal.live_events_hash}));
             }
             Err(e) => self.say(format!("seal failed: {e}")),
@@ -299,7 +414,11 @@ impl CalibrationSession {
     }
 
     fn sealed_headers(&self) -> Vec<(TakeHeader, String)> {
-        take::list_takes(&self.data).into_iter().filter_map(|id| take::load_take(&self.data, &id).ok()).map(|t| (t.header, t.seal.inputs_hash)).collect()
+        take::list_takes(&self.data)
+            .into_iter()
+            .filter_map(|id| take::load_take(&self.data, &id).ok())
+            .map(|t| (t.header, t.seal.inputs_hash))
+            .collect()
     }
 
     /// Per-take review rows: id, kind, latest label state, observed gap minimum.
@@ -317,7 +436,9 @@ impl CalibrationSession {
     fn review_uncached(&self) -> Vec<String> {
         let mut rows = Vec::new();
         for id in take::list_takes(&self.data).iter().rev().take(8) {
-            let Ok(t) = take::load_take(&self.data, id) else { continue };
+            let Ok(t) = take::load_take(&self.data, id) else {
+                continue;
+            };
             let first = t.seal.first_at_ns.unwrap_or(0);
             let label = match dataset::latest_annotation(&self.data, id) {
                 Some(a) => {
@@ -330,25 +451,59 @@ impl CalibrationSession {
                     if a.intervals.is_empty() {
                         state
                     } else {
-                        let r: Vec<String> = a.intervals.iter().map(|r| format!("{:.2}-{:.2}s", (r.start_ns.saturating_sub(first)) as f64 / 1e9, (r.end_ns.saturating_sub(first)) as f64 / 1e9)).collect();
+                        let r: Vec<String> = a
+                            .intervals
+                            .iter()
+                            .map(|r| {
+                                format!(
+                                    "{:.2}-{:.2}s",
+                                    (r.start_ns.saturating_sub(first)) as f64 / 1e9,
+                                    (r.end_ns.saturating_sub(first)) as f64 / 1e9
+                                )
+                            })
+                            .collect();
                         format!("{state} ranges {}", r.join(","))
                     }
                 }
                 None => "unlabelled".into(),
             };
-            let part = dataset::latest_assignment(&self.data, id).map(|a| format!("{:?}", a.partition)).unwrap_or_default();
+            let part = dataset::latest_assignment(&self.data, id)
+                .map(|a| format!("{:?}", a.partition))
+                .unwrap_or_default();
             let g = fit::gap_summary(&t, "");
             let feature = if t.header.intent.gesture == "palm_up_hold" {
-                let hold = self.draft.get(hand_gestures::ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
-                fit::sustained_palm_up(&t, hold).0.map(|v| format!("held palm-up {v:.2}")).unwrap_or_else(|| "palm-up unknown".into())
+                let hold = self
+                    .draft
+                    .get(hand_gestures::ids::PALM_UP_HOLD_MS)
+                    .copied()
+                    .unwrap_or(300.0);
+                fit::sustained_palm_up(&t, hold)
+                    .0
+                    .map(|v| format!("held palm-up {v:.2}"))
+                    .unwrap_or_else(|| "palm-up unknown".into())
             } else {
-                g.min_gap_m.map(|m| format!("min gap {:.1} mm", m * 1e3)).unwrap_or_else(|| "min gap unknown".into())
+                g.min_gap_m
+                    .map(|m| format!("min gap {:.1} mm", m * 1e3))
+                    .unwrap_or_else(|| "min gap unknown".into())
             };
-            let completions = t.live_events.iter().filter(|e| e.gesture == t.header.intent.gesture.replace("none", "index_pinch") && e.transition == "completed").count();
+            let completions = t
+                .live_events
+                .iter()
+                .filter(|e| {
+                    e.gesture == t.header.intent.gesture.replace("none", "index_pinch")
+                        && e.transition == "completed"
+                })
+                .count();
             rows.push(format!(
                 "{}  {} [{}] {}  {}  live completions {}",
                 id.split('-').take(2).collect::<Vec<_>>().join("-"),
-                t.header.intent.description.split(' ').take(3).collect::<Vec<_>>().join(" "),
+                t.header
+                    .intent
+                    .description
+                    .split(' ')
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 part,
                 label,
                 feature,
@@ -365,27 +520,53 @@ impl CalibrationSession {
         let pending = self.pending_ranges.take();
         let mut confirmed_ranges = Vec::new();
         for id in take::list_takes(&self.data) {
-            if let Some(a) = dataset::latest_annotation(&self.data, &id) {
-                if matches!(a.origin, AnnotationOrigin::PromptSuggested | AnnotationOrigin::ModelSuggested { .. }) {
-                    // ranges: the person's trimmed version of a pending suggestion, else as shown
-                    let intervals = match &pending {
-                        Some(p) if p.take_id == id => p.trimmed(),
-                        _ => a.intervals.clone(),
-                    };
-                    let intended = match (&a.intended, intervals.is_empty()) {
-                        (IntendedClass::Gesture { gesture, .. }, false) => IntendedClass::Gesture { gesture: gesture.clone(), count: intervals.len() as u32 },
-                        (i, _) => i.clone(),
-                    };
-                    if !intervals.is_empty() {
-                        confirmed_ranges.push(json!({"take": id, "ranges": intervals}));
-                    }
-                    let _ = dataset::add_annotation_with_intervals(&self.data, &id, intended, AnnotationOrigin::UserConfirmed { annotator: self.user.clone() }, a.prompt.clone(), "confirmed in lab review", intervals);
-                    n += 1;
+            if let Some(a) = dataset::latest_annotation(&self.data, &id)
+                && matches!(
+                    a.origin,
+                    AnnotationOrigin::PromptSuggested | AnnotationOrigin::ModelSuggested { .. }
+                )
+            {
+                // ranges: the person's trimmed version of a pending suggestion, else as shown
+                let intervals = match &pending {
+                    Some(p) if p.take_id == id => p.trimmed(),
+                    _ => a.intervals.clone(),
+                };
+                let intended = match (&a.intended, intervals.is_empty()) {
+                    (IntendedClass::Gesture { gesture, .. }, false) => IntendedClass::Gesture {
+                        gesture: gesture.clone(),
+                        count: intervals.len() as u32,
+                    },
+                    (i, _) => i.clone(),
+                };
+                if !intervals.is_empty() {
+                    confirmed_ranges.push(json!({"take": id, "ranges": intervals}));
                 }
+                let _ = dataset::add_annotation_with_intervals(
+                    &self.data,
+                    &id,
+                    intended,
+                    AnnotationOrigin::UserConfirmed {
+                        annotator: self.user.clone(),
+                    },
+                    a.prompt.clone(),
+                    "confirmed in lab review",
+                    intervals,
+                );
+                n += 1;
             }
         }
-        self.say(format!("confirmed {n} label(s){}", if confirmed_ranges.is_empty() { String::new() } else { format!(" incl. time ranges for {} take(s)", confirmed_ranges.len()) }));
-        self.log("labels_confirmed", json!({"count": n, "ranges": confirmed_ranges}));
+        self.say(format!(
+            "confirmed {n} label(s){}",
+            if confirmed_ranges.is_empty() {
+                String::new()
+            } else {
+                format!(" incl. time ranges for {} take(s)", confirmed_ranges.len())
+            }
+        ));
+        self.log(
+            "labels_confirmed",
+            json!({"count": n, "ranges": confirmed_ranges}),
+        );
     }
 
     /// Suggest episode time ranges for the newest take (typed ModelSuggested; must be confirmed).
@@ -395,7 +576,9 @@ impl CalibrationSession {
             self.say("no take to suggest ranges for");
             return;
         };
-        let Ok(t) = take::load_take(&self.data, &id) else { return };
+        let Ok(t) = take::load_take(&self.data, &id) else {
+            return;
+        };
         let gesture = t.header.intent.gesture.clone();
         if gesture == "none" {
             self.say("negative takes need no ranges (all of their time is negative)");
@@ -403,23 +586,48 @@ impl CalibrationSession {
         }
         let suggested = ranges::suggest(&t, &gesture);
         if suggested.is_empty() {
-            self.say(format!("no {gesture} episode found in {id}; label it by hand-level only or exclude it"));
+            self.say(format!(
+                "no {gesture} episode found in {id}; label it by hand-level only or exclude it"
+            ));
             return;
         }
-        let prompt = dataset::latest_annotation(&self.data, &id).map(|a| a.prompt).unwrap_or(t.header.prompt.clone());
+        let prompt = dataset::latest_annotation(&self.data, &id)
+            .map(|a| a.prompt)
+            .unwrap_or(t.header.prompt.clone());
         let _ = dataset::add_annotation_with_intervals(
             &self.data,
             &id,
-            IntendedClass::Gesture { gesture: gesture.clone(), count: suggested.len() as u32 },
-            AnnotationOrigin::ModelSuggested { profile_hash: ranges::SUGGESTER.into() },
+            IntendedClass::Gesture {
+                gesture: gesture.clone(),
+                count: suggested.len() as u32,
+            },
+            AnnotationOrigin::ModelSuggested {
+                profile_hash: ranges::SUGGESTER.into(),
+            },
             prompt,
             "suggested time ranges (heuristic); review, trim, then confirm",
             suggested.clone(),
         );
-        let span = (t.seal.first_at_ns.unwrap_or(0), t.seal.last_at_ns.unwrap_or(0) + 1);
-        let p = PendingRanges { take_id: id.clone(), trims: vec![(0.0, 0.0); suggested.len()], suggested, selected: 0, span };
-        self.say(format!("suggested {} range(s) for {id}: {} — trim with the Range dials, then Confirm labels", p.suggested.len(), p.describe()));
-        self.log("ranges_suggested", json!({"take": id, "ranges": p.suggested, "suggester": ranges::SUGGESTER}));
+        let span = (
+            t.seal.first_at_ns.unwrap_or(0),
+            t.seal.last_at_ns.unwrap_or(0) + 1,
+        );
+        let p = PendingRanges {
+            take_id: id.clone(),
+            trims: vec![(0.0, 0.0); suggested.len()],
+            suggested,
+            selected: 0,
+            span,
+        };
+        self.say(format!(
+            "suggested {} range(s) for {id}: {} — trim with the Range dials, then Confirm labels",
+            p.suggested.len(),
+            p.describe()
+        ));
+        self.log(
+            "ranges_suggested",
+            json!({"take": id, "ranges": p.suggested, "suggester": ranges::SUGGESTER}),
+        );
         self.pending_ranges = Some(p);
     }
     pub fn pending_ranges(&self) -> Option<&PendingRanges> {
@@ -438,7 +646,12 @@ impl CalibrationSession {
     pub fn select_next_range(&mut self) {
         if let Some(p) = &mut self.pending_ranges {
             p.selected = (p.selected + 1) % p.suggested.len().max(1);
-            let msg = format!("editing range {} of {}: {}", p.selected + 1, p.suggested.len(), p.describe());
+            let msg = format!(
+                "editing range {} of {}: {}",
+                p.selected + 1,
+                p.suggested.len(),
+                p.describe()
+            );
             let sel = p.selected;
             self.say(msg);
             self.log("range_selected", json!({"selected": sel}));
@@ -449,9 +662,24 @@ impl CalibrationSession {
 
     pub fn exclude_last(&mut self, reason: &str) {
         self.invalidate();
-        let Some(id) = take::list_takes(&self.data).pop() else { return };
-        let prompt = dataset::latest_annotation(&self.data, &id).map(|a| a.prompt).unwrap_or(PromptCondition::NaturalNoCue);
-        let _ = dataset::add_annotation(&self.data, &id, IntendedClass::Exclude { reason: reason.into() }, AnnotationOrigin::UserConfirmed { annotator: self.user.clone() }, prompt, reason);
+        let Some(id) = take::list_takes(&self.data).pop() else {
+            return;
+        };
+        let prompt = dataset::latest_annotation(&self.data, &id)
+            .map(|a| a.prompt)
+            .unwrap_or(PromptCondition::NaturalNoCue);
+        let _ = dataset::add_annotation(
+            &self.data,
+            &id,
+            IntendedClass::Exclude {
+                reason: reason.into(),
+            },
+            AnnotationOrigin::UserConfirmed {
+                annotator: self.user.clone(),
+            },
+            prompt,
+            reason,
+        );
         self.say(format!("excluded {id}: {reason}"));
         self.log("take_excluded", json!({"take": id, "reason": reason}));
     }
@@ -480,24 +708,48 @@ impl CalibrationSession {
         match out {
             Ok(o) => {
                 match &o {
-                    FitOutcome::Candidate { values, changed, .. } => {
+                    FitOutcome::Candidate {
+                        values, changed, ..
+                    } => {
                         self.draft = values.clone();
                         self.revalidate_draft();
                         let _ = self.store.save_draft(&self.draft);
                         self.last_validation = None;
                         let c: Vec<String> = changed
                             .iter()
-                            .map(|(k, a, b)| if k.ends_with("_m") { format!("{} {:.1}→{:.1} mm", k.rsplit('.').next().unwrap_or(k), a * 1e3, b * 1e3) } else { format!("{} {a:.2}→{b:.2}", k.trim_start_matches("pose.")) })
+                            .map(|(k, a, b)| {
+                                if k.ends_with("_m") {
+                                    format!(
+                                        "{} {:.1}→{:.1} mm",
+                                        k.rsplit('.').next().unwrap_or(k),
+                                        a * 1e3,
+                                        b * 1e3
+                                    )
+                                } else {
+                                    format!("{} {a:.2}→{b:.2}", k.trim_start_matches("pose."))
+                                }
+                            })
                             .collect();
                         self.say(format!("fit candidate → draft: {}", c.join(", ")));
                     }
-                    FitOutcome::InsufficientEvidence { reasons, .. } => self.say(format!("insufficient evidence: {}", reasons.join("; "))),
-                    FitOutcome::Unobservable { takes } => self.say(format!("gap unobservable in {}", takes.join(", "))),
-                    FitOutcome::ConflictingIntents { detail, .. } => self.say(format!("conflicting intents: {detail}")),
+                    FitOutcome::InsufficientEvidence { reasons, .. } => {
+                        self.say(format!("insufficient evidence: {}", reasons.join("; ")))
+                    }
+                    FitOutcome::Unobservable { takes } => {
+                        self.say(format!("gap unobservable in {}", takes.join(", ")))
+                    }
+                    FitOutcome::ConflictingIntents { detail, .. } => {
+                        self.say(format!("conflicting intents: {detail}"))
+                    }
                 }
                 self.log("fit", serde_json::to_value(&o).unwrap_or_default());
                 let _ = std::fs::create_dir_all(self.data.join("reports"));
-                let _ = std::fs::write(self.data.join("reports").join(format!("fit-{}.json", ds.manifest().hash.replace(':', "-"))), serde_json::to_string_pretty(&o).unwrap_or_default());
+                let _ = std::fs::write(
+                    self.data
+                        .join("reports")
+                        .join(format!("fit-{}.json", ds.manifest().hash.replace(':', "-"))),
+                    serde_json::to_string_pretty(&o).unwrap_or_default(),
+                );
                 self.last_fit = Some(o);
             }
             Err(e) => self.say(format!("fit failed: {e}")),
@@ -518,7 +770,10 @@ impl CalibrationSession {
             }
         };
         let viewed = self.viewed_takes();
-        let (head, head_rev) = self.store.load_head_profile().unwrap_or_else(|_| (Profile::starter(), 0));
+        let (head, head_rev) = self
+            .store
+            .load_head_profile()
+            .unwrap_or_else(|_| (Profile::starter(), 0));
         let (mut required, blocked) = validate::changed_gestures(&candidate, &head);
         if head_rev == 0 && required.is_empty() && blocked.is_empty() {
             // nothing committed yet: the starter itself has never been validated for this person;
@@ -529,13 +784,27 @@ impl CalibrationSession {
                 .map(|g| g.to_string())
                 .collect();
         }
-        let res = validate::validate(&candidate, &required, &blocked, &ds, &self.source, &AcceptancePolicy::default(), &viewed, &self.loader());
+        let res = validate::validate(
+            &candidate,
+            &required,
+            &blocked,
+            &ds,
+            &self.source,
+            &AcceptancePolicy::default(),
+            &viewed,
+            &self.loader(),
+        );
         match res {
             Ok((report, validated)) => {
                 let bytes = serde_json::to_vec_pretty(&report).unwrap_or_default();
                 let rid = content_hash(&bytes).replace(':', "-");
                 let _ = std::fs::create_dir_all(self.data.join("reports"));
-                let _ = std::fs::write(self.data.join("reports").join(format!("validation-{rid}.json")), &bytes);
+                let _ = std::fs::write(
+                    self.data
+                        .join("reports")
+                        .join(format!("validation-{rid}.json")),
+                    &bytes,
+                );
                 match &report.verdict {
                     Verdict::Passed => self.say(format!(
                         "validation PASSED for {}: {}/{} held-out positives, {} false in {:.1}s negatives",
@@ -561,14 +830,29 @@ impl CalibrationSession {
     /// take id → candidate hash of the earliest validation report that looked at it.
     fn viewed_takes(&self) -> BTreeMap<String, String> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(self.data.join("reports"))
-            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("validation-"))).collect())
+            .map(|rd| {
+                rd.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with("validation-"))
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         files.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
         let mut out = BTreeMap::new();
         for f in files {
-            let Ok(r) = std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<ValidationReport>(&t).map_err(|e| e.to_string())) else { continue };
+            let Ok(r) = std::fs::read_to_string(&f)
+                .map_err(|e| e.to_string())
+                .and_then(|t| {
+                    serde_json::from_str::<ValidationReport>(&t).map_err(|e| e.to_string())
+                })
+            else {
+                continue;
+            };
             for t in &r.per_take {
-                out.entry(t.take_id.clone()).or_insert_with(|| r.candidate_definition_hash.clone());
+                out.entry(t.take_id.clone())
+                    .or_insert_with(|| r.candidate_definition_hash.clone());
             }
         }
         out
@@ -583,7 +867,10 @@ impl CalibrationSession {
         if self.recording.is_some() {
             self.say("source identity changed during a take; review that take");
         }
-        self.log("source", json!({"declared_source": source.declared_source, "family": source.source_family}));
+        self.log(
+            "source",
+            json!({"declared_source": source.declared_source, "family": source.source_family}),
+        );
         self.source = source;
     }
     pub fn source(&self) -> &SourceFingerprint {
@@ -604,20 +891,32 @@ impl CalibrationSession {
         match self.guidance.mode {
             GuidanceMode::Off => None,
             GuidanceMode::Personal => self.personal_ghost.clone(),
-            GuidanceMode::Generic => Some(guidance::generic_ghost(&self.target, self.live_hand_size)),
+            GuidanceMode::Generic => {
+                Some(guidance::generic_ghost(&self.target, self.live_hand_size))
+            }
         }
     }
     /// Shown only while guidance is on and NOT during a held-out (no-cue) take.
     pub fn ghost_visible(&self) -> bool {
-        let heldout = self.recording.as_ref().is_some_and(|r| matches!(r.kind.intent().1, Partition::SealedValidation));
+        let heldout = self
+            .recording
+            .as_ref()
+            .is_some_and(|r| matches!(r.kind.intent().1, Partition::SealedValidation));
         !heldout && self.ghost().is_some() && self.guidance.opacity() > 0.0
     }
     /// Switch the gesture that Fit, the ghost and the "most limiting" hint focus on.
     pub fn cycle_target(&mut self) {
-        self.target = if self.target == "index_pinch" { "palm_up_hold".into() } else { "index_pinch".into() };
+        self.target = if self.target == "index_pinch" {
+            "palm_up_hold".into()
+        } else {
+            "index_pinch".into()
+        };
         self.guidance.off();
         self.personal_ghost = None;
-        self.say(format!("target gesture: {} (ghost guidance reset)", self.target));
+        self.say(format!(
+            "target gesture: {} (ghost guidance reset)",
+            self.target
+        ));
         self.log("target", json!({"target": self.target}));
     }
 
@@ -627,13 +926,18 @@ impl CalibrationSession {
         if self.guidance.mode == GuidanceMode::Personal {
             match guidance::personal_ghost(&self.data, &self.target) {
                 Ok(g) => {
-                    self.say(format!("ghost guidance: {} (optional; shown beside your hand, fades over takes)", g.source.describe()));
+                    self.say(format!(
+                        "ghost guidance: {} (optional; shown beside your hand, fades over takes)",
+                        g.source.describe()
+                    ));
                     self.personal_ghost = Some(g);
                 }
                 Err(e) => {
                     self.personal_ghost = None;
                     self.guidance.cycle(); // skip to generic
-                    self.say(format!("personal ghost unavailable ({e}); showing a GENERIC exemplar instead"));
+                    self.say(format!(
+                        "personal ghost unavailable ({e}); showing a GENERIC exemplar instead"
+                    ));
                 }
             }
         } else if self.guidance.mode == GuidanceMode::Generic {
@@ -642,12 +946,17 @@ impl CalibrationSession {
             self.say("ghost guidance off");
         }
         let src = self.ghost().map(|g| g.source);
-        self.log("guidance", json!({"mode": self.guidance.mode, "opacity": self.guidance.opacity(), "source": src}));
+        self.log(
+            "guidance",
+            json!({"mode": self.guidance.mode, "opacity": self.guidance.opacity(), "source": src}),
+        );
     }
 
     /// Commit requires a passing validation of exactly the current draft.
     pub fn commit(&mut self) {
-        let draft_hash = self.draft_profile().map(|p| p.definition_hash().to_string());
+        let draft_hash = self
+            .draft_profile()
+            .map(|p| p.definition_hash().to_string());
         let Some((_, Some(v))) = &self.last_validation else {
             self.say("nothing to commit: validate the draft first");
             return;
@@ -658,9 +967,15 @@ impl CalibrationSession {
         }
         let v = v.clone();
         let head = self.store.head().unwrap_or(0);
-        match self.store.commit(head, CommitRequest::Candidate(&v), &self.source) {
+        match self
+            .store
+            .commit(head, CommitRequest::Candidate(&v), &self.source)
+        {
             Ok(r) => {
-                self.say(format!("committed revision {} (parent {:?}); NOT active until you press Activate", r.revision, r.parent));
+                self.say(format!(
+                    "committed revision {} (parent {:?}); NOT active until you press Activate",
+                    r.revision, r.parent
+                ));
                 self.log("commit", json!({"revision": r.revision, "parent": r.parent, "definition_hash": r.definition_hash}));
             }
             Err(e) => self.say(format!("commit refused: {e}")),
@@ -676,7 +991,10 @@ impl CalibrationSession {
                     let _ = self.store.save_draft(&self.draft);
                 }
                 self.last_validation = None;
-                self.say(format!("undo: revision {} restores {:?}; draft reset to it; activate to use", r.revision, r.kind));
+                self.say(format!(
+                    "undo: revision {} restores {:?}; draft reset to it; activate to use",
+                    r.revision, r.kind
+                ));
                 self.log("undo", json!({"revision": r.revision, "kind": r.kind}));
             }
             Err(e) => self.say(format!("nothing to undo ({e})")),
@@ -692,10 +1010,16 @@ impl CalibrationSession {
             self.say("no committed revision to activate");
             return;
         }
-        match self.store.activate(rev, "machine-wide: every stardust-gestures consumer") {
+        match self
+            .store
+            .activate(rev, "machine-wide: every stardust-gestures consumer")
+        {
             Ok(a) => {
                 self.say(format!("activated revision {rev} for ALL gesture consumers on this machine (they reload and await neutral)"));
-                self.log("activate", json!({"revision": rev, "definition_hash": a.definition_hash}));
+                self.log(
+                    "activate",
+                    json!({"revision": rev, "definition_hash": a.definition_hash}),
+                );
             }
             Err(e) => self.say(format!("activation refused: {e}")),
         }
@@ -715,25 +1039,5 @@ impl CalibrationSession {
         self.revalidate_draft();
         self.last_validation = None;
         let _ = self.store.save_draft(&self.draft);
-    }
-    pub fn dial_released(&mut self, id: &str) {
-        let v = self.draft.get(id).copied().unwrap_or_default();
-        self.log("draft_param", json!({"id": id, "value": v, "valid": self.draft_problem.is_none(), "problem": self.draft_problem}));
-    }
-
-    /// A/B on Development + Fit takes (never sealed ones): pinch completions per take.
-    pub fn audition(&self) -> Vec<(String, usize, usize)> {
-        let (Some(draft), Ok((head, _))) = (self.draft_profile(), self.store.load_head_profile()) else { return vec![] };
-        let mut out = Vec::new();
-        for id in take::list_takes(&self.data) {
-            let part = dataset::latest_assignment(&self.data, &id).map(|a| a.partition);
-            if part == Some(Partition::SealedValidation) {
-                continue;
-            }
-            let Ok(t) = take::load_take(&self.data, &id) else { continue };
-            let count = |p: &Profile| replay::replay(&t, p).map(|ev| ev.iter().filter(|e| e.gesture == "index_pinch" && e.transition == "completed").count()).unwrap_or(0);
-            out.push((id, count(&head), count(&draft)));
-        }
-        out
     }
 }

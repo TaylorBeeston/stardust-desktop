@@ -7,12 +7,14 @@
 //! it adds a large observer field once observe-only delivery is detected (see `scope`), and
 //! removes it for good if any input method treats it as an ordinary handler.
 
-use crate::observer::{method_key, GestureObserver};
+use crate::observer::{GestureObserver, method_key};
 use crate::profile::ProfileStatus;
 use crate::recognizer::GestureRecognizer;
 use crate::scope::{GlobalAction, Scope, ScopeDetector};
 use hand_gestures::{GestureEvent, GestureTransition, RecognitionFrame};
-use stardust_xr_asteroids::{Context, CreateInnerInfo, CustomElement, FnWrapper, Transformable, ValidState};
+use stardust_xr_asteroids::{
+    Context, CreateInnerInfo, CustomElement, FnWrapper, Transformable, ValidState,
+};
 use stardust_xr_fusion::{
     client::FrameInfo,
     fields::{Field, FieldExt as _, Shape},
@@ -23,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 type EventFn<S> = FnWrapper<dyn Fn(&mut S, &GestureEvent) + Send + Sync>;
+type StatusFn<S, T> = FnWrapper<dyn Fn(&mut S, &T) + Send + Sync>;
 
 /// Per-frame diagnostics handed to `on_frame`.
 #[derive(Debug, Default, Clone)]
@@ -60,9 +63,9 @@ pub struct Gesture<State: ValidState> {
     on_complete: Option<EventFn<State>>,
     on_end: Option<EventFn<State>>,
     on_cancel: Option<EventFn<State>>,
-    on_scope: Option<FnWrapper<dyn Fn(&mut State, &Scope) + Send + Sync>>,
-    on_profile: Option<FnWrapper<dyn Fn(&mut State, &ProfileStatus) + Send + Sync>>,
-    on_frame: Option<FnWrapper<dyn Fn(&mut State, &GestureFrame) + Send + Sync>>,
+    on_scope: Option<StatusFn<State, Scope>>,
+    on_profile: Option<StatusFn<State, ProfileStatus>>,
+    on_frame: Option<StatusFn<State, GestureFrame>>,
 }
 
 impl<State: ValidState> Gesture<State> {
@@ -111,12 +114,18 @@ impl<State: ValidState> Gesture<State> {
         self
     }
     /// A gesture began (e.g. the pinch closed). Not every start completes.
-    pub fn on_start(mut self, f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static) -> Self {
+    pub fn on_start(
+        mut self,
+        f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static,
+    ) -> Self {
         self.on_start = Some(FnWrapper(Box::new(f)));
         self
     }
     /// The gesture is recognised: act here. Fires once per performance.
-    pub fn on_complete(mut self, f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static) -> Self {
+    pub fn on_complete(
+        mut self,
+        f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static,
+    ) -> Self {
         self.on_complete = Some(FnWrapper(Box::new(f)));
         self
     }
@@ -127,7 +136,10 @@ impl<State: ValidState> Gesture<State> {
     }
     /// A started gesture will not complete (tracking lost, profile reloaded, …). Undo any
     /// preview you showed in `on_start`.
-    pub fn on_cancel(mut self, f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static) -> Self {
+    pub fn on_cancel(
+        mut self,
+        f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static,
+    ) -> Self {
         self.on_cancel = Some(FnWrapper(Box::new(f)));
         self
     }
@@ -138,12 +150,18 @@ impl<State: ValidState> Gesture<State> {
     }
     /// The profile in use changed (activated, incompatible, unreadable, …). Called once at
     /// startup too.
-    pub fn on_profile(mut self, f: impl Fn(&mut State, &ProfileStatus) + Send + Sync + 'static) -> Self {
+    pub fn on_profile(
+        mut self,
+        f: impl Fn(&mut State, &ProfileStatus) + Send + Sync + 'static,
+    ) -> Self {
         self.on_profile = Some(FnWrapper(Box::new(f)));
         self
     }
     /// Every frame, with diagnostics. For debugging UIs; keep it cheap.
-    pub fn on_frame(mut self, f: impl Fn(&mut State, &GestureFrame) + Send + Sync + 'static) -> Self {
+    pub fn on_frame(
+        mut self,
+        f: impl Fn(&mut State, &GestureFrame) + Send + Sync + 'static,
+    ) -> Self {
         self.on_frame = Some(FnWrapper(Box::new(f)));
         self
     }
@@ -180,15 +198,33 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
     type Inner = GestureInner;
     type Error = stardust_xr_fusion::Error;
 
-    async fn create_inner(&self, context: &Context, info: CreateInnerInfo) -> Result<GestureInner, Self::Error> {
+    async fn create_inner(
+        &self,
+        context: &Context,
+        info: CreateInnerInfo,
+    ) -> Result<GestureInner, Self::Error> {
         if let Some(Err(e)) = self.gesture.as_deref().map(crate::gestures::check) {
             tracing::error!(target: "stardust_gestures", "Gesture element: {e}; this element will never fire");
         }
         let spatial = info.child_space;
         spatial.set_local_transform(self.transform)?;
-        let field = Field::new(&context.stardust_client, &spatial, Shape::Sphere { radius: self.radius }).await?.0;
+        let field = Field::new(
+            &context.stardust_client,
+            &spatial,
+            Shape::Sphere {
+                radius: self.radius,
+            },
+        )
+        .await?
+        .0;
         let reference = spatial.spatial_ref().await?;
-        let local = GestureObserver::new(&context.stardust_client, spatial.clone(), field.clone(), reference.clone()).await?;
+        let local = GestureObserver::new(
+            &context.stardust_client,
+            spatial.clone(),
+            field.clone(),
+            reference.clone(),
+        )
+        .await?;
         Ok(GestureInner {
             spatial,
             field,
@@ -205,16 +241,30 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
     fn diff(&self, old: &Self, _context: &Context, inner: &mut GestureInner) {
         self.apply_transform(old, &inner.spatial);
         if self.radius != old.radius {
-            let _ = inner.field.set_shape(Shape::Sphere { radius: self.radius });
+            let _ = inner.field.set_shape(Shape::Sphere {
+                radius: self.radius,
+            });
         }
     }
 
-    fn frame(&self, context: &Context, info: &FrameInfo, state: &mut State, inner: &mut GestureInner) {
+    fn frame(
+        &self,
+        context: &Context,
+        info: &FrameInfo,
+        state: &mut State,
+        inner: &mut GestureInner,
+    ) {
         let local = inner.local.input();
         let mut stats = GestureFrame {
             local_methods: local.len(),
-            local_pointer_methods: local.values().filter(|s| matches!(s.input(), InputDataType::Pointer { .. })).count(),
-            local_hand_methods: local.values().filter(|s| matches!(s.input(), InputDataType::Hand { .. })).count(),
+            local_pointer_methods: local
+                .values()
+                .filter(|s| matches!(s.input(), InputDataType::Pointer { .. }))
+                .count(),
+            local_hand_methods: local
+                .values()
+                .filter(|s| matches!(s.input(), InputDataType::Hand { .. }))
+                .count(),
             ..Default::default()
         };
         for (m, s) in &local {
@@ -226,9 +276,13 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
                 let radius = self.global_radius;
                 tokio::spawn(async move {
                     let made = async {
-                        let (spatial, _) = Spatial::new(&client, &reference, Transform::IDENTITY).await?;
-                        let field = Field::new(&client, &spatial, Shape::Sphere { radius }).await?.0;
-                        GestureObserver::with_owned_field(&client, spatial, field, reference, true).await
+                        let (spatial, _) =
+                            Spatial::new(&client, &reference, Transform::IDENTITY).await?;
+                        let field = Field::new(&client, &spatial, Shape::Sphere { radius })
+                            .await?
+                            .0;
+                        GestureObserver::with_owned_field(&client, spatial, field, reference, true)
+                            .await
                     }
                     .await;
                     let mut s = slot.lock().unwrap();
@@ -251,9 +305,16 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
         };
         if let Some(global) = global {
             stats.global_methods = global.len();
-            stats.global_pointer_methods = global.values().filter(|s| matches!(s.input(), InputDataType::Pointer { .. })).count();
+            stats.global_pointer_methods = global
+                .values()
+                .filter(|s| matches!(s.input(), InputDataType::Pointer { .. }))
+                .count();
             for (m, s) in global {
-                if inner.scope.global_delivery(method_key(&m), s.semantic.order) == GlobalAction::TearDown {
+                if inner
+                    .scope
+                    .global_delivery(method_key(&m), s.semantic.order)
+                    == GlobalAction::TearDown
+                {
                     *inner.global.lock().unwrap() = GlobalSlot::None;
                 }
                 merged.entry(m).or_insert(s);
@@ -261,7 +322,10 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
         }
         let up = inner.up.poll(&context.stardust_client);
         inner.recognizer.set_up(up);
-        let update = inner.recognizer.update(merged.iter().map(|(m, s)| (m, s.as_ref())), info.predicted_display_time);
+        let update = inner.recognizer.update(
+            merged.iter().map(|(m, s)| (m, s.as_ref())),
+            info.predicted_display_time,
+        );
         for e in &update.events {
             if self.gesture.as_ref().is_some_and(|g| *g != e.gesture_name) {
                 continue;

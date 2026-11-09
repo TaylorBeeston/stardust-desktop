@@ -29,13 +29,25 @@ fn candidate(gesture: &str, s: &HandSample) -> Option<bool> {
 
 /// Observed samples in order.
 pub fn observed(take: &Take) -> Vec<&HandSample> {
-    take.inputs.iter().filter_map(|i| if let EngineInput::Observed(s) = i { Some(s) } else { None }).collect()
+    take.inputs
+        .iter()
+        .filter_map(|i| {
+            if let EngineInput::Observed(s) = i {
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Suggested episodes of `gesture` (unknown samples break a span).
 pub fn suggest(take: &Take, gesture: &str) -> Vec<IntervalLabel> {
     let obs = observed(take);
-    let (Some(first), Some(last)) = (obs.first().map(|s| s.at().0), obs.last().map(|s| s.at().0)) else { return vec![] };
+    let (Some(first), Some(last)) = (obs.first().map(|s| s.at().0), obs.last().map(|s| s.at().0))
+    else {
+        return vec![];
+    };
     let mut spans: Vec<(u64, u64)> = Vec::new();
     let mut cur: Option<(u64, u64)> = None;
     for s in &obs {
@@ -54,23 +66,40 @@ pub fn suggest(take: &Take, gesture: &str) -> Vec<IntervalLabel> {
     }
     let mut merged: Vec<(u64, u64)> = Vec::new();
     for (a, b) in spans.into_iter().filter(|(a, b)| b - a >= MIN_SPAN_NS) {
-        let (a, b) = (a.saturating_sub(PAD_NS).max(first), (b + PAD_NS).min(last + 1));
+        let (a, b) = (
+            a.saturating_sub(PAD_NS).max(first),
+            (b + PAD_NS).min(last + 1),
+        );
         match merged.last_mut() {
             Some(m) if a <= m.1 + MERGE_NS => m.1 = m.1.max(b),
             _ => merged.push((a, b)),
         }
     }
-    merged.into_iter().map(|(a, b)| IntervalLabel { start_ns: a, end_ns: b, gesture: gesture.into() }).collect()
+    merged
+        .into_iter()
+        .map(|(a, b)| IntervalLabel {
+            start_ns: a,
+            end_ns: b,
+            gesture: gesture.into(),
+        })
+        .collect()
 }
 
 /// Apply a person's per-range trims (`(start_ms, end_ms)` offsets, one per range; missing =
 /// no trim). Each result stays inside the take, ranges stay in order and never overlap (a
 /// start is clamped to the previous end), and a trim that would empty a range is ignored.
-pub fn trim(ranges: &[IntervalLabel], trims: &[(f64, f64)], take_span: (u64, u64)) -> Vec<IntervalLabel> {
+pub fn trim(
+    ranges: &[IntervalLabel],
+    trims: &[(f64, f64)],
+    take_span: (u64, u64),
+) -> Vec<IntervalLabel> {
     let mut out: Vec<IntervalLabel> = Vec::with_capacity(ranges.len());
     for (k, r) in ranges.iter().enumerate() {
         let (ds, de) = trims.get(k).copied().unwrap_or((0.0, 0.0));
-        let floor = out.last().map_or(take_span.0, |p| p.end_ns).max(take_span.0) as i64;
+        let floor = out
+            .last()
+            .map_or(take_span.0, |p| p.end_ns)
+            .max(take_span.0) as i64;
         let s = (r.start_ns as i64 + (ds * 1e6) as i64).max(floor) as u64;
         let e = (r.end_ns as i64 + (de * 1e6) as i64).min(take_span.1 as i64) as u64;
         let mut t = r.clone();
@@ -113,7 +142,10 @@ pub fn valid_ms_outside(take: &Take, ranges: &[&IntervalLabel]) -> f64 {
 }
 
 /// Samples inside each range, and contiguous runs of samples outside all ranges.
-pub fn split<'a>(take: &'a Take, ranges: &[&IntervalLabel]) -> (Vec<Vec<&'a HandSample>>, Vec<Vec<&'a HandSample>>) {
+pub fn split<'a>(
+    take: &'a Take,
+    ranges: &[&IntervalLabel],
+) -> (Vec<Vec<&'a HandSample>>, Vec<Vec<&'a HandSample>>) {
     let mut inside: Vec<Vec<&HandSample>> = vec![Vec::new(); ranges.len()];
     let mut outside: Vec<Vec<&HandSample>> = vec![Vec::new()];
     for s in observed(take) {

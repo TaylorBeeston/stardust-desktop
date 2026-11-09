@@ -12,12 +12,20 @@ pub struct TrackDto {
 }
 impl From<TrackKey> for TrackDto {
     fn from(t: TrackKey) -> Self {
-        TrackDto { stream: t.stream.0, source_epoch: t.epoch.0, hand: t.hand.0 }
+        TrackDto {
+            stream: t.stream.0,
+            source_epoch: t.epoch.0,
+            hand: t.hand.0,
+        }
     }
 }
 impl From<&TrackDto> for TrackKey {
     fn from(t: &TrackDto) -> Self {
-        TrackKey { stream: StreamId(t.stream), epoch: SourceEpoch(t.source_epoch), hand: HandId(t.hand) }
+        TrackKey {
+            stream: StreamId(t.stream),
+            epoch: SourceEpoch(t.source_epoch),
+            hand: HandId(t.hand),
+        }
     }
 }
 
@@ -65,10 +73,22 @@ pub struct SampleDto {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InputDto {
-    Observed { sample: Box<SampleDto> },
-    Missing { track: TrackDto, at_ns: u64, reason: String },
-    Tick { at_ns: u64 },
-    Discontinuity { at_ns: u64, discontinuity: String, value: u64 },
+    Observed {
+        sample: Box<SampleDto>,
+    },
+    Missing {
+        track: TrackDto,
+        at_ns: u64,
+        reason: String,
+    },
+    Tick {
+        at_ns: u64,
+    },
+    Discontinuity {
+        at_ns: u64,
+        discontinuity: String,
+        value: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,16 +198,23 @@ fn parse_metric(s: &str) -> Result<NativeMetric, String> {
 pub fn sample_to_dto(s: &HandSample) -> SampleDto {
     let p = s.provenance();
     let (up, up_source) = match s.up() {
-        Availability::Known((v, src)) => (Some(v.0), match src {
-            UpSource::Reported => "reported".to_string(),
-            UpSource::AssumedSpaceConvention => "assumed_space_convention".to_string(),
-            UpSource::StageReference => "stage_reference".to_string(),
-        }),
+        Availability::Known((v, src)) => (
+            Some(v.0),
+            match src {
+                UpSource::Reported => "reported".to_string(),
+                UpSource::AssumedSpaceConvention => "assumed_space_convention".to_string(),
+                UpSource::StageReference => "stage_reference".to_string(),
+            },
+        ),
         Availability::Unknown(r) => (None, format!("missing:{}", reason_name(r))),
     };
     SampleDto {
         track: s.track().into(),
-        side: match s.side() { Side::Left => "left", Side::Right => "right" }.into(),
+        side: match s.side() {
+            Side::Left => "left",
+            Side::Right => "right",
+        }
+        .into(),
         observation: s.observation().0,
         at_ns: s.at().0,
         space: s.space().0,
@@ -211,14 +238,28 @@ pub fn sample_to_dto(s: &HandSample) -> SampleDto {
                     radius: Some(j.radius),
                     missing: None,
                 },
-                Availability::Unknown(r) => JointDto { joint: joint_name(id), position: None, orientation_xyzw: None, radius: None, missing: Some(reason_name(r).into()) },
+                Availability::Unknown(r) => JointDto {
+                    joint: joint_name(id),
+                    position: None,
+                    orientation_xyzw: None,
+                    radius: None,
+                    missing: Some(reason_name(r).into()),
+                },
             })
             .collect(),
         native: s
             .natives()
             .map(|(m, v)| match v {
-                Availability::Known(v) => NativeDto { metric: metric_name(m).into(), value: Some(v), missing: None },
-                Availability::Unknown(r) => NativeDto { metric: metric_name(m).into(), value: None, missing: Some(reason_name(r).into()) },
+                Availability::Known(v) => NativeDto {
+                    metric: metric_name(m).into(),
+                    value: Some(v),
+                    missing: None,
+                },
+                Availability::Unknown(r) => NativeDto {
+                    metric: metric_name(m).into(),
+                    value: None,
+                    missing: Some(reason_name(r).into()),
+                },
             })
             .collect(),
         up,
@@ -228,7 +269,11 @@ pub fn sample_to_dto(s: &HandSample) -> SampleDto {
 
 pub fn dto_to_sample(d: &SampleDto) -> Result<HandSample, String> {
     let prov = Provenance {
-        source: SourceDescriptor { family: d.source_family.clone(), adapter_version: d.adapter_version.clone(), metric_semantics: d.metric_semantics.clone() },
+        source: SourceDescriptor {
+            family: d.source_family.clone(),
+            adapter_version: d.adapter_version.clone(),
+            metric_semantics: d.metric_semantics.clone(),
+        },
         clock: match d.clock.as_str() {
             "acquisition_mapped" => ClockBasis::AcquisitionMapped,
             "source_declared" => ClockBasis::SourceDeclared,
@@ -245,7 +290,14 @@ pub fn dto_to_sample(d: &SampleDto) -> Result<HandSample, String> {
         "right" => Side::Right,
         o => return Err(format!("bad side {o}")),
     };
-    let mut b = HandSample::builder((&d.track).into(), side, ObservationId(d.observation), SampleTime(d.at_ns), SpaceEpoch(d.space), prov);
+    let mut b = HandSample::builder(
+        (&d.track).into(),
+        side,
+        ObservationId(d.observation),
+        SampleTime(d.at_ns),
+        SpaceEpoch(d.space),
+        prov,
+    );
     for j in &d.joints {
         let id = parse_joint(&j.joint)?;
         let v = match (&j.missing, j.position, j.orientation_xyzw, j.radius) {
@@ -269,9 +321,18 @@ pub fn dto_to_sample(d: &SampleDto) -> Result<HandSample, String> {
         b = b.native(m, v);
     }
     let up = match (d.up, d.up_source.as_str()) {
-        (Some(v), "reported") => Availability::Known((UnitVector::new(v).map_err(|e| e.to_string())?, UpSource::Reported)),
-        (Some(v), "assumed_space_convention") => Availability::Known((UnitVector::new(v).map_err(|e| e.to_string())?, UpSource::AssumedSpaceConvention)),
-        (Some(v), "stage_reference") => Availability::Known((UnitVector::new(v).map_err(|e| e.to_string())?, UpSource::StageReference)),
+        (Some(v), "reported") => Availability::Known((
+            UnitVector::new(v).map_err(|e| e.to_string())?,
+            UpSource::Reported,
+        )),
+        (Some(v), "assumed_space_convention") => Availability::Known((
+            UnitVector::new(v).map_err(|e| e.to_string())?,
+            UpSource::AssumedSpaceConvention,
+        )),
+        (Some(v), "stage_reference") => Availability::Known((
+            UnitVector::new(v).map_err(|e| e.to_string())?,
+            UpSource::StageReference,
+        )),
         (None, s) if s.starts_with("missing:") => Availability::Unknown(parse_reason(&s[8..])?),
         _ => return Err("bad up".into()),
     };
@@ -280,8 +341,14 @@ pub fn dto_to_sample(d: &SampleDto) -> Result<HandSample, String> {
 
 pub fn input_to_dto(i: &EngineInput) -> InputDto {
     match i {
-        EngineInput::Observed(s) => InputDto::Observed { sample: Box::new(sample_to_dto(s)) },
-        EngineInput::Missing { track, at, reason } => InputDto::Missing { track: (*track).into(), at_ns: at.0, reason: reason_name(*reason).into() },
+        EngineInput::Observed(s) => InputDto::Observed {
+            sample: Box::new(sample_to_dto(s)),
+        },
+        EngineInput::Missing { track, at, reason } => InputDto::Missing {
+            track: (*track).into(),
+            at_ns: at.0,
+            reason: reason_name(*reason).into(),
+        },
         EngineInput::Tick(at) => InputDto::Tick { at_ns: at.0 },
         EngineInput::Discontinuity { at, kind } => {
             let (n, v) = match kind {
@@ -289,7 +356,11 @@ pub fn input_to_dto(i: &EngineInput) -> InputDto {
                 Discontinuity::SourceReplaced { stream } => ("source_replaced", stream.0),
                 Discontinuity::ExplicitReset => ("explicit_reset", 0),
             };
-            InputDto::Discontinuity { at_ns: at.0, discontinuity: n.into(), value: v }
+            InputDto::Discontinuity {
+                at_ns: at.0,
+                discontinuity: n.into(),
+                value: v,
+            }
         }
     }
 }
@@ -297,13 +368,29 @@ pub fn input_to_dto(i: &EngineInput) -> InputDto {
 pub fn dto_to_input(d: &InputDto) -> Result<EngineInput, String> {
     Ok(match d {
         InputDto::Observed { sample } => EngineInput::Observed(dto_to_sample(sample)?),
-        InputDto::Missing { track, at_ns, reason } => EngineInput::Missing { track: track.into(), at: SampleTime(*at_ns), reason: parse_reason(reason)? },
+        InputDto::Missing {
+            track,
+            at_ns,
+            reason,
+        } => EngineInput::Missing {
+            track: track.into(),
+            at: SampleTime(*at_ns),
+            reason: parse_reason(reason)?,
+        },
         InputDto::Tick { at_ns } => EngineInput::Tick(SampleTime(*at_ns)),
-        InputDto::Discontinuity { at_ns, discontinuity, value } => EngineInput::Discontinuity {
+        InputDto::Discontinuity {
+            at_ns,
+            discontinuity,
+            value,
+        } => EngineInput::Discontinuity {
             at: SampleTime(*at_ns),
             kind: match discontinuity.as_str() {
-                "recenter" => Discontinuity::Recenter { new_space: SpaceEpoch(*value) },
-                "source_replaced" => Discontinuity::SourceReplaced { stream: StreamId(*value) },
+                "recenter" => Discontinuity::Recenter {
+                    new_space: SpaceEpoch(*value),
+                },
+                "source_replaced" => Discontinuity::SourceReplaced {
+                    stream: StreamId(*value),
+                },
                 "explicit_reset" => Discontinuity::ExplicitReset,
                 o => return Err(format!("bad discontinuity {o}")),
             },
@@ -326,7 +413,11 @@ pub fn event_to_dto(e: &GestureEvent) -> EventDto {
         gesture: e.gesture_name.clone(),
         definition_hash: e.definition_hash.clone(),
         profile_revision: e.profile_revision,
-        track: TrackDtoEq { stream: e.track.stream.0, source_epoch: e.track.epoch.0, hand: e.track.hand.0 },
+        track: TrackDtoEq {
+            stream: e.track.stream.0,
+            source_epoch: e.track.epoch.0,
+            hand: e.track.hand.0,
+        },
         observation: e.observation.map(|o| o.0),
         at_ns: e.at.0,
         instance: e.instance,

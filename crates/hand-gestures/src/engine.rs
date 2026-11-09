@@ -9,7 +9,10 @@
 //! * Unknown is never release and never neutral. Missing data cancels; it never ends.
 //! * `Tick` can only expire/cancel. Holds complete only on a fresh observation.
 
-use crate::hand::{Availability, Error, HandSample, MissingReason, ObservationId, SampleTime, Side, SpaceEpoch, StreamId, TrackKey};
+use crate::hand::{
+    Availability, Error, HandSample, MissingReason, ObservationId, SampleTime, Side, SpaceEpoch,
+    StreamId, TrackKey,
+};
 use crate::pose::{PoseFrame, PoseModel};
 use crate::profile::{GestureId, PoseId, Profile, RecipeSpec};
 use std::collections::BTreeMap;
@@ -20,9 +23,13 @@ pub struct RecognitionEpoch(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Discontinuity {
     /// Headset recenter / reference-space change. World-relative history is invalid.
-    Recenter { new_space: SpaceEpoch },
+    Recenter {
+        new_space: SpaceEpoch,
+    },
     /// The source behind a stream was replaced; its tracks are dropped.
-    SourceReplaced { stream: StreamId },
+    SourceReplaced {
+        stream: StreamId,
+    },
     ExplicitReset,
 }
 
@@ -30,10 +37,17 @@ pub enum Discontinuity {
 pub enum EngineInput {
     Observed(HandSample),
     /// The adapter knows this track is not observable right now.
-    Missing { track: TrackKey, at: SampleTime, reason: MissingReason },
+    Missing {
+        track: TrackKey,
+        at: SampleTime,
+        reason: MissingReason,
+    },
     /// Data-time heartbeat: only expires stale tracks; never completes anything.
     Tick(SampleTime),
-    Discontinuity { at: SampleTime, kind: Discontinuity },
+    Discontinuity {
+        at: SampleTime,
+        kind: Discontinuity,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,9 +142,15 @@ pub struct RecognitionFrame {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum GState {
-    AwaitNeutral { since: Option<SampleTime> },
+    AwaitNeutral {
+        since: Option<SampleTime>,
+    },
     Armed,
-    Holding { started: SampleTime, instance: u64, completed: bool },
+    Holding {
+        started: SampleTime,
+        instance: u64,
+        completed: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -158,7 +178,13 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(profile: Profile) -> Self {
-        Engine { model: PoseModel::new(&profile), tracks: BTreeMap::new(), epoch: 1, next_instance: 1, last_global: None }
+        Engine {
+            model: PoseModel::new(&profile),
+            tracks: BTreeMap::new(),
+            epoch: 1,
+            next_instance: 1,
+            last_global: None,
+        }
     }
     pub fn profile(&self) -> &Profile {
         self.model.profile()
@@ -187,7 +213,11 @@ impl Engine {
 
     /// Atomically: cancel every active instance, bump the recognition epoch, swap the
     /// definitions, clear latch/history, and await valid neutral under the NEW profile.
-    pub fn replace_profile(&mut self, profile: Profile, at: SampleTime) -> Result<RecognitionFrame, Error> {
+    pub fn replace_profile(
+        &mut self,
+        profile: Profile,
+        at: SampleTime,
+    ) -> Result<RecognitionFrame, Error> {
         self.check_global(at)?;
         let mut frame = RecognitionFrame::default();
         let keys: Vec<TrackKey> = self.tracks.keys().copied().collect();
@@ -211,17 +241,34 @@ impl Engine {
     }
 
     fn fresh_gestures(model: &PoseModel) -> BTreeMap<GestureId, GState> {
-        model.profile().gestures().iter().map(|(g, _)| (*g, GState::AwaitNeutral { since: None })).collect()
+        model
+            .profile()
+            .gestures()
+            .iter()
+            .map(|(g, _)| (*g, GState::AwaitNeutral { since: None }))
+            .collect()
     }
 
     fn check_global(&self, at: SampleTime) -> Result<(), Error> {
         match self.last_global {
-            Some(last) if at < last => Err(Error::TimeOrder { track: None, last, got: at }),
+            Some(last) if at < last => Err(Error::TimeOrder {
+                track: None,
+                last,
+                got: at,
+            }),
             _ => Ok(()),
         }
     }
 
-    fn event(&self, track: TrackKey, gesture: GestureId, at: SampleTime, obs: Option<ObservationId>, instance: u64, transition: GestureTransition) -> GestureEvent {
+    fn event(
+        &self,
+        track: TrackKey,
+        gesture: GestureId,
+        at: SampleTime,
+        obs: Option<ObservationId>,
+        instance: u64,
+        transition: GestureTransition,
+    ) -> GestureEvent {
         let p = self.model.profile();
         GestureEvent {
             recognition_epoch: RecognitionEpoch(self.epoch),
@@ -238,12 +285,28 @@ impl Engine {
     }
 
     /// Cancel active instances; every gesture returns to AwaitNeutral{None}.
-    fn cancel_track(&mut self, key: TrackKey, at: SampleTime, why: Cancellation, obs: Option<ObservationId>, frame: &mut RecognitionFrame) {
-        let Some(ts) = self.tracks.get(&key) else { return };
+    fn cancel_track(
+        &mut self,
+        key: TrackKey,
+        at: SampleTime,
+        why: Cancellation,
+        obs: Option<ObservationId>,
+        frame: &mut RecognitionFrame,
+    ) {
+        let Some(ts) = self.tracks.get(&key) else {
+            return;
+        };
         let mut events = Vec::new();
         for (g, st) in &ts.gestures {
             if let GState::Holding { instance, .. } = st {
-                events.push(self.event(key, *g, at, obs, *instance, GestureTransition::Cancelled(why)));
+                events.push(self.event(
+                    key,
+                    *g,
+                    at,
+                    obs,
+                    *instance,
+                    GestureTransition::Cancelled(why),
+                ));
             }
         }
         frame.gestures.extend(events);
@@ -263,20 +326,33 @@ impl Engine {
                     return Err(Error::IdentityCollision(key));
                 }
                 if s.at() < ts.last_at {
-                    return Err(Error::TimeOrder { track: Some(key), last: ts.last_at, got: s.at() });
+                    return Err(Error::TimeOrder {
+                        track: Some(key),
+                        last: ts.last_at,
+                        got: s.at(),
+                    });
                 }
                 if s.at() == ts.last_at && ts.last_obs.is_some() {
                     if ts.last_obs == Some(s.observation()) {
-                        let mut frame = RecognitionFrame { duplicate: true, ..Default::default() };
+                        let mut frame = RecognitionFrame {
+                            duplicate: true,
+                            ..Default::default()
+                        };
                         self.explain(key, &mut frame);
                         return Ok(frame);
                     }
-                    return Err(Error::TimeOrder { track: Some(key), last: ts.last_at, got: s.at() });
+                    return Err(Error::TimeOrder {
+                        track: Some(key),
+                        last: ts.last_at,
+                        got: s.at(),
+                    });
                 }
             }
             None => {
                 if self.tracks.len() >= settings.max_tracks {
-                    return Err(Error::TooManyTracks { capacity: settings.max_tracks });
+                    return Err(Error::TooManyTracks {
+                        capacity: settings.max_tracks,
+                    });
                 }
             }
         }
@@ -284,15 +360,18 @@ impl Engine {
         let at = s.at();
         let obs = Some(s.observation());
         if !self.tracks.contains_key(&key) {
-            self.tracks.insert(key, TrackState {
-                side: s.side(),
-                last_at: at,
-                last_obs: None,
-                space: s.space(),
-                latches: BTreeMap::new(),
-                gestures: Self::fresh_gestures(&self.model),
-                lost: false,
-            });
+            self.tracks.insert(
+                key,
+                TrackState {
+                    side: s.side(),
+                    last_at: at,
+                    last_obs: None,
+                    space: s.space(),
+                    latches: BTreeMap::new(),
+                    gestures: Self::fresh_gestures(&self.model),
+                    lost: false,
+                },
+            );
         } else {
             let ts = &self.tracks[&key];
             let gap = at.since(ts.last_at) > settings.max_gap_ms as u64 * 1_000_000;
@@ -313,12 +392,22 @@ impl Engine {
             for ev in &pf.evidence {
                 let prev = ts.latches.get(&ev.pose).copied();
                 let next = match (prev, ev.enter_satisfied, ev.exit_satisfied) {
-                    (_, _, Availability::Unknown(r)) | (_, Availability::Unknown(r), _) => PoseLatch::Unknown(r),
+                    (_, _, Availability::Unknown(r)) | (_, Availability::Unknown(r), _) => {
+                        PoseLatch::Unknown(r)
+                    }
                     (Some(PoseLatch::Active), _, Availability::Known(hold)) => {
-                        if hold { PoseLatch::Active } else { PoseLatch::Inactive }
+                        if hold {
+                            PoseLatch::Active
+                        } else {
+                            PoseLatch::Inactive
+                        }
                     }
                     (_, Availability::Known(enter), _) => {
-                        if enter { PoseLatch::Active } else { PoseLatch::Inactive }
+                        if enter {
+                            PoseLatch::Active
+                        } else {
+                            PoseLatch::Inactive
+                        }
                     }
                 };
                 ts.latches.insert(ev.pose, next);
@@ -330,9 +419,17 @@ impl Engine {
         for gi in 0..self.model.profile().gestures().len() {
             let (g, recipe, rearm_pose, rearm_ms) = {
                 let (g, spec) = &self.model.profile().gestures()[gi];
-                (*g, spec.recipe.clone(), spec.rearm.released_pose, spec.rearm.minimum_valid_release_ms)
+                (
+                    *g,
+                    spec.recipe.clone(),
+                    spec.rearm.released_pose,
+                    spec.rearm.minimum_valid_release_ms,
+                )
             };
-            let RecipeSpec::Hold { pose, min_duration_ms } = recipe;
+            let RecipeSpec::Hold {
+                pose,
+                min_duration_ms,
+            } = recipe;
             let (latch, rearm_latch, state) = {
                 let ts = &self.tracks[&key];
                 (ts.latches[&pose], ts.latches[&rearm_pose], ts.gestures[&g])
@@ -348,7 +445,9 @@ impl Engine {
                             GState::AwaitNeutral { since: Some(since) }
                         }
                     }
-                    PoseLatch::Active | PoseLatch::Unknown(_) => GState::AwaitNeutral { since: None },
+                    PoseLatch::Active | PoseLatch::Unknown(_) => {
+                        GState::AwaitNeutral { since: None }
+                    }
                 },
                 GState::Armed => match latch {
                     PoseLatch::Active => {
@@ -359,32 +458,61 @@ impl Engine {
                         if completed {
                             emit.push((instance, GestureTransition::Completed));
                         }
-                        GState::Holding { started: at, instance, completed }
+                        GState::Holding {
+                            started: at,
+                            instance,
+                            completed,
+                        }
                     }
                     PoseLatch::Inactive => GState::Armed,
                     PoseLatch::Unknown(_) => GState::AwaitNeutral { since: None },
                 },
-                GState::Holding { started, instance, completed } => match latch {
+                GState::Holding {
+                    started,
+                    instance,
+                    completed,
+                } => match latch {
                     PoseLatch::Active => {
-                        let done = completed || at.since(started) >= min_duration_ms as u64 * 1_000_000;
+                        let done =
+                            completed || at.since(started) >= min_duration_ms as u64 * 1_000_000;
                         if done && !completed {
                             emit.push((instance, GestureTransition::Completed));
                         }
-                        GState::Holding { started, instance, completed: done }
+                        GState::Holding {
+                            started,
+                            instance,
+                            completed: done,
+                        }
                     }
                     PoseLatch::Inactive => {
-                        emit.push((instance, if completed { GestureTransition::Ended } else { GestureTransition::Cancelled(Cancellation::PoseReleased) }));
+                        emit.push((
+                            instance,
+                            if completed {
+                                GestureTransition::Ended
+                            } else {
+                                GestureTransition::Cancelled(Cancellation::PoseReleased)
+                            },
+                        ));
                         // This observation is itself a valid release.
-                        if rearm_ms == 0 { GState::Armed } else { GState::AwaitNeutral { since: Some(at) } }
+                        if rearm_ms == 0 {
+                            GState::Armed
+                        } else {
+                            GState::AwaitNeutral { since: Some(at) }
+                        }
                     }
                     PoseLatch::Unknown(_) => {
-                        emit.push((instance, GestureTransition::Cancelled(Cancellation::TrackingLost)));
+                        emit.push((
+                            instance,
+                            GestureTransition::Cancelled(Cancellation::TrackingLost),
+                        ));
                         GState::AwaitNeutral { since: None }
                     }
                 },
             };
             for (instance, t) in emit {
-                frame.gestures.push(self.event(key, g, at, obs, instance, t));
+                frame
+                    .gestures
+                    .push(self.event(key, g, at, obs, instance, t));
             }
             self.tracks.get_mut(&key).unwrap().gestures.insert(g, next);
         }
@@ -399,11 +527,22 @@ impl Engine {
         Ok(frame)
     }
 
-    fn missing(&mut self, key: TrackKey, at: SampleTime, reason: MissingReason) -> Result<RecognitionFrame, Error> {
+    fn missing(
+        &mut self,
+        key: TrackKey,
+        at: SampleTime,
+        reason: MissingReason,
+    ) -> Result<RecognitionFrame, Error> {
         let mut frame = RecognitionFrame::default();
-        let Some(ts) = self.tracks.get(&key) else { return Ok(frame) };
+        let Some(ts) = self.tracks.get(&key) else {
+            return Ok(frame);
+        };
         if at < ts.last_at {
-            return Err(Error::TimeOrder { track: Some(key), last: ts.last_at, got: at });
+            return Err(Error::TimeOrder {
+                track: Some(key),
+                last: ts.last_at,
+                got: at,
+            });
         }
         self.cancel_track(key, at, Cancellation::TrackingLost, None, &mut frame);
         let ts = self.tracks.get_mut(&key).unwrap();
@@ -438,7 +577,11 @@ impl Engine {
         Ok(frame)
     }
 
-    fn discontinuity(&mut self, at: SampleTime, kind: Discontinuity) -> Result<RecognitionFrame, Error> {
+    fn discontinuity(
+        &mut self,
+        at: SampleTime,
+        kind: Discontinuity,
+    ) -> Result<RecognitionFrame, Error> {
         self.check_global(at)?;
         let mut frame = RecognitionFrame::default();
         let keys: Vec<TrackKey> = self.tracks.keys().copied().collect();
@@ -474,40 +617,73 @@ impl Engine {
     }
 
     fn explain(&self, key: TrackKey, frame: &mut RecognitionFrame) {
-        let Some(ts) = self.tracks.get(&key) else { return };
+        let Some(ts) = self.tracks.get(&key) else {
+            return;
+        };
         let p = self.model.profile();
         for (pose, latch) in &ts.latches {
-            frame.latches.push(PoseStatus { track: key, pose: *pose, latch: *latch });
+            frame.latches.push(PoseStatus {
+                track: key,
+                pose: *pose,
+                latch: *latch,
+            });
         }
         for (g, spec) in p.gestures() {
-            let RecipeSpec::Hold { pose, min_duration_ms } = spec.recipe;
-            let st = ts.gestures.get(g).copied().unwrap_or(GState::AwaitNeutral { since: None });
+            let RecipeSpec::Hold {
+                pose,
+                min_duration_ms,
+            } = spec.recipe;
+            let st = ts
+                .gestures
+                .get(g)
+                .copied()
+                .unwrap_or(GState::AwaitNeutral { since: None });
             let latch = ts.latches.get(&spec.rearm.released_pose).copied();
             let (phase, instance, blocker) = match st {
                 GState::AwaitNeutral { since } => {
                     let blocker = match latch {
                         Some(PoseLatch::Unknown(r)) => TemporalBlocker::Missing(r),
                         _ => TemporalBlocker::NeedsRelease {
-                            released_ms: since.map(|s| ts.last_at.since(s) as f64 / 1e6).unwrap_or(0.0),
+                            released_ms: since
+                                .map(|s| ts.last_at.since(s) as f64 / 1e6)
+                                .unwrap_or(0.0),
                             required_ms: spec.rearm.minimum_valid_release_ms as f64,
                         },
                     };
                     (TemporalPhase::AwaitNeutral, None, Some(blocker))
                 }
-                GState::Armed => (TemporalPhase::Armed, None, Some(TemporalBlocker::PoseNotPresent)),
-                GState::Holding { started, instance, completed } => {
+                GState::Armed => (
+                    TemporalPhase::Armed,
+                    None,
+                    Some(TemporalBlocker::PoseNotPresent),
+                ),
+                GState::Holding {
+                    started,
+                    instance,
+                    completed,
+                } => {
                     if completed {
                         (TemporalPhase::HeldComplete, Some(instance), None)
                     } else {
                         let _ = pose;
-                        (TemporalPhase::Holding, Some(instance), Some(TemporalBlocker::HoldIncomplete {
-                            held_ms: ts.last_at.since(started) as f64 / 1e6,
-                            required_ms: min_duration_ms as f64,
-                        }))
+                        (
+                            TemporalPhase::Holding,
+                            Some(instance),
+                            Some(TemporalBlocker::HoldIncomplete {
+                                held_ms: ts.last_at.since(started) as f64 / 1e6,
+                                required_ms: min_duration_ms as f64,
+                            }),
+                        )
                     }
                 }
             };
-            frame.why.push(TemporalExplanation { track: key, gesture: *g, phase, instance, blocker });
+            frame.why.push(TemporalExplanation {
+                track: key,
+                gesture: *g,
+                phase,
+                instance,
+                blocker,
+            });
         }
     }
 }

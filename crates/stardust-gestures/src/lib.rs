@@ -13,6 +13,10 @@
 //! captures input. See `README.md` and `examples/` for adoption in a few lines.
 
 #![warn(missing_docs)]
+#![allow(
+    clippy::mutable_key_type,
+    reason = "InputMethod (a gluon Ref proxy) hashes by its stable ref identity; molecules keys its InputQueue map the same way"
+)]
 
 pub mod adapter;
 pub mod element;
@@ -32,7 +36,11 @@ pub mod gestures {
 
     /// Every gesture name the current profile definitions know.
     pub fn known() -> Vec<String> {
-        hand_gestures::Profile::starter().gestures().iter().map(|(_, g)| g.name.clone()).collect()
+        hand_gestures::Profile::starter()
+            .gestures()
+            .iter()
+            .map(|(_, g)| g.name.clone())
+            .collect()
     }
 
     /// `Ok` if `name` is a known gesture, else an error naming the known ones.
@@ -41,7 +49,10 @@ pub mod gestures {
         if known.iter().any(|k| k == name) {
             Ok(())
         } else {
-            Err(format!("unknown gesture '{name}'; known gestures: {}", known.join(", ")))
+            Err(format!(
+                "unknown gesture '{name}'; known gestures: {}",
+                known.join(", ")
+            ))
         }
     }
 }
@@ -51,5 +62,5 @@ pub use hand_gestures;
 pub use observer::GestureObserver;
 pub use profile::ProfileStatus;
 pub use recognizer::{GestureRecognizer, RecognizerCore, RecognizerUpdate};
-pub use scope::{Scope, OBSERVER_INTERFACE, UNRANKED};
+pub use scope::{OBSERVER_INTERFACE, Scope, UNRANKED};
 pub use up::UpTracker;

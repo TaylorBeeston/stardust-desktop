@@ -22,12 +22,28 @@ pub struct PoseParams {
     pub spread_m: f32,
 }
 impl PoseParams {
-    pub const RELAXED: PoseParams = PoseParams { pinch_gap_m: 0.060, palm_up: -0.2, spread_m: 0.075 };
-    pub const PINCH: PoseParams = PoseParams { pinch_gap_m: 0.010, palm_up: -0.2, spread_m: 0.075 };
-    pub const PALM_UP_OPEN: PoseParams = PoseParams { pinch_gap_m: 0.070, palm_up: 0.97, spread_m: 0.090 };
+    pub const RELAXED: PoseParams = PoseParams {
+        pinch_gap_m: 0.060,
+        palm_up: -0.2,
+        spread_m: 0.075,
+    };
+    pub const PINCH: PoseParams = PoseParams {
+        pinch_gap_m: 0.010,
+        palm_up: -0.2,
+        spread_m: 0.075,
+    };
+    pub const PALM_UP_OPEN: PoseParams = PoseParams {
+        pinch_gap_m: 0.070,
+        palm_up: 0.97,
+        spread_m: 0.090,
+    };
     pub fn lerp(a: PoseParams, b: PoseParams, t: f32) -> PoseParams {
         let l = |x: f32, y: f32| x + (y - x) * t;
-        PoseParams { pinch_gap_m: l(a.pinch_gap_m, b.pinch_gap_m), palm_up: l(a.palm_up, b.palm_up), spread_m: l(a.spread_m, b.spread_m) }
+        PoseParams {
+            pinch_gap_m: l(a.pinch_gap_m, b.pinch_gap_m),
+            palm_up: l(a.palm_up, b.palm_up),
+            spread_m: l(a.spread_m, b.spread_m),
+        }
     }
 }
 
@@ -65,26 +81,59 @@ pub fn skeleton(side: Side, p: PoseParams, palm_position: [f32; 3]) -> Vec<Skele
     let spread = p.spread_m.max(0.03);
     let tip_dir = |x: f32| norm([x * mirror, -0.08, -1.0]);
     let index_tip = scale(tip_dir(0.28), spread);
-    let others = [(Finger::Middle, 0.08), (Finger::Ring, -0.12), (Finger::Little, -0.32)];
+    let others = [
+        (Finger::Middle, 0.08),
+        (Finger::Ring, -0.12),
+        (Finger::Little, -0.32),
+    ];
     let thumb_dir = norm([0.55 * mirror, -0.55, -0.62]);
     let thumb_tip = add(index_tip, scale(thumb_dir, p.pinch_gap_m));
     let world = |local: [f32; 3]| add(palm_position, rot.rotate(local));
     let o = rot.0;
     let mut out = vec![
-        SkeletonJoint { id: JointId::Palm, position: palm_position, orientation_xyzw: o, radius: 0.02 },
-        SkeletonJoint { id: JointId::Wrist, position: world([0.0, 0.0, 0.05]), orientation_xyzw: o, radius: 0.02 },
+        SkeletonJoint {
+            id: JointId::Palm,
+            position: palm_position,
+            orientation_xyzw: o,
+            radius: 0.02,
+        },
+        SkeletonJoint {
+            id: JointId::Wrist,
+            position: world([0.0, 0.0, 0.05]),
+            orientation_xyzw: o,
+            radius: 0.02,
+        },
     ];
     let mut chain = |finger: Finger, tip: [f32; 3], radius: f32| {
-        let ids = [JointId::Metacarpal(finger), JointId::Proximal(finger), JointId::Intermediate(finger), JointId::Distal(finger)];
+        let ids = [
+            JointId::Metacarpal(finger),
+            JointId::Proximal(finger),
+            JointId::Intermediate(finger),
+            JointId::Distal(finger),
+        ];
         let fr = [0.15, 0.45, 0.68, 0.86];
-        let skip = if finger == Finger::Thumb { 2 } else { usize::MAX };
+        let skip = if finger == Finger::Thumb {
+            2
+        } else {
+            usize::MAX
+        };
         for (i, (id, f)) in ids.iter().zip(fr).enumerate() {
             if i == skip {
                 continue; // thumb has no intermediate joint in SUIS
             }
-            out.push(SkeletonJoint { id: *id, position: world(scale(tip, f)), orientation_xyzw: o, radius });
+            out.push(SkeletonJoint {
+                id: *id,
+                position: world(scale(tip, f)),
+                orientation_xyzw: o,
+                radius,
+            });
         }
-        out.push(SkeletonJoint { id: JointId::Tip(finger), position: world(tip), orientation_xyzw: o, radius: radius * 0.8 });
+        out.push(SkeletonJoint {
+            id: JointId::Tip(finger),
+            position: world(tip),
+            orientation_xyzw: o,
+            radius: radius * 0.8,
+        });
     };
     chain(Finger::Index, index_tip, 0.0095);
     for (f, x) in others {
@@ -107,16 +156,36 @@ pub fn provenance() -> Provenance {
 }
 
 /// A complete synthetic [`HandSample`] (world +Y declared up by convention).
-pub fn sample(track: TrackKey, side: Side, obs: u64, at_ms: f64, space: SpaceEpoch, p: PoseParams) -> HandSample {
-    let mut b = HandSample::builder(track, side, ObservationId(obs), SampleTime((at_ms * 1e6) as u64), space, provenance());
+pub fn sample(
+    track: TrackKey,
+    side: Side,
+    obs: u64,
+    at_ms: f64,
+    space: SpaceEpoch,
+    p: PoseParams,
+) -> HandSample {
+    let mut b = HandSample::builder(
+        track,
+        side,
+        ObservationId(obs),
+        SampleTime((at_ms * 1e6) as u64),
+        space,
+        provenance(),
+    );
     for j in skeleton(side, p, [0.0, 1.0, -0.4]) {
-        b = b.joint(j.id, Availability::Known(Joint {
-            position: Point3::new(j.position).unwrap(),
-            orientation: Rotation::new(j.orientation_xyzw).unwrap(),
-            radius: j.radius,
-        }));
+        b = b.joint(
+            j.id,
+            Availability::Known(Joint {
+                position: Point3::new(j.position).unwrap(),
+                orientation: Rotation::new(j.orientation_xyzw).unwrap(),
+                radius: j.radius,
+            }),
+        );
     }
-    b.up(Availability::Known((UnitVector::new([0.0, 1.0, 0.0]).unwrap(), UpSource::AssumedSpaceConvention)))
-        .build()
-        .expect("synthetic sample is valid")
+    b.up(Availability::Known((
+        UnitVector::new([0.0, 1.0, 0.0]).unwrap(),
+        UpSource::AssumedSpaceConvention,
+    )))
+    .build()
+    .expect("synthetic sample is valid")
 }

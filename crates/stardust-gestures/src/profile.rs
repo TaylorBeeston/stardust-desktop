@@ -36,14 +36,22 @@ pub const SUPPORTED_FORMAT_VERSION: u32 = 1;
 
 /// Accept `<prefix>-vN` with N ≤ supported; explain anything else.
 pub fn check_schema(found: &str, expected: &str) -> Result<(), String> {
-    let (prefix, _) = expected.rsplit_once("-v").expect("schema constants end in -vN");
-    let Some((p, v)) = found.rsplit_once("-v") else { return Err(format!("unrecognised schema '{found}'")) };
+    let (prefix, _) = expected
+        .rsplit_once("-v")
+        .expect("schema constants end in -vN");
+    let Some((p, v)) = found.rsplit_once("-v") else {
+        return Err(format!("unrecognised schema '{found}'"));
+    };
     if p != prefix {
-        return Err(format!("unrecognised schema '{found}' (expected {prefix}-vN)"));
+        return Err(format!(
+            "unrecognised schema '{found}' (expected {prefix}-vN)"
+        ));
     }
     match v.parse::<u32>() {
         Ok(n) if n <= SUPPORTED_FORMAT_VERSION => Ok(()),
-        Ok(n) => Err(format!("written by a newer format (v{n}); this build understands up to v{SUPPORTED_FORMAT_VERSION}")),
+        Ok(n) => Err(format!(
+            "written by a newer format (v{n}); this build understands up to v{SUPPORTED_FORMAT_VERSION}"
+        )),
         Err(_) => Err(format!("unrecognised schema version in '{found}'")),
     }
 }
@@ -51,10 +59,15 @@ pub fn check_schema(found: &str, expected: &str) -> Result<(), String> {
 fn unique_tmp(path: &Path) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
     let name = format!(
         ".{}.{}.{}.{}.tmp",
-        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed),
         nanos
@@ -65,17 +78,20 @@ fn unique_tmp(path: &Path) -> PathBuf {
 fn write_tmp(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     let tmp = unique_tmp(path);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(tmp)
 }
 
 fn sync_dir(path: &Path) {
-    if let Some(dir) = path.parent() {
-        if let Ok(d) = std::fs::File::open(dir) {
-            let _ = d.sync_all();
-        }
+    if let Some(dir) = path.parent()
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        let _ = d.sync_all();
     }
 }
 
@@ -111,7 +127,9 @@ pub fn data_dir() -> PathBuf {
     }
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+        });
     base.join(APP_DATA_ID)
 }
 
@@ -122,7 +140,9 @@ pub fn profile_dir_in(data: &Path, user: &str) -> PathBuf {
 
 /// Profile directory consumers read: `STARDUST_GESTURES_PROFILE_DIR`, else the lab default.
 pub fn profile_dir() -> PathBuf {
-    std::env::var_os("STARDUST_GESTURES_PROFILE_DIR").map(PathBuf::from).unwrap_or_else(|| profile_dir_in(&data_dir(), DEFAULT_USER))
+    std::env::var_os("STARDUST_GESTURES_PROFILE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| profile_dir_in(&data_dir(), DEFAULT_USER))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,21 +202,40 @@ pub fn compatibility(required: &SourceFingerprint, observed: &SourceFingerprint)
         return Compatibility::Exact;
     }
     let mut semantic = Vec::new();
-    if required.source_family != observed.source_family { semantic.push("source_family"); }
-    if required.declared_source != observed.declared_source { semantic.push("declared_source"); }
-    if required.joint_schema != observed.joint_schema { semantic.push("joint_schema"); }
-    if required.metric_semantics != observed.metric_semantics { semantic.push("metric_semantics"); }
-    if required.coordinate_convention != observed.coordinate_convention { semantic.push("coordinate_convention"); }
-    if required.time_semantics != observed.time_semantics { semantic.push("time_semantics"); }
+    if required.source_family != observed.source_family {
+        semantic.push("source_family");
+    }
+    if required.declared_source != observed.declared_source {
+        semantic.push("declared_source");
+    }
+    if required.joint_schema != observed.joint_schema {
+        semantic.push("joint_schema");
+    }
+    if required.metric_semantics != observed.metric_semantics {
+        semantic.push("metric_semantics");
+    }
+    if required.coordinate_convention != observed.coordinate_convention {
+        semantic.push("coordinate_convention");
+    }
+    if required.time_semantics != observed.time_semantics {
+        semantic.push("time_semantics");
+    }
     if !semantic.is_empty() {
         return Compatibility::Unsupported(semantic);
     }
     let mut other = Vec::new();
-    if required.adapter_build != observed.adapter_build { other.push("adapter_build"); }
-    if required.hardware_model != observed.hardware_model || required.tracker_runtime != observed.tracker_runtime || required.firmware != observed.firmware {
+    if required.adapter_build != observed.adapter_build {
+        other.push("adapter_build");
+    }
+    if required.hardware_model != observed.hardware_model
+        || required.tracker_runtime != observed.tracker_runtime
+        || required.firmware != observed.firmware
+    {
         other.push("hardware/runtime/firmware");
     }
-    if required.mount_alignment != observed.mount_alignment { other.push("mount_alignment"); }
+    if required.mount_alignment != observed.mount_alignment {
+        other.push("mount_alignment");
+    }
     Compatibility::SameSemantics(other)
 }
 
@@ -273,7 +312,10 @@ fn activation_schema() -> String {
 
 /// Rebuild a kernel profile from persisted values (ranges and constraints re-validated).
 pub fn rebuild(values: &BTreeMap<String, f64>, revision: u64) -> Result<Profile, String> {
-    let typed: BTreeMap<ParameterId, f64> = values.iter().map(|(k, v)| (ParameterId(k.clone()), *v)).collect();
+    let typed: BTreeMap<ParameterId, f64> = values
+        .iter()
+        .map(|(k, v)| (ParameterId(k.clone()), *v))
+        .collect();
     Profile::from_values(revision, &typed).map_err(|e| e.to_string())
 }
 
@@ -284,12 +326,18 @@ pub fn revision_path(dir: &Path, r: u64) -> PathBuf {
 
 /// Read and fully verify one revision (schema, rebuild, definition hash).
 pub fn load_revision(dir: &Path, r: u64) -> Result<(RevisionRecord, Profile), String> {
-    let text = std::fs::read_to_string(revision_path(dir, r)).map_err(|e| format!("revision {r}: {e}"))?;
-    let rec: RevisionRecord = serde_json::from_str(&text).map_err(|e| format!("revision {r}: {e}"))?;
+    let text =
+        std::fs::read_to_string(revision_path(dir, r)).map_err(|e| format!("revision {r}: {e}"))?;
+    let rec: RevisionRecord =
+        serde_json::from_str(&text).map_err(|e| format!("revision {r}: {e}"))?;
     check_schema(&rec.schema, PROFILE_SCHEMA).map_err(|e| format!("revision {r}: {e}"))?;
     let p = rebuild(&rec.values, r)?;
     if p.definition_hash() != rec.definition_hash {
-        return Err(format!("revision {r}: stored hash {} != rebuilt {} (definitions/algorithm changed)", rec.definition_hash, p.definition_hash()));
+        return Err(format!(
+            "revision {r}: stored hash {} != rebuilt {} (definitions/algorithm changed)",
+            rec.definition_hash,
+            p.definition_hash()
+        ));
     }
     Ok((rec, p))
 }
@@ -332,9 +380,16 @@ impl ProfileStatus {
     pub fn short(&self) -> String {
         match self {
             ProfileStatus::Starter { reason } => format!("starter ({reason})"),
-            ProfileStatus::Active { revision, note, .. } => format!("rev {revision}{}", note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()),
-            ProfileStatus::Incompatible { revision, reason } => format!("starter: rev {revision} incompatible ({reason})"),
-            ProfileStatus::Error { reason, keeping } => format!("error: {reason}; keeping {keeping}"),
+            ProfileStatus::Active { revision, note, .. } => format!(
+                "rev {revision}{}",
+                note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()
+            ),
+            ProfileStatus::Incompatible { revision, reason } => {
+                format!("starter: rev {revision} incompatible ({reason})")
+            }
+            ProfileStatus::Error { reason, keeping } => {
+                format!("error: {reason}; keeping {keeping}")
+            }
         }
     }
 }
@@ -353,8 +408,8 @@ pub struct ActiveRevision {
 pub enum SharedUpdate {
     /// Nothing is activated (or the activation was withdrawn).
     Starter,
-    /// A verified revision is activated.
-    Activated(ActiveRevision),
+    /// A verified revision is activated (boxed: rare and much larger than the others).
+    Activated(Box<ActiveRevision>),
     /// The file changed but cannot be used; keep the current profile.
     Unusable(String),
 }
@@ -373,7 +428,13 @@ pub struct SharedProfile {
 impl SharedProfile {
     /// Watch `dir/ACTIVE` (see [`profile_dir`]). Nothing is read until the first check.
     pub fn new(dir: PathBuf) -> Self {
-        SharedProfile { dir, last: None, failing: None, last_poll: None, interval: Duration::from_millis(500) }
+        SharedProfile {
+            dir,
+            last: None,
+            failing: None,
+            last_poll: None,
+            interval: Duration::from_millis(500),
+        }
     }
     /// The watched profile directory.
     pub fn dir(&self) -> &Path {
@@ -381,7 +442,10 @@ impl SharedProfile {
     }
     /// Check now if the interval elapsed (or never polled). Returns an update only on change.
     pub fn poll(&mut self, now: Instant) -> Option<SharedUpdate> {
-        if self.last_poll.is_some_and(|t| now.duration_since(t) < self.interval) {
+        if self
+            .last_poll
+            .is_some_and(|t| now.duration_since(t) < self.interval)
+        {
             return None;
         }
         self.last_poll = Some(now);
@@ -410,7 +474,9 @@ impl SharedProfile {
     }
 
     fn evaluate(dir: &Path, bytes: Option<Vec<u8>>) -> SharedUpdate {
-        let Some(bytes) = bytes else { return SharedUpdate::Starter };
+        let Some(bytes) = bytes else {
+            return SharedUpdate::Starter;
+        };
         let act: Activation = match serde_json::from_slice(&bytes) {
             Ok(a) => a,
             Err(e) => return SharedUpdate::Unusable(format!("ACTIVE unreadable: {e}")),
@@ -421,9 +487,12 @@ impl SharedProfile {
         match load_revision(dir, act.revision) {
             Ok((record, profile)) => {
                 if record.definition_hash != act.definition_hash {
-                    return SharedUpdate::Unusable(format!("ACTIVE hash {} != revision {} hash {}", act.definition_hash, act.revision, record.definition_hash));
+                    return SharedUpdate::Unusable(format!(
+                        "ACTIVE hash {} != revision {} hash {}",
+                        act.definition_hash, act.revision, record.definition_hash
+                    ));
                 }
-                SharedUpdate::Activated(ActiveRevision { record, profile })
+                SharedUpdate::Activated(Box::new(ActiveRevision { record, profile }))
             }
             Err(e) => SharedUpdate::Unusable(e),
         }

@@ -169,17 +169,127 @@ struct Def {
 
 /// Starter values are provisional presets, not learned or validated truth.
 const DEFS: &[Def] = &[
-    Def { id: ids::PINCH_GAP_ENTER, label: "Pinch: enter when gap ≤", unit: Unit::Metres, default: 0.025, min: 0.005, max: 0.080, per_turn: 0.010, constraint: Some("enter + 2 mm ≤ exit"), related: &[ids::PINCH_GAP_EXIT] },
-    Def { id: ids::PINCH_GAP_EXIT, label: "Pinch: release when gap ≥", unit: Unit::Metres, default: 0.035, min: 0.008, max: 0.100, per_turn: 0.010, constraint: Some("exit ≥ enter + 2 mm"), related: &[ids::PINCH_GAP_ENTER] },
-    Def { id: ids::PALM_UP_ENTER, label: "Palm up: enter when alignment ≥", unit: Unit::Ratio, default: 0.80, min: 0.0, max: 1.0, per_turn: 0.20, constraint: Some("enter ≥ exit + 0.02"), related: &[ids::PALM_UP_EXIT] },
-    Def { id: ids::PALM_UP_EXIT, label: "Palm up: release when alignment <", unit: Unit::Ratio, default: 0.65, min: -0.2, max: 1.0, per_turn: 0.20, constraint: Some("exit ≤ enter − 0.02"), related: &[ids::PALM_UP_ENTER] },
-    Def { id: ids::OPEN_SPREAD_ENTER, label: "Open hand: enter when spread ≥", unit: Unit::Metres, default: 0.080, min: 0.030, max: 0.150, per_turn: 0.020, constraint: Some("enter ≥ exit + 2 mm"), related: &[ids::OPEN_SPREAD_EXIT] },
-    Def { id: ids::OPEN_SPREAD_EXIT, label: "Open hand: release when spread <", unit: Unit::Metres, default: 0.070, min: 0.020, max: 0.150, per_turn: 0.020, constraint: Some("exit ≤ enter − 2 mm"), related: &[ids::OPEN_SPREAD_ENTER] },
-    Def { id: ids::PALM_UP_HOLD_MS, label: "Palm-up hold time", unit: Unit::Millis, default: 300.0, min: 50.0, max: 3000.0, per_turn: 500.0, constraint: None, related: &[] },
-    Def { id: ids::PALM_UP_REARM_MS, label: "Palm-up rearm release", unit: Unit::Millis, default: 150.0, min: 0.0, max: 2000.0, per_turn: 250.0, constraint: None, related: &[] },
-    Def { id: ids::PINCH_REARM_MS, label: "Pinch rearm release", unit: Unit::Millis, default: 80.0, min: 0.0, max: 2000.0, per_turn: 250.0, constraint: None, related: &[] },
-    Def { id: ids::MAX_GAP_MS, label: "Max gap before loss", unit: Unit::Millis, default: 150.0, min: 20.0, max: 2000.0, per_turn: 250.0, constraint: None, related: &[] },
-    Def { id: ids::STALE_AFTER_MS, label: "Stale after (tick)", unit: Unit::Millis, default: 200.0, min: 20.0, max: 5000.0, per_turn: 250.0, constraint: None, related: &[] },
+    Def {
+        id: ids::PINCH_GAP_ENTER,
+        label: "Pinch: enter when gap ≤",
+        unit: Unit::Metres,
+        default: 0.025,
+        min: 0.005,
+        max: 0.080,
+        per_turn: 0.010,
+        constraint: Some("enter + 2 mm ≤ exit"),
+        related: &[ids::PINCH_GAP_EXIT],
+    },
+    Def {
+        id: ids::PINCH_GAP_EXIT,
+        label: "Pinch: release when gap ≥",
+        unit: Unit::Metres,
+        default: 0.035,
+        min: 0.008,
+        max: 0.100,
+        per_turn: 0.010,
+        constraint: Some("exit ≥ enter + 2 mm"),
+        related: &[ids::PINCH_GAP_ENTER],
+    },
+    Def {
+        id: ids::PALM_UP_ENTER,
+        label: "Palm up: enter when alignment ≥",
+        unit: Unit::Ratio,
+        default: 0.80,
+        min: 0.0,
+        max: 1.0,
+        per_turn: 0.20,
+        constraint: Some("enter ≥ exit + 0.02"),
+        related: &[ids::PALM_UP_EXIT],
+    },
+    Def {
+        id: ids::PALM_UP_EXIT,
+        label: "Palm up: release when alignment <",
+        unit: Unit::Ratio,
+        default: 0.65,
+        min: -0.2,
+        max: 1.0,
+        per_turn: 0.20,
+        constraint: Some("exit ≤ enter − 0.02"),
+        related: &[ids::PALM_UP_ENTER],
+    },
+    Def {
+        id: ids::OPEN_SPREAD_ENTER,
+        label: "Open hand: enter when spread ≥",
+        unit: Unit::Metres,
+        default: 0.080,
+        min: 0.030,
+        max: 0.150,
+        per_turn: 0.020,
+        constraint: Some("enter ≥ exit + 2 mm"),
+        related: &[ids::OPEN_SPREAD_EXIT],
+    },
+    Def {
+        id: ids::OPEN_SPREAD_EXIT,
+        label: "Open hand: release when spread <",
+        unit: Unit::Metres,
+        default: 0.070,
+        min: 0.020,
+        max: 0.150,
+        per_turn: 0.020,
+        constraint: Some("exit ≤ enter − 2 mm"),
+        related: &[ids::OPEN_SPREAD_ENTER],
+    },
+    Def {
+        id: ids::PALM_UP_HOLD_MS,
+        label: "Palm-up hold time",
+        unit: Unit::Millis,
+        default: 300.0,
+        min: 50.0,
+        max: 3000.0,
+        per_turn: 500.0,
+        constraint: None,
+        related: &[],
+    },
+    Def {
+        id: ids::PALM_UP_REARM_MS,
+        label: "Palm-up rearm release",
+        unit: Unit::Millis,
+        default: 150.0,
+        min: 0.0,
+        max: 2000.0,
+        per_turn: 250.0,
+        constraint: None,
+        related: &[],
+    },
+    Def {
+        id: ids::PINCH_REARM_MS,
+        label: "Pinch rearm release",
+        unit: Unit::Millis,
+        default: 80.0,
+        min: 0.0,
+        max: 2000.0,
+        per_turn: 250.0,
+        constraint: None,
+        related: &[],
+    },
+    Def {
+        id: ids::MAX_GAP_MS,
+        label: "Max gap before loss",
+        unit: Unit::Millis,
+        default: 150.0,
+        min: 20.0,
+        max: 2000.0,
+        per_turn: 250.0,
+        constraint: None,
+        related: &[],
+    },
+    Def {
+        id: ids::STALE_AFTER_MS,
+        label: "Stale after (tick)",
+        unit: Unit::Millis,
+        default: 200.0,
+        min: 20.0,
+        max: 5000.0,
+        per_turn: 250.0,
+        constraint: None,
+        related: &[],
+    },
 ];
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -199,8 +309,14 @@ impl Profile {
 
     /// Rebuild a profile from persisted parameter values. Missing ids take their defaults;
     /// unknown ids and out-of-range/inconsistent values are rejected.
-    pub fn from_values(revision: u64, values: &BTreeMap<ParameterId, f64>) -> Result<Profile, Error> {
-        let mut draft = ProfileDraft { revision, values: Self::defaults() };
+    pub fn from_values(
+        revision: u64,
+        values: &BTreeMap<ParameterId, f64>,
+    ) -> Result<Profile, Error> {
+        let mut draft = ProfileDraft {
+            revision,
+            values: Self::defaults(),
+        };
         for (k, v) in values {
             draft.set(k, *v)?;
         }
@@ -208,11 +324,16 @@ impl Profile {
     }
 
     fn defaults() -> BTreeMap<ParameterId, f64> {
-        DEFS.iter().map(|d| (ParameterId::new(d.id), d.default)).collect()
+        DEFS.iter()
+            .map(|d| (ParameterId::new(d.id), d.default))
+            .collect()
     }
 
     pub fn edit(&self) -> ProfileDraft {
-        ProfileDraft { revision: self.revision, values: self.values.clone() }
+        ProfileDraft {
+            revision: self.revision,
+            values: self.values.clone(),
+        }
     }
     /// Store-assigned committed revision (0 = starter/uncommitted).
     pub fn revision(&self) -> u64 {
@@ -239,13 +360,21 @@ impl Profile {
         &self.poses
     }
     pub fn pose_name(&self, id: PoseId) -> &str {
-        self.poses.iter().find(|(p, _)| *p == id).map(|(_, s)| s.name.as_str()).unwrap_or("?")
+        self.poses
+            .iter()
+            .find(|(p, _)| *p == id)
+            .map(|(_, s)| s.name.as_str())
+            .unwrap_or("?")
     }
     pub fn gestures(&self) -> &[(GestureId, GestureSpec)] {
         &self.gestures
     }
     pub fn gesture_name(&self, id: GestureId) -> &str {
-        self.gestures.iter().find(|(g, _)| *g == id).map(|(_, s)| s.name.as_str()).unwrap_or("?")
+        self.gestures
+            .iter()
+            .find(|(g, _)| *g == id)
+            .map(|(_, s)| s.name.as_str())
+            .unwrap_or("?")
     }
     pub fn engine(&self) -> EngineSettings {
         self.engine
@@ -264,7 +393,12 @@ impl ProfileDraft {
             .find(|d| d.id == id.as_str())
             .ok_or_else(|| Error::UnknownParameter(id.0.clone()))?;
         if !value.is_finite() || value < def.min || value > def.max {
-            return Err(Error::ParameterOutOfRange { id: id.0.clone(), value, min: def.min, max: def.max });
+            return Err(Error::ParameterOutOfRange {
+                id: id.0.clone(),
+                value,
+                min: def.min,
+                max: def.max,
+            });
         }
         self.values.insert(id.clone(), value);
         Ok(())
@@ -285,7 +419,11 @@ impl ProfileDraft {
             ));
         }
         if v(ids::PALM_UP_EXIT) > v(ids::PALM_UP_ENTER) - 0.02 + 1e-9 {
-            problems.push(format!("palm-up exit {:.2} must be ≤ enter {:.2} − 0.02", v(ids::PALM_UP_EXIT), v(ids::PALM_UP_ENTER)));
+            problems.push(format!(
+                "palm-up exit {:.2} must be ≤ enter {:.2} − 0.02",
+                v(ids::PALM_UP_EXIT),
+                v(ids::PALM_UP_ENTER)
+            ));
         }
         if v(ids::OPEN_SPREAD_EXIT) > v(ids::OPEN_SPREAD_ENTER) - 0.002 + 1e-9 {
             problems.push("open-hand exit spread must be ≤ enter − 2 mm".to_string());
@@ -302,30 +440,72 @@ impl ProfileDraft {
             exit_parameter: ParameterId::new(exit),
         };
         let poses = vec![
-            (ids::INDEX_PINCH, PoseSpec {
-                name: "index_pinch".into(),
-                conditions: vec![cond(Feature::IndexThumbGap, Direction::AtMost, ids::PINCH_GAP_ENTER, ids::PINCH_GAP_EXIT)],
-            }),
-            (ids::PALM_UP, PoseSpec {
-                name: "palm_up".into(),
-                conditions: vec![cond(Feature::PalmUpAlignment, Direction::AtLeast, ids::PALM_UP_ENTER, ids::PALM_UP_EXIT)],
-            }),
-            (ids::OPEN_HAND, PoseSpec {
-                name: "open_hand".into(),
-                conditions: vec![cond(Feature::FingertipSpread, Direction::AtLeast, ids::OPEN_SPREAD_ENTER, ids::OPEN_SPREAD_EXIT)],
-            }),
+            (
+                ids::INDEX_PINCH,
+                PoseSpec {
+                    name: "index_pinch".into(),
+                    conditions: vec![cond(
+                        Feature::IndexThumbGap,
+                        Direction::AtMost,
+                        ids::PINCH_GAP_ENTER,
+                        ids::PINCH_GAP_EXIT,
+                    )],
+                },
+            ),
+            (
+                ids::PALM_UP,
+                PoseSpec {
+                    name: "palm_up".into(),
+                    conditions: vec![cond(
+                        Feature::PalmUpAlignment,
+                        Direction::AtLeast,
+                        ids::PALM_UP_ENTER,
+                        ids::PALM_UP_EXIT,
+                    )],
+                },
+            ),
+            (
+                ids::OPEN_HAND,
+                PoseSpec {
+                    name: "open_hand".into(),
+                    conditions: vec![cond(
+                        Feature::FingertipSpread,
+                        Direction::AtLeast,
+                        ids::OPEN_SPREAD_ENTER,
+                        ids::OPEN_SPREAD_EXIT,
+                    )],
+                },
+            ),
         ];
         let gestures = vec![
-            (ids::INDEX_PINCH_PRESS, GestureSpec {
-                name: "index_pinch".into(),
-                recipe: RecipeSpec::Hold { pose: ids::INDEX_PINCH, min_duration_ms: 0 },
-                rearm: RearmSpec { released_pose: ids::INDEX_PINCH, minimum_valid_release_ms: v(ids::PINCH_REARM_MS) as u32 },
-            }),
-            (ids::PALM_UP_HOLD, GestureSpec {
-                name: "palm_up_hold".into(),
-                recipe: RecipeSpec::Hold { pose: ids::PALM_UP, min_duration_ms: v(ids::PALM_UP_HOLD_MS) as u32 },
-                rearm: RearmSpec { released_pose: ids::PALM_UP, minimum_valid_release_ms: v(ids::PALM_UP_REARM_MS) as u32 },
-            }),
+            (
+                ids::INDEX_PINCH_PRESS,
+                GestureSpec {
+                    name: "index_pinch".into(),
+                    recipe: RecipeSpec::Hold {
+                        pose: ids::INDEX_PINCH,
+                        min_duration_ms: 0,
+                    },
+                    rearm: RearmSpec {
+                        released_pose: ids::INDEX_PINCH,
+                        minimum_valid_release_ms: v(ids::PINCH_REARM_MS) as u32,
+                    },
+                },
+            ),
+            (
+                ids::PALM_UP_HOLD,
+                GestureSpec {
+                    name: "palm_up_hold".into(),
+                    recipe: RecipeSpec::Hold {
+                        pose: ids::PALM_UP,
+                        min_duration_ms: v(ids::PALM_UP_HOLD_MS) as u32,
+                    },
+                    rearm: RearmSpec {
+                        released_pose: ids::PALM_UP,
+                        minimum_valid_release_ms: v(ids::PALM_UP_REARM_MS) as u32,
+                    },
+                },
+            ),
         ];
         let engine = EngineSettings {
             max_gap_ms: v(ids::MAX_GAP_MS) as u32,
@@ -347,7 +527,11 @@ impl ProfileDraft {
                 related: d.related.iter().map(|r| ParameterId::new(r)).collect(),
             })
             .collect();
-        let mut canon = format!("{DEFINITION_SCHEMA}\n{}\n{}\n", crate::FEATURE_ALGORITHM_VERSION, crate::ENGINE_VERSION);
+        let mut canon = format!(
+            "{DEFINITION_SCHEMA}\n{}\n{}\n",
+            crate::FEATURE_ALGORITHM_VERSION,
+            crate::ENGINE_VERSION
+        );
         for (k, val) in &self.values {
             canon.push_str(&format!("{}={:.9}\n", k.0, val));
         }

@@ -6,7 +6,10 @@
 //!   adopts gestures with `recognizer.update_from_queue(&queue, info.predicted_display_time)`.
 
 use crate::adapter::SuisAdapter;
-use crate::profile::{compatibility, ActiveRevision, Compatibility, ProfileStatus, SharedProfile, SharedUpdate, SourceFingerprint};
+use crate::profile::{
+    ActiveRevision, Compatibility, ProfileStatus, SharedProfile, SharedUpdate, SourceFingerprint,
+    compatibility,
+};
 use hand_gestures::{Engine, EngineInput, GestureEvent, Profile, RecognitionFrame, SampleTime};
 use stardust_xr_fusion::{suis::InputMethod, types::Timestamp};
 use stardust_xr_molecules::input_action::InputSnapshot;
@@ -33,7 +36,9 @@ impl RecognizerCore {
         RecognizerCore {
             engine: Engine::new(Profile::starter()),
             shared: SharedProfile::new(profile_dir),
-            status: ProfileStatus::Starter { reason: "nothing activated".into() },
+            status: ProfileStatus::Starter {
+                reason: "nothing activated".into(),
+            },
             active: None,
             observed: None,
             last_at: SampleTime(0),
@@ -79,7 +84,7 @@ impl RecognizerCore {
     pub fn apply(&mut self, update: SharedUpdate) -> Vec<GestureEvent> {
         match update {
             SharedUpdate::Starter => self.active = None,
-            SharedUpdate::Activated(a) => self.active = Some(a),
+            SharedUpdate::Activated(a) => self.active = Some(*a),
             SharedUpdate::Unusable(reason) => {
                 let keeping = match &self.status {
                     ProfileStatus::Error { keeping, .. } => keeping.clone(),
@@ -111,23 +116,58 @@ impl RecognizerCore {
 
     fn reevaluate(&mut self) -> Vec<GestureEvent> {
         let (target, status) = match &self.active {
-            None => (Profile::starter(), ProfileStatus::Starter { reason: "nothing activated".into() }),
+            None => (
+                Profile::starter(),
+                ProfileStatus::Starter {
+                    reason: "nothing activated".into(),
+                },
+            ),
             Some(a) => {
                 let rev = a.record.revision;
-                match self.observed.as_ref().map(|o| compatibility(&a.record.source_requirements, o)) {
-                    None => (a.profile.clone(), ProfileStatus::Active { revision: rev, definition_hash: a.record.definition_hash.clone(), note: Some("source not observed yet".into()) }),
-                    Some(Compatibility::Exact) => (a.profile.clone(), ProfileStatus::Active { revision: rev, definition_hash: a.record.definition_hash.clone(), note: None }),
+                match self
+                    .observed
+                    .as_ref()
+                    .map(|o| compatibility(&a.record.source_requirements, o))
+                {
+                    None => (
+                        a.profile.clone(),
+                        ProfileStatus::Active {
+                            revision: rev,
+                            definition_hash: a.record.definition_hash.clone(),
+                            note: Some("source not observed yet".into()),
+                        },
+                    ),
+                    Some(Compatibility::Exact) => (
+                        a.profile.clone(),
+                        ProfileStatus::Active {
+                            revision: rev,
+                            definition_hash: a.record.definition_hash.clone(),
+                            note: None,
+                        },
+                    ),
                     Some(Compatibility::SameSemantics(d)) => (
                         a.profile.clone(),
-                        ProfileStatus::Active { revision: rev, definition_hash: a.record.definition_hash.clone(), note: (!d.is_empty()).then(|| format!("differs only in {}", d.join(", "))) },
+                        ProfileStatus::Active {
+                            revision: rev,
+                            definition_hash: a.record.definition_hash.clone(),
+                            note: (!d.is_empty())
+                                .then(|| format!("differs only in {}", d.join(", "))),
+                        },
                     ),
-                    Some(Compatibility::Unsupported(d)) => (Profile::starter(), ProfileStatus::Incompatible { revision: rev, reason: format!("validated for a different source: {}", d.join(", ")) }),
+                    Some(Compatibility::Unsupported(d)) => (
+                        Profile::starter(),
+                        ProfileStatus::Incompatible {
+                            revision: rev,
+                            reason: format!("validated for a different source: {}", d.join(", ")),
+                        },
+                    ),
                 }
             }
         };
         self.set_status(status);
         let cur = self.engine.profile();
-        if cur.definition_hash() == target.definition_hash() && cur.revision() == target.revision() {
+        if cur.definition_hash() == target.definition_hash() && cur.revision() == target.revision()
+        {
             return vec![];
         }
         // Cancels active instances, bumps the epoch, awaits valid neutral under the new profile.
@@ -143,7 +183,9 @@ impl RecognizerCore {
         for i in inputs {
             let at = match i {
                 EngineInput::Observed(s) => s.at(),
-                EngineInput::Missing { at, .. } | EngineInput::Tick(at) | EngineInput::Discontinuity { at, .. } => *at,
+                EngineInput::Missing { at, .. }
+                | EngineInput::Tick(at)
+                | EngineInput::Discontinuity { at, .. } => *at,
             };
             match self.engine.push_ref(i) {
                 Ok(f) => {
@@ -189,7 +231,11 @@ impl GestureRecognizer {
     }
     /// Read the shared profile from `dir` instead (tests, multi-user setups).
     pub fn with_profile_dir(dir: PathBuf) -> Self {
-        GestureRecognizer { adapter: SuisAdapter::new(), core: RecognizerCore::new(dir), fingerprint_seen: None }
+        GestureRecognizer {
+            adapter: SuisAdapter::new(),
+            core: RecognizerCore::new(dir),
+            fingerprint_seen: None,
+        }
     }
     /// The renderer-free core (status, profile, engine).
     pub fn core(&self) -> &RecognizerCore {
@@ -207,13 +253,21 @@ impl GestureRecognizer {
     /// `queue.handle_events()` reports a change: each update also advances engine time (a
     /// `Tick`), which holds and missing-data timeouts rely on when no snapshot changed.
     /// `frame_time` is the frame's `predicted_display_time`.
-    pub fn update_from_queue(&mut self, queue: &stardust_xr_molecules::input_action::InputQueue, frame_time: Timestamp) -> RecognizerUpdate {
+    pub fn update_from_queue(
+        &mut self,
+        queue: &stardust_xr_molecules::input_action::InputQueue,
+        frame_time: Timestamp,
+    ) -> RecognizerUpdate {
         let snaps = queue.input();
         self.update(snaps.iter().map(|(m, s)| (m, s.as_ref())), frame_time)
     }
     /// Feed any routed snapshots (e.g. from a [`crate::GestureObserver`]); same every-frame
     /// rule as [`GestureRecognizer::update_from_queue`].
-    pub fn update<'a>(&mut self, snaps: impl Iterator<Item = (&'a InputMethod, &'a InputSnapshot)>, frame_time: Timestamp) -> RecognizerUpdate {
+    pub fn update<'a>(
+        &mut self,
+        snaps: impl Iterator<Item = (&'a InputMethod, &'a InputSnapshot)>,
+        frame_time: Timestamp,
+    ) -> RecognizerUpdate {
         let mut events = self.core.poll_shared(Instant::now());
         let inputs = self.adapter.frame(snaps, frame_time);
         let generation = self.adapter.fingerprint_generation();
@@ -223,7 +277,12 @@ impl GestureRecognizer {
         }
         let frames = self.core.push(&inputs);
         events.extend(frames.iter().flat_map(|f| f.gestures.iter().cloned()));
-        RecognizerUpdate { inputs, frames, events, status: self.core.take_status_change() }
+        RecognizerUpdate {
+            inputs,
+            frames,
+            events,
+            status: self.core.take_status_change(),
+        }
     }
 }
 impl Default for GestureRecognizer {
