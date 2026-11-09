@@ -223,7 +223,31 @@ fn rect_lines(cx: f32, cy: f32, w: f32, h: f32, z: f32, color: Color) -> Line {
     }
 }
 
+/// Unrounded dial values. A dial integrates small per-frame angle deltas onto the value it
+/// is given; handing it back the *rounded* stored parameter swallows any turn slower than one
+/// rounding step per frame (a smooth hand turn: ~0.04 mm/frame vs 0.1 mm steps). So each dial
+/// keeps its own unrounded value while that still rounds to what is stored.
+#[derive(Default)]
+struct DialMemory(std::collections::BTreeMap<&'static str, f32>);
+impl DialMemory {
+    fn current(&self, id: &'static str, stored: f32, step: f32) -> f32 {
+        match self.0.get(id) {
+            Some(&raw) if (quantize(raw, step) - stored).abs() < step * 0.5 => raw,
+            _ => stored,
+        }
+    }
+    fn set(&mut self, id: &'static str, raw: f32) {
+        self.0.insert(id, raw);
+    }
+}
+fn quantize(v: f32, step: f32) -> f32 {
+    (v / step).round() * step
+}
+const STEP_PINCH_MM: f32 = 0.1;
+const STEP_MS: f32 = 1.0;
+
 struct Runtime {
+    dials: DialMemory,
     session: CalibrationSession,
     /// Dogfood: the same add-on recognizer every client uses, reading the shared profile.
     recognizer: GestureRecognizer,
@@ -912,9 +936,27 @@ impl Reify for Lab {
             .unwrap_or((0.0, 0.0, "no ranges".into()));
         let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
         let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
+        let dial_now = self
+            .with(|rt| {
+                (
+                    rt.dials.current("pinch", enter_mm as f32, STEP_PINCH_MM),
+                    rt.dials.current("hold", hold_ms as f32, STEP_MS),
+                    rt.dials.current("range.start", trim_start as f32, STEP_MS),
+                    rt.dials.current("range.end", trim_end as f32, STEP_MS),
+                )
+            })
+            .unwrap_or((
+                enter_mm as f32,
+                hold_ms as f32,
+                trim_start as f32,
+                trim_end as f32,
+            ));
         root.child(
-            Dial::create(enter_mm as f32, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| rt.session.set_param(ids::PINCH_GAP_ENTER, (v as f64 / 1e3 * 1e4).round() / 1e4));
+            Dial::create(dial_now.0, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| {
+                    rt.dials.set("pinch", v);
+                    rt.session.set_param(ids::PINCH_GAP_ENTER, (quantize(v, STEP_PINCH_MM) as f64 / 1e3 * 1e4).round() / 1e4)
+                });
                 tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_mm\":{v:.2}}}", ids::PINCH_GAP_ENTER);
             })
             .radius(DIAL_RADIUS)
@@ -927,8 +969,11 @@ impl Reify for Lab {
         )
         .child(Text::new(format!("Pinch enter (dial)\n{enter_mm:.1} mm  — 10 mm/turn")).character_height(0.0125).color(white).pos([DIAL_PINCH.0 + DIAL_RADIUS + 0.01, DIAL_PINCH.1 + 0.015, PANEL_Z]).build())
         .child(
-            Dial::create(hold_ms as f32, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| rt.session.set_param(ids::PALM_UP_HOLD_MS, v.round() as f64));
+            Dial::create(dial_now.1, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| {
+                    rt.dials.set("hold", v);
+                    rt.session.set_param(ids::PALM_UP_HOLD_MS, v.round() as f64)
+                });
                 tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_ms\":{v:.1}}}", ids::PALM_UP_HOLD_MS);
             })
             .radius(DIAL_RADIUS)
@@ -939,8 +984,11 @@ impl Reify for Lab {
             .build(),
         )
         .child(
-            Dial::create(trim_start as f32, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| rt.session.set_range_trim(true, v.round() as f64));
+            Dial::create(dial_now.2, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| {
+                    rt.dials.set("range.start", v);
+                    rt.session.set_range_trim(true, v.round() as f64)
+                });
                 tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.start_ms\",\"display_ms\":{v:.1}}}");
             })
             .radius(DIAL_RADIUS)
@@ -952,8 +1000,11 @@ impl Reify for Lab {
         )
         .child(Text::new(format!("Range start (trim)\n{trim_start:+.0} ms  — {which}")).character_height(0.0125).color(white).pos([DIAL_RANGE_START.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_START.1 + 0.015, PANEL_Z]).build())
         .child(
-            Dial::create(trim_end as f32, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| rt.session.set_range_trim(false, v.round() as f64));
+            Dial::create(dial_now.3, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| {
+                    rt.dials.set("range.end", v);
+                    rt.session.set_range_trim(false, v.round() as f64)
+                });
                 tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.end_ms\",\"display_ms\":{v:.1}}}");
             })
             .radius(DIAL_RADIUS)
@@ -997,6 +1048,8 @@ impl ClientState for Lab {
         for (label, _, x, y) in BUTTONS {
             let (sx, sy) = screen_of([x + BTN_W / 2.0, *y, PANEL_Z]);
             tracing::info!(target: "gesture_lab", "UI_TARGET button \"{label}\" {sx} {sy}");
+            // client-root metres, for driving with the simulated hand (pokes)
+            tracing::info!(target: "gesture_lab", "WORLD_TARGET button \"{label}\" {} {} {}", x + BTN_W / 2.0, y, PANEL_Z);
         }
         for (name, (x, y)) in [
             ("Pinch enter", DIAL_PINCH),
@@ -1007,8 +1060,10 @@ impl ClientState for Lab {
             let (sx, sy) = screen_of([x, y, PANEL_Z]);
             let (ex, _) = screen_of([x + DIAL_RADIUS, y, PANEL_Z]);
             tracing::info!(target: "gesture_lab", "UI_TARGET dial \"{name}\" {sx} {sy} r={}", ex - sx);
+            tracing::info!(target: "gesture_lab", "WORLD_TARGET dial \"{name}\" {x} {y} {PANEL_Z} r={DIAL_RADIUS}");
         }
         self.rt = Some(Mutex::new(Runtime {
+            dials: DialMemory::default(),
             session,
             recognizer,
             profile_status: ProfileStatus::Starter {
@@ -1176,6 +1231,26 @@ mod layout_tests {
             lines[2..blank].iter().all(|l| l.starts_with("    ")),
             "continuations of the long line are indented: {w}"
         );
+    }
+
+    #[test]
+    fn slow_dial_turns_accumulate_instead_of_rounding_away() {
+        // 90° at 10 mm/turn spread over 66 frames: 0.038 mm per frame, below the 0.1 mm step
+        let (mut mem, mut stored) = (DialMemory::default(), 25.0f32);
+        for _ in 0..66 {
+            let v = mem.current("pinch", stored, STEP_PINCH_MM) + 2.5 / 66.0;
+            mem.set("pinch", v);
+            stored = quantize(v, STEP_PINCH_MM);
+        }
+        assert!((stored - 27.5).abs() < 0.051, "{stored}");
+        // without the memory (the old behaviour) the value never moves
+        let mut old = 25.0f32;
+        for _ in 0..66 {
+            old = quantize(old + 2.5 / 66.0, STEP_PINCH_MM);
+        }
+        assert_eq!(old, 25.0);
+        // a value changed elsewhere (fit, commit, another range) wins over a stale memory
+        assert_eq!(mem.current("pinch", 19.4, STEP_PINCH_MM), 19.4);
     }
 
     #[test]

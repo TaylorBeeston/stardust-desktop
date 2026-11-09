@@ -20,7 +20,9 @@
 #   circle <cx> <cy> <r> <deg_from> <deg_to> [steps]  press at angle, sweep arc, release
 #   press "<button>"        click a lab button by its label (UI_TARGET from the lab log); waits for UI_PRESSED
 #   turn "<dial>" <deg> [start_deg]  press dial centre, drag to 3x radius, sweep <deg> (+ = ccw)
-#   hands <command>         sim-hand client: play <script> | hide | show | side left|right
+#   hands <command>         sim-hand client: play <script> | hide | show | side left|right | route <m> | home | poke x y z | pinch-turn x y z r deg
+#   hand-press "<button>"   the SIMULATED HAND pokes a lab button (TouchPlane hand path); waits for UI_PRESSED
+#   hand-turn "<dial>" <deg>  the SIMULATED HAND pinches a dial (pinch_strength path) and sweeps <deg>
 #   restart-lab             stop only the lab (verified pid) and relaunch it on the same data dir
 #   example <name>          launch a stardust-gestures example (owned pid; stopped by down)
 #   mouse down|move|up [x y | "<demo target>"]  raw XTEST pointer (capture A/B)
@@ -404,6 +406,39 @@ for i in range(n+1):
   echo "turned \"$1\" by $deg deg"
 }
 
+world_of() {  # kind name -> "x y z [r=..]" (client-root metres) from the lab's WORLD_TARGET lines
+  grep -o "WORLD_TARGET $1 \"$2\" .*" "$(run_dir)/logs/lab.log" 2>/dev/null | tail -1 | sed -E "s/^WORLD_TARGET $1 \"[^\"]*\" //"
+}
+
+# hand-press "<button>": the SIMULATED HAND pokes the button with its index tip (TouchPlane
+# hand path), then returns home. Waits for UI_PRESSED like `press`.
+cmd_hand_press() {
+  local t; t=$(world_of button "$1"); [[ -n "$t" ]] || die "no WORLD_TARGET for button \"$1\""
+  local x y z; read -r x y z <<< "$t"
+  local log; log="$(run_dir)/logs/lab.log"
+  local n0; n0=$(grep -c 'UI_PRESSED' "$log" || true)
+  cmd_hands route 0.25 >/dev/null
+  cmd_hands poke "$x" "$y" "$z" >/dev/null
+  local n1; n1=$(grep -c 'UI_PRESSED' "$log" || true)
+  cmd_hands home >/dev/null; cmd_hands route 0.03 >/dev/null
+  [[ $n1 -gt $n0 ]] || die "hand poke on \"$1\" at $x,$y,$z produced no UI_PRESSED"
+  local got; got=$(grep 'UI_PRESSED' "$log" | tail -1 | sed 's/.*UI_PRESSED //' || true)
+  echo "$(date -Iseconds) hand-press \"$1\" at $x,$y,$z presses=$((n1 - n0)) -> $got" >> "$(evid_dir)/actions.log"
+  echo "hand pressed \"$1\" ($((n1 - n0)) press) -> $got"
+}
+
+# hand-turn "<dial>" <deg>: the SIMULATED HAND pinches inside the dial (pinch_strength path),
+# pulls back, sweeps <deg> (+ = ccw) and releases, then returns home.
+cmd_hand_turn() {
+  local t; t=$(world_of dial "$1"); [[ -n "$t" ]] || die "no WORLD_TARGET for dial \"$1\""
+  local x y z r; read -r x y z r <<< "$t"; r=${r#r=}
+  cmd_hands route 0.25 >/dev/null
+  cmd_hands pinch-turn "$x" "$y" "$z" "$r" "$2" >/dev/null
+  cmd_hands home >/dev/null; cmd_hands route 0.03 >/dev/null
+  echo "$(date -Iseconds) hand-turn dial \"$1\" centre=$x,$y,$z r=$r by=${2}deg" >> "$(evid_dir)/actions.log"
+  echo "hand turned \"$1\" by $2 deg"
+}
+
 cmd_hands() {
   local run; run=$(run_dir)
   [[ -p "$run/hands.fifo" ]] || die "sim-hands fifo missing"
@@ -484,8 +519,10 @@ case "${1:-}" in
   example) shift; cmd_example "$@" ;;
   mouse) shift; cmd_mouse "$@" ;;
   turn) shift; cmd_turn "$@" ;;
+  hand-press) shift; cmd_hand_press "$@" ;;
+  hand-turn) shift; cmd_hand_turn "$@" ;;
   lab) shift; cmd_lab "$@" ;;
   down) shift; cmd_down "$@" ;;
   evidence) evid_dir ;;
-  *) sed -n '2,32p' "$0"; exit 2 ;;
+  *) sed -n '2,34p' "$0"; exit 2 ;;
 esac

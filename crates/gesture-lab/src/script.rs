@@ -156,3 +156,186 @@ pub fn at(keys: &[Key], t: f64) -> Option<PoseParams> {
         _ => None,
     }
 }
+
+// ---------------- hand-path interaction (pokes and dial pinches) ----------------
+
+/// Which point of the hand a [`Waypoint`] target places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// The index fingertip (what a TouchPlane/button tests).
+    IndexTip,
+    /// The hand's predicted pinch position (`Hand::predicted_pinch_position`, what a Dial
+    /// measures its angle from).
+    Pinch,
+}
+
+/// A point of a hand path: at `t_ms` the anchor is at `target` (client-root metres) in `pose`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waypoint {
+    pub t_ms: f64,
+    pub target: [f32; 3],
+    pub pose: PoseParams,
+}
+
+/// A SYNTHETIC hand motion in space (not just pose), linearly interpolated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandPath {
+    pub anchor: Anchor,
+    pub points: Vec<Waypoint>,
+}
+
+const RELAXED: PoseParams = PoseParams {
+    pinch_gap_m: 0.060,
+    palm_up: -0.2,
+    spread_m: 0.075,
+};
+const PINCHED: PoseParams = PoseParams {
+    pinch_gap_m: 0.009,
+    palm_up: -0.15,
+    spread_m: 0.074,
+};
+
+impl HandPath {
+    /// Total duration.
+    pub fn duration_ms(&self) -> f64 {
+        self.points.last().map_or(0.0, |w| w.t_ms)
+    }
+    /// Anchor target and pose at `t` (clamped to the path).
+    pub fn at(&self, t: f64) -> ([f32; 3], PoseParams) {
+        let pts = &self.points;
+        let i = pts.iter().rposition(|w| w.t_ms <= t).unwrap_or(0);
+        let a = pts[i];
+        let Some(b) = pts.get(i + 1) else {
+            return (a.target, a.pose);
+        };
+        let f = (((t - a.t_ms) / (b.t_ms - a.t_ms).max(1e-9)).clamp(0.0, 1.0)) as f32;
+        let lerp = |x: f32, y: f32| x + (y - x) * f;
+        (
+            [
+                lerp(a.target[0], b.target[0]),
+                lerp(a.target[1], b.target[1]),
+                lerp(a.target[2], b.target[2]),
+            ],
+            PoseParams::lerp(a.pose, b.pose, f),
+        )
+    }
+
+    /// Poke a TouchPlane (e.g. a button) whose front faces +Z at `at`: the index tip comes
+    /// in from 5 cm in front, goes 12 mm through the plane, and returns.
+    pub fn poke(at: [f32; 3]) -> HandPath {
+        let z = |dz: f32| [at[0], at[1], at[2] + dz];
+        let w = |t_ms, target| Waypoint {
+            t_ms,
+            target,
+            pose: RELAXED,
+        };
+        HandPath {
+            anchor: Anchor::IndexTip,
+            points: vec![
+                w(0.0, z(0.05)),
+                w(300.0, z(0.05)),
+                w(650.0, z(-0.012)),
+                w(850.0, z(-0.012)),
+                w(1200.0, z(0.05)),
+                w(1400.0, z(0.05)),
+            ],
+        }
+    }
+
+    /// Turn a dial lying in the XY plane at `center` (radius `radius`) by `deg` (+ = counter-
+    /// clockwise seen from +Z): pinch inside the dial off-centre, pull back 12 cm toward +Z so
+    /// every joint leaves the dial's field (the dial only accumulates rotation then), move out
+    /// radially to 2.5× the radius (no rotation), sweep around the centre, and release.
+    pub fn pinch_turn(center: [f32; 3], radius: f32, deg: f32) -> HandPath {
+        let at_r = |rr: f32, a_deg: f32, dz: f32| {
+            let a = a_deg.to_radians();
+            [
+                center[0] + rr * a.cos(),
+                center[1] + rr * a.sin(),
+                center[2] + dz,
+            ]
+        };
+        let (inner, outer) = (radius * 0.6, radius * 2.5);
+        let at = |a_deg: f32, dz: f32| at_r(inner, a_deg, dz);
+        let out = |a_deg: f32| at_r(outer, a_deg, 0.12);
+        let w = |t_ms, target, pose| Waypoint { t_ms, target, pose };
+        let mut pts = vec![
+            w(0.0, at(0.0, 0.002), RELAXED),
+            w(400.0, at(0.0, 0.002), RELAXED),
+            w(700.0, at(0.0, 0.002), PINCHED),
+            w(900.0, at(0.0, 0.002), PINCHED),
+            w(1300.0, at(0.0, 0.12), PINCHED),
+            w(1500.0, out(0.0), PINCHED),
+        ];
+        // small steps: the dial integrates the angle between consecutive frames
+        let n = (deg.abs() / 5.0).ceil().max(1.0) as usize;
+        for i in 1..=n {
+            pts.push(w(
+                1500.0 + i as f64 * (1500.0 / n as f64),
+                out(deg * i as f32 / n as f32),
+                PINCHED,
+            ));
+        }
+        let end = pts.last().unwrap().t_ms;
+        pts.push(w(end + 200.0, out(deg), PINCHED));
+        pts.push(w(end + 500.0, out(deg), RELAXED));
+        pts.push(w(end + 800.0, out(deg), RELAXED));
+        HandPath {
+            anchor: Anchor::Pinch,
+            points: pts,
+        }
+    }
+}
+
+#[cfg(test)]
+mod hand_path_tests {
+    use super::*;
+
+    #[test]
+    fn poke_crosses_the_plane_once_and_returns() {
+        let p = HandPath::poke([0.1, -0.2, -0.45]);
+        let zs: Vec<f32> = (0..=140)
+            .map(|i| p.at(i as f64 * 10.0).0[2] + 0.45)
+            .collect();
+        let crossings = zs
+            .windows(2)
+            .filter(|w| (w[0] > 0.0) != (w[1] > 0.0))
+            .count();
+        assert_eq!(crossings, 2, "in through the plane and back out");
+        assert!(zs.iter().cloned().fold(f32::INFINITY, f32::min) < -0.01);
+        assert_eq!(p.at(0.0).0, p.at(p.duration_ms()).0);
+    }
+
+    #[test]
+    fn pinch_turn_pinches_inside_then_sweeps_outside_the_field() {
+        let (c, r) = ([-0.08, -0.405, -0.45], 0.035);
+        let p = HandPath::pinch_turn(c, r, 90.0);
+        let (start, pose) = p.at(850.0);
+        assert!(
+            pose.pinch_gap_m < 0.015 && (start[2] - c[2]).abs() < 0.005,
+            "pinched inside the dial"
+        );
+        let dist = |q: [f32; 3]| ((q[0] - c[0]).powi(2) + (q[1] - c[1]).powi(2)).sqrt();
+        assert!(dist(start) < r);
+        // during the sweep: still pinched, 12 cm in front, angle advancing to +90°
+        let (mid, pose) = p.at(2250.0);
+        assert!(pose.pinch_gap_m < 0.015 && (mid[2] - c[2] - 0.12).abs() < 1e-4);
+        let (end, _) = p.at(3000.0);
+        let ang = (end[1] - c[1]).atan2(end[0] - c[0]).to_degrees();
+        assert!((ang - 90.0).abs() < 0.5, "{ang}");
+        // consecutive sweep frames never jump more than 10°
+        let a = |t: f64| {
+            let q = p.at(t).0;
+            (q[1] - c[1]).atan2(q[0] - c[0]).to_degrees()
+        };
+        assert!(
+            (1500..3000)
+                .step_by(11)
+                .all(|t| (a(t as f64 + 11.0) - a(t as f64)).abs() < 10.0)
+        );
+        assert!(
+            p.at(p.duration_ms()).1.pinch_gap_m > 0.05,
+            "released at the end"
+        );
+    }
+}

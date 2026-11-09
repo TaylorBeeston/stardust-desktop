@@ -11,7 +11,7 @@ Maintained source of user-facing paths for the Gesture Lab (`io.github.TaylorBee
 
 ## Driving conventions
 
-- Buttons by label: `lab-harness.sh press "<label>"`. Dials by name: `lab-harness.sh turn "<dial>" <deg>`.
+- Buttons by label: `lab-harness.sh press "<label>"`. Dials by name: `lab-harness.sh turn "<dial>" <deg>`. The same with the simulated hand: `hand-press` / `hand-turn` (see `hand-path-interaction.md`).
 - Hands: `lab-harness.sh hands play <script>`; all hand data is SYNTHETIC.
 - Pair every action with its `UI_PRESSED`/`LAB_EVENT` log line, a frame (`shot`), and a read-only `lab inspect`.
 - Start from the baseline state unless a recipe says otherwise.
@@ -37,4 +37,5 @@ Each file: H1 title, one paragraph, then exactly `Sub-features`, `How to get to 
 | Ghost-hand guidance (personal/generic, fade, held-out no cue, provenance) | [ghost-guidance.md](./ghost-guidance.md) | DRIVEN (`drive-ghost-guidance.sh`) |
 | Palm-up fitting + per-gesture validation | [palm-up-fitting.md](./palm-up-fitting.md) | DRIVEN (`drive-palm-up-fit.sh`) |
 | Time-range labels (suggest, trim, confirm; episode validation) | [time-range-labels.md](./time-range-labels.md) | DRIVEN (`drive-time-ranges.sh`) |
+| Buttons and dials operated by the simulated hand (poke, pinch-turn, capture) | [hand-path-interaction.md](./hand-path-interaction.md) | DRIVEN (`drive-hand-path.sh`) |
 | Commit / undo / reload / activate with neutral rearm | [commit-undo-activate.md](./commit-undo-activate.md) | commit, refused commit, undo, activate + rearm, restart + reload DRIVEN; held-pinch activation core-tested only |

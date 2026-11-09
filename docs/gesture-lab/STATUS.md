@@ -4,6 +4,42 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 5 (2026-11-09 night): no-headset follow-up
+
+Brief: `scratch/gesture-foundation-handoff/MILESTONE5-FOLLOWUP-BRIEF.md`. Labels: Measured / Inferred / Guess. Same rules as M4; Milestone 4's "Decisions for you" are left untouched. One commit per item.
+
+### 1. Hand-path interaction (Measured unless marked)
+The lab's buttons and dials can now be driven by the simulated hand. Doing so found **two real bugs**.
+
+1. **The sim hand never granted captures, so no hand could press a button or turn a dial.**
+   - molecules `MultiAction` (used by TouchPlane buttons and asteroids Dial) calls `start_capture` when an interaction starts, and counts only snapshots with `semantic.captured`.
+   - Probe before the fix: a poke routed to all 11 nearby handlers, with the nearest field distance going 0.060 → 0.001 → 0.060 m, but produced no `UI_PRESSED` (`.verify-evidence/gesture-lab/20261109-005331-2278827/`, `…005402-2281405/`).
+   - Fix: the sim hand grants a capture to the nearest requesting handler and, while captured, sends only to it. This mirrors the server's input methods (Inferred from `mod.rs` capture exclusivity at `2c22107`). Every grant in the drive was released (7/7).
+2. **Slow dial turns rounded away** (a lab bug the pointer hid).
+   - The lab fed each dial its *rounded* stored value (0.1 mm for pinch enter). A smooth hand turn adds ~0.04 mm per frame, so every frame rounded back.
+   - Probe: +90° by hand left the value at 24.90 mm, from 25.00 (`…005559-2288273/`). The pointer drive only worked because it jumps 6° at a time.
+   - Inferred: a person turning a dial slowly in the headset would have seen the same stall.
+   - Fix: `DialMemory` keeps each dial's unrounded value while it still rounds to the stored one. Test: `slow_dial_turns_accumulate_instead_of_rounding_away`, which includes the old behaviour as the control.
+
+**New tools:**
+- **Sim-hand commands:** `route <m>`, `home`, `poke x y z`, `pinch-turn x y z r deg`. The hand moves by moving its input method's spatial, and its query point moves with it (Measured from routing distances).
+- **Paths:** `script::HandPath::{poke, pinch_turn}`, unit-tested. Dial sweeps anchor on `Hand::predicted_pinch_position()`: a first attempt anchored on the thumb–index midpoint barely changed the dial's angle, because the two points are several cm apart.
+- **Lab:** logs `WORLD_TARGET` positions.
+- **Harness:** `hand-press "<button>"` / `hand-turn "<dial>" <deg>`.
+
+**Drive:** `drive-hand-path.sh` 11/11, with everything done by the hand:
+- `Rec fit pinch` → a pinch in the zone (the take sealed with 1 live completion) → `Stop take` → `Confirm labels`, each exactly one press;
+- `Pinch enter` −90° → 27.5 mm and +90° → 25.0 mm;
+- `Palm-up hold` +72° → 200 ms (from 300), with no other dial moved and no button pressed while turning;
+- `Target gesture`;
+- then the hand back in the zone still recognised a pinch.
+
+Evidence: `.verify-evidence/gesture-lab/20261109-005913-2302088/`.
+
+**Regressions** (the sim hand now grants captures): core-verify passes; journey 26/26, ghost 11/11, palm-up 8/8, ranges 9/9 (pointer dial turns still exact), gravity 10/10, robustness 7/7, examples 8/8; observe-only A/B branch 5/5 and control 3/3.
+
+**Limits:** SYNTHETIC kinematics (a perfectly straight poke, a perfect circle) and the sim's own routing, not `oxr_hand`. Real pokes and pinches need the headset.
+
 ## Milestone 4 (2026-11-08 overnight): polish
 
 Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: Measured / Inferred / Guess. Baseline `.verify-evidence/gesture-baseline/live-m4-start.json`; it was unchanged since the end of milestone 3 (Measured). One commit per item.
@@ -264,7 +300,7 @@ What I wrote into `repos/server/.git`: `FETCH_HEAD` (a local fetch of `2c22107` 
 | Kernel `stardust-desktop-hand-gestures` (zero deps) | `crates/hand-gestures` | HandSample with explicit missingness and provenance; pure PoseModel with per-gate physical-unit evidence; one Engine owning all latches, time and lifecycle; catalogue-driven validated Profile; SYNTHETIC skeleton generator |
 | Lab domain library | `crates/gesture-lab/src/{take,dataset,fit,validate,store,replay,session,codec,script}.rs` | sealed append-only takes with live event logs; take-level labels (prompt vs human-confirmed); lineage-checked splits; bounded pinch fit with insufficient, conflicting and unobservable outcomes; held-out validation with the exact Engine; proof-carrying ValidatedCandidate; CAS store with immutable revisions, undo-as-restore and separate activation |
 | Lab UI `gesture-lab ui` (APP_ID `io.github.TaylorBeeston.GestureLab`) | `crates/gesture-lab/src/{main,adapter}.rs` | asteroids client: noncapturing InputQueue observer, live evidence, take review, fit/validation/profile panels, 12 buttons, 2 Asteroids dials; `inspect` and `replay` read-only CLI |
-| SYNTHETIC hand source `gesture-sim-hands` | `crates/gesture-lab/src/bin/sim_hands.rs` | molecules `InputMethod::new_points` hand; normal SUIS routing; no captures; no native metrics |
+| SYNTHETIC hand source `gesture-sim-hands` | `crates/gesture-lab/src/bin/sim_hands.rs` | molecules `InputMethod::new_points` hand; normal SUIS routing; no captures (M5: now grants captures like the server's methods); no native metrics |
 | Private harness | `scripts/verify/gesture/{lab-harness.sh,drive-calibration-journey.sh,core-verify.sh,live-snapshot.py}` | private /tmp run dir, HOME/XDG/D-Bus/display/server copy; owned pid+starttime cleanup; live-invariance snapshots |
 | Skills | `.agents/skills/verify-gesture-{core,lab}` (+ `.claude/skills`, `.cursor/skills` links) | authored, discoverable, **executed end to end** (below) |
 

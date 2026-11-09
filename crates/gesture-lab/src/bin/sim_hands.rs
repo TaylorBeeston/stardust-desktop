@@ -2,11 +2,19 @@
 //!
 //! Publishes `InputDataType::Hand` through the normal SUIS input-method path (molecules
 //! `InputMethod::new_points`, the same mechanism a hardware hand source client uses), so the
-//! lab observes it exactly like any routed hand. It never grants captures, publishes no
-//! native metrics, and only routes to handlers whose field is within 3 cm of the palm.
+//! lab observes it exactly like any routed hand. Like the server's input methods it grants a
+//! capture to the nearest handler that requests one (buttons and dials only register a hand
+//! that they captured) and, while captured, sends only to the capturer. It publishes no
+//! native metrics, and by default only routes to handlers whose field is within 3 cm of the
+//! palm (`route <m>` widens that, like the real server's hand method, which ranks every
+//! queried handler by distance).
 //!
 //! Commands arrive one per line on the FIFO named by `GESTURE_SIM_FIFO`:
 //!   play `<script>` (see `gesture_lab::script::NAMES`)    hide | show    side left|right
+//!   route `<metres>`    home (back to the observation zone)
+//!   poke `<x> <y> <z>`  index tip pokes a +Z-facing TouchPlane (button) at that point
+//!   pinch-turn `<x> <y> <z> <radius> <deg>`  pinch inside a dial, pull back, sweep, release
+//! Positions are client-root metres (all clients share the root in flatscreen).
 //! Each finished command logs `SCRIPT_DONE <command> frames=<n>`.
 
 #![allow(
@@ -14,7 +22,7 @@
     reason = "InputMethod (a gluon Ref proxy) hashes by its stable ref identity; molecules keys its InputQueue map the same way"
 )]
 
-use gesture_lab::script::{self, Key};
+use gesture_lab::script::{self, Anchor, HandPath, Key};
 use gluon_ipc::Liveness;
 use hand_gestures::synthetic::{self, PoseParams};
 use hand_gestures::{Finger, JointId, Side};
@@ -49,6 +57,13 @@ struct SimState {
     visible: bool,
     pose: PoseParams,
     playing: Option<(String, Vec<Key>, Instant, u64)>,
+    /// hand translation from its home (the observation zone), applied to the method's spatial
+    offset: [f32; 3],
+    /// route only to handlers whose field is within this distance of the palm
+    route_m: f32,
+    moving: Option<(String, HandPath, Instant, u64)>,
+    /// handler currently holding this hand's capture
+    capture: Option<InputHandler>,
 }
 
 struct SimHand {
@@ -114,15 +129,61 @@ impl InputMethodHelper for SimHand {
     async fn order_handlers_and_captures(
         &self,
         handlers: &HashMap<QueryableId, CachedHandler<FieldSample>>,
-        _capture_requests: &HashSet<InputHandler>,
+        capture_requests: &HashSet<InputHandler>,
     ) -> (Vec<InputHandler>, Option<InputHandler>) {
+        let (route, moving_frame) = {
+            let s = self.state.lock().unwrap();
+            (s.route_m, s.moving.as_ref().map(|m| m.3))
+        };
+        if let Some(f) = moving_frame.filter(|f| f % 15 == 0) {
+            let nearest = handlers
+                .values()
+                .map(|e| e.value.distance)
+                .fold(f32::INFINITY, f32::min);
+            let routed = handlers
+                .values()
+                .filter(|e| e.spatial.is_some() && e.value.distance <= route)
+                .count();
+            info!(
+                "ROUTE_DEBUG frame={f} cached={} nearest={nearest:.3} routed={routed}",
+                handlers.len()
+            );
+        }
         let mut near: Vec<(f32, InputHandler)> = handlers
             .values()
-            .filter(|e| e.spatial.is_some() && e.value.distance <= 0.03)
+            .filter(|e| e.spatial.is_some() && e.value.distance <= route)
             .map(|e| (e.value.distance, e.handler.clone()))
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        (near.into_iter().map(|(_, h)| h).collect(), None) // never grants a capture
+        // a capture lasts while its handler still requests it and still exists, however far
+        // the hand moves (a dial is turned from outside its field); otherwise the nearest
+        // routed requester gets it
+        let mut s = self.state.lock().unwrap();
+        let keep = s
+            .capture
+            .clone()
+            .filter(|c| capture_requests.contains(c) && handlers.values().any(|e| e.handler == *c));
+        let capture = keep.or_else(|| {
+            near.iter()
+                .map(|(_, h)| h)
+                .find(|h| capture_requests.contains(*h))
+                .cloned()
+        });
+        if capture != s.capture {
+            info!(
+                "CAPTURE {}",
+                if capture.is_some() {
+                    "granted"
+                } else {
+                    "released"
+                }
+            );
+        }
+        s.capture = capture.clone();
+        match capture {
+            Some(c) => (vec![c.clone()], Some(c)),
+            None => (near.into_iter().map(|(_, h)| h).collect(), None),
+        }
     }
 
     async fn input_data(&self, _time: Timestamp) -> Option<InputDataType> {
@@ -139,8 +200,36 @@ impl InputMethodHelper for SimHand {
     }
 }
 
+/// Where the path's anchor is on a hand built at home in `pose`.
+fn anchor_point(side: Side, pose: PoseParams, anchor: Anchor) -> glam::Vec3 {
+    let h = build_hand(side, pose);
+    let v = |j: &Joint| glam::Vec3::new(j.pose.position.x, j.pose.position.y, j.pose.position.z);
+    match anchor {
+        Anchor::IndexTip => v(&h.index.tip),
+        // exactly what a Dial measures the angle of
+        Anchor::Pinch => glam::Vec3::from(h.predicted_pinch_position()),
+    }
+}
+
+fn tick_path(s: &mut SimState) {
+    let Some((name, path, start, frames)) = s.moving.take() else {
+        return;
+    };
+    let t = start.elapsed().as_secs_f64() * 1000.0;
+    let (target, pose) = path.at(t);
+    s.pose = pose;
+    s.visible = true;
+    s.offset = (glam::Vec3::from(target) - anchor_point(s.side, pose, path.anchor)).to_array();
+    if t > path.duration_ms() {
+        info!("SCRIPT_DONE {name} frames={frames}");
+        return;
+    }
+    s.moving = Some((name, path, start, frames + 1));
+}
+
 fn tick(state: &Mutex<SimState>) {
     let mut s = state.lock().unwrap();
+    tick_path(&mut s);
     let Some((name, keys, start, frames)) = s.playing.take() else {
         return;
     };
@@ -185,6 +274,40 @@ fn command(state: &Mutex<SimState>, line: &str) {
             s.visible = true;
             info!("SCRIPT_DONE show frames=0");
         }
+        (Some("route"), Some(m)) => match m.parse::<f32>() {
+            Ok(m) if (0.0..=1.0).contains(&m) => {
+                s.route_m = m;
+                info!("SCRIPT_DONE route {m} frames=0");
+            }
+            _ => info!("SCRIPT_DONE {line} error=bad-route"),
+        },
+        (Some("home"), _) => {
+            s.moving = None;
+            s.offset = [0.0; 3];
+            s.pose = synthetic::PoseParams::RELAXED;
+            info!("SCRIPT_DONE home frames=0");
+        }
+        (Some(cmd @ ("poke" | "pinch-turn")), Some(first)) => {
+            let nums: Option<Vec<f32>> = std::iter::once(first)
+                .chain(parts.by_ref())
+                .map(|v| v.parse().ok())
+                .collect();
+            let path = match (cmd, nums.as_deref()) {
+                ("poke", Some(&[x, y, z])) => Some(HandPath::poke([x, y, z])),
+                ("pinch-turn", Some(&[x, y, z, r, deg])) => {
+                    Some(HandPath::pinch_turn([x, y, z], r, deg))
+                }
+                _ => None,
+            };
+            match path {
+                Some(p) => {
+                    info!("SCRIPT_START {line}");
+                    s.playing = None;
+                    s.moving = Some((cmd.to_string(), p, Instant::now(), 0));
+                }
+                None => info!("SCRIPT_DONE {line} error=bad-arguments"),
+            }
+        }
         (Some("side"), Some(side)) => {
             s.side = if side == "left" {
                 Side::Left
@@ -218,11 +341,15 @@ async fn main() {
         visible: true,
         pose: synthetic::PoseParams::RELAXED,
         playing: None,
+        offset: [0.0; 3],
+        route_m: 0.03,
+        moving: None,
+        capture: None,
     }));
     let (spatial, spatial_ref) = Spatial::new(&client, &root, Transform::IDENTITY)
         .await
         .expect("spatial");
-    let _ = spatial;
+    let mut applied_offset = [0.0f32; 3];
     let (method, _proxy, _query) = InputMethod::new_points(
         &client,
         SimHand {
@@ -256,7 +383,7 @@ async fn main() {
             }
         }
     });
-    info!(palm = ?PALM, "SIM_HANDS_READY synthetic right hand via SUIS points input method (no captures, no native metrics)");
+    info!(palm = ?PALM, "SIM_HANDS_READY synthetic right hand via SUIS points input method (grants captures like the server; no native metrics)");
     let mut frames = client.frame_receiver();
     loop {
         tokio::select! {
@@ -264,6 +391,12 @@ async fn main() {
                 Ok(info) => {
                     while let Ok(line) = rx.try_recv() { command(&cmd_state, &line); }
                     tick(&state);
+                    let offset = state.lock().unwrap().offset;
+                    if offset != applied_offset {
+                        // the whole method (hand data and its query point) moves with its spatial
+                        let _ = spatial.set_local_transform(Transform::from_translation(offset));
+                        applied_offset = offset;
+                    }
                     method.handler().send(info.predicted_display_time).await;
                 }
                 Err(RecvError::Lagged(n)) => warn!(n, "lagged"),

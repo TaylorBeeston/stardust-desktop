@@ -13,7 +13,7 @@ Core engine/domain behaviour without a renderer has its own skill: `verify-gestu
 | Surface | What a person touches | Driven here by |
 |---|---|---|
 | Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate (all apps)`, `Ghost guidance`, `Rec fit palm-up`, `Rec held-out palm-up`, `Target gesture`, `Suggest ranges`; dials `Range start`, `Range end`; dials `Pinch enter`, `Palm-up hold`; live evidence text (incl. the most limiting gate); a ghost hand when guidance is on; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
-| Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing, no captures, no native metrics) |
+| Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing; grants captures to the nearest requester like the server's methods; no native metrics; `hand-press` / `hand-turn` drive buttons and dials with it) |
 | `gesture-lab inspect` / `replay` CLI | Read-only JSON of takes, labels, splits, revisions, draft, activation; replay equality | `lab-harness.sh lab …` |
 
 The lab's live preview is the stardust-gestures add-on recognizer reading the shared profile
@@ -129,9 +129,10 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
   `stardust-xr-server -s` session on WiVRn/OpenXR.
 - lavapipe software Vulkan, not the NVIDIA GPU the live session uses.
 - Buttons and dials are operated by the server's flatscreen mouse pointer (`select`) via
-  XTEST. The hand path into them (TouchPlane poke, Dial `pinch_strength() > 0.5`) is untested.
+  XTEST, and by the SIMULATED hand (`hand-press` pokes, `hand-turn` pinch-and-sweep,
+  `drive-hand-path.sh`). Real-hand pokes and pinches (overshoot, drift) are untested.
 - Hands come from `gesture-sim-hands` with its own routing policy (only fields ≤3 cm from the
-  palm, never grants captures), not from the server's `oxr_hand` routing, which may order,
+  palm by default, `route` widens it; grants captures like the server's methods), not from the server's `oxr_hand` routing, which may order,
   capture or withhold hands differently.
 - Fixed camera at the origin: no head pose, no recenter, no reference-space changes.
 - Data is SYNTHETIC and declares itself (`declared_source`), so it can never validate a
