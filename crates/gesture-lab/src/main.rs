@@ -918,11 +918,13 @@ fn check_finite(scene: &views::Scene, hands: &[stardust_xr_fusion::drawable::Lin
         for l in lines.iter() {
             for p in &l.points {
                 let c = p.color;
-                if !(p.point.x.is_finite() && p.point.y.is_finite() && p.point.z.is_finite())
-                    || !p.thickness.is_finite()
-                    || p.thickness < 0.0
-                    || ![c.c.r, c.c.g, c.c.b, c.a].iter().all(|f| f.is_finite())
-                {
+                let finite = p.point.x.is_finite()
+                    && p.point.y.is_finite()
+                    && p.point.z.is_finite()
+                    && p.thickness.is_finite()
+                    && p.thickness >= 0.0
+                    && [c.c.r, c.c.g, c.c.b, c.a].iter().all(|f| f.is_finite());
+                if !finite {
                     report(1, format!("{which} line point {:?}", p));
                 }
             }
