@@ -1849,6 +1849,106 @@ pub fn live_hand(pts: &[[f32; 3]], tip_glow: f32, pinch: bool) -> Vec<Line> {
     out
 }
 
+/// The playground on the stage: lines (ring, held glow, the light, effects) and the block
+/// placements (`play.block` meshes, keyed per block so they move rather than respawn).
+pub fn playground(
+    p: &super::play::Playground,
+    now: f32,
+) -> (Vec<Line>, Vec<(String, &'static str, [f32; 2], Transform)>) {
+    use super::play::{BLOCK, Flash, RING_R, ring_centre};
+    let mut lines = Vec::new();
+    let circle = |c: Vec3, r: f32, n: usize| -> Vec<Vec3> {
+        (0..=n)
+            .map(|k| {
+                let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                c + Vec3::new(r * a.cos(), 0.0, r * a.sin())
+            })
+            .collect()
+    };
+    // the target ring on the floor, breathing gently
+    let ring = ring_centre() + Vec3::Y * 0.001;
+    let b = breath(now, BREATH_HZ);
+    lines.push(geom::poly(
+        &circle(ring, RING_R, 48),
+        0.0016,
+        AMBER.a(0.75 + 0.2 * b),
+    ));
+    lines.push(geom::poly(
+        &circle(ring, RING_R * 0.55, 32),
+        0.0007,
+        AMBER.a(0.35),
+    ));
+    let mut models = Vec::new();
+    for (i, bl) in p.blocks.iter().enumerate() {
+        if bl.gone_at.is_some() {
+            continue;
+        }
+        // the slab mesh's front face is at z = 0: centre it on the block position
+        let t = Transform::from_translation((bl.pos + Vec3::Z * (BLOCK / 2.0)).to_array());
+        models.push((format!("play.block.{i}"), "play.block", [0.0; 2], t));
+        if p.held == Some(i) {
+            lines.push(geom::sphere(bl.pos, BLOCK * 0.95, AMBER.a(0.22), Vec3::Y));
+        }
+    }
+    if let Some(o) = p.orb {
+        let k = (p.hold_ms / super::play::HOLD_GOAL_MS).min(1.0);
+        lines.push(geom::sphere(
+            o,
+            0.012 + 0.004 * k,
+            BONE.mix(AMBER, 0.35).c(),
+            Vec3::Y,
+        ));
+        lines.push(geom::sphere(
+            o,
+            0.022 + 0.012 * k,
+            AMBER.a(0.10 + 0.18 * k),
+            Vec3::Y,
+        ));
+        // progress: an arc around the light filling toward the 2 s goal (in the vertical
+        // plane facing the viewer)
+        let n = (48.0 * k) as usize;
+        if n >= 2 {
+            let arc: Vec<Vec3> = (0..=n)
+                .map(|j| {
+                    let a = std::f32::consts::FRAC_PI_2 - j as f32 / 48.0 * std::f32::consts::TAU;
+                    o + Vec3::new(0.034 * a.cos(), 0.034 * a.sin(), 0.0)
+                })
+                .collect();
+            lines.push(geom::poly(&arc, 0.0012, AMBER.a(0.85)));
+        }
+    }
+    for (t, at, what) in &p.flashes {
+        let f = ((now - t) / 0.9).clamp(0.0, 1.0);
+        let fade = 1.0 - f;
+        if fade <= 0.01 {
+            continue;
+        }
+        match what {
+            Flash::Toss | Flash::Light => {
+                lines.push(geom::poly(
+                    &circle(*at + Vec3::Y * 0.002, RING_R * (1.0 + 1.6 * f), 48),
+                    0.0014,
+                    AMBER.a(0.8 * fade),
+                ));
+            }
+            Flash::Push => {
+                lines.push(geom::poly(
+                    &circle(*at, 0.04 + 0.13 * f, 48),
+                    0.0012,
+                    ICE.a(0.6 * fade),
+                ));
+            }
+            Flash::Grab => lines.push(geom::sphere(
+                *at,
+                0.02 + 0.01 * f,
+                AMBER.a(0.3 * fade),
+                Vec3::Y,
+            )),
+        }
+    }
+    (lines, models)
+}
+
 /// The demo hand: the same ice silhouette as the line-up ghost but brighter, since it is a
 /// recording to watch rather than a shape to fill.
 pub fn demo_hand(g: &[[f32; 3]], now: f32) -> Vec<Line> {

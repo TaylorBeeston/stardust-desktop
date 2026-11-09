@@ -1011,6 +1011,41 @@ fn build_frame(rt: &mut Runtime) -> Frame {
             stardust_xr_fusion::drawable::YAlign::Center,
         );
     }
+    // the playground: physics on the stage, driven by the ACTIVE profile's pose latches
+    if rt.ui.step == Step::Play && !rt.ui.done_open {
+        let tilt = Quat::from_rotation_z(lab_tilt_deg().to_radians());
+        let on = |pose| {
+            rt.last.as_ref().is_some_and(|f| {
+                f.latches
+                    .iter()
+                    .any(|l| l.pose == pose && l.latch == PoseLatch::Active)
+            })
+        };
+        let hand = rt
+            .hands
+            .first()
+            .filter(|h| h.len() >= 26)
+            .map(|h| ui::play::HandIn {
+                palm: tilt * Vec3::from(h[1]),
+                grab: tilt * (Vec3::from(h[5]) + Vec3::from(h[10])) * 0.5,
+                pinch: on(ids::INDEX_PINCH),
+                palm_up: on(ids::PALM_UP),
+                open: on(ids::OPEN_HAND),
+            });
+        rt.play.step(rt.ui.now, hand);
+        let (lines, models) = views::playground(&rt.play, rt.ui.now);
+        let back = tilt.inverse();
+        hands.extend(lines.into_iter().map(|mut l| {
+            for p in &mut l.points {
+                let v = back * Vec3::new(p.point.x, p.point.y, p.point.z);
+                p.point = [v.x, v.y, v.z].into();
+            }
+            l
+        }));
+        for (key, mesh, size, t) in models {
+            scene.model(key, mesh, size, t);
+        }
+    }
     let dials = dial_specs
         .into_iter()
         .map(|d| {
@@ -1549,7 +1584,7 @@ impl ClientState for Lab {
                     _ => None,
                 };
                 rt.ui.cpu_mark = ticks.map(|t| (t, rt.frames));
-                tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "ui_perf", "detail": {"what": "scene build in reify (layout + views + hands + ghost)", "frames": v.len(), "p50_us": q(0.5), "p99_us": q(0.99), "max_us": q(1.0), "process_cpu_ms_per_frame": per_frame_ms, "hands": rt.hands.len()}}));
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "ui_perf", "detail": {"what": "scene build in reify (layout + views + hands + ghost)", "step": rt.ui.step.name(), "frames": v.len(), "p50_us": q(0.5), "p99_us": q(0.99), "max_us": q(1.0), "process_cpu_ms_per_frame": per_frame_ms, "hands": rt.hands.len()}}));
             }
             rt.frames
         });

@@ -16,6 +16,8 @@
 //!   poke `<x> <y> <z> [yaw°]`  index tip pokes a TouchPlane (button) at that point; the plane
 //!                       faces +Z turned by `yaw` about +Y (the lab's curved panels)
 //!   pinch-turn `<x> <y> <z> <radius> <deg> [yaw°]`  pinch inside a dial, pull back, sweep, release
+//!   carry `<x0> <y0> <z0> <x1> <y1> <z1>`  reach, pinch at the first point, carry, let go
+//!                       3 cm above the second (the playground)
 //! Positions are client-root metres (all clients share the root in flatscreen).
 //! Each finished command logs `SCRIPT_DONE <command> frames=<n>`.
 
@@ -304,7 +306,7 @@ fn command(state: &Mutex<SimState>, line: &str) {
             s.pose = synthetic::PoseParams::RELAXED;
             info!("SCRIPT_DONE home frames=0");
         }
-        (Some(cmd @ ("poke" | "pinch-turn")), Some(first)) => {
+        (Some(cmd @ ("poke" | "pinch-turn" | "carry")), Some(first)) => {
             let nums: Option<Vec<f32>> = std::iter::once(first)
                 .chain(parts.by_ref())
                 .map(|v| v.parse().ok())
@@ -313,6 +315,9 @@ fn command(state: &Mutex<SimState>, line: &str) {
                 ("poke", Some(&[x, y, z])) => Some(HandPath::poke([x, y, z])),
                 ("poke", Some(&[x, y, z, yaw])) => {
                     Some(HandPath::poke([x, y, z]).facing([x, y, z], yaw))
+                }
+                ("carry", Some(&[x0, y0, z0, x1, y1, z1])) => {
+                    Some(HandPath::carry([x0, y0, z0], [x1, y1, z1]))
                 }
                 ("pinch-turn", Some(&[x, y, z, r, deg])) => {
                     Some(HandPath::pinch_turn([x, y, z], r, deg))

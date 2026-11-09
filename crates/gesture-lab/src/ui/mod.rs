@@ -181,6 +181,24 @@ pub fn generate_meshes() -> std::io::Result<HashMap<String, PathBuf>> {
         mesh::light_column(views::STAGE_R * 0.92, 0.10, 64, ICE.v(0.05), ICE.v(0.0)),
     )?;
     put(
+        "play.block".into(),
+        mesh::rounded_slab(
+            play::BLOCK,
+            play::BLOCK,
+            0.005,
+            play::BLOCK,
+            0.0022,
+            // a light, warm toy block: seen from above, its "sides" are what faces you
+            &Shade {
+                top: BONE.mix(AMBER, 0.30).v(1.0),
+                bottom: BONE.mix(AMBER, 0.45).v(1.0),
+                rim: BONE.v(1.0),
+                side: BONE.mix(AMBER, 0.40).k(0.85).v(1.0),
+            },
+        )
+        .solid(),
+    )?;
+    put(
         "stage.shadow".into(),
         mesh::radial_disc(
             0.05,

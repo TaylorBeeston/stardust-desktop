@@ -32,6 +32,7 @@ pub const NAMES: &[&str] = &[
     "pinch-x3",
     "open-hand",
     "half-open",
+    "palm-up-long",
 ];
 
 /// Named scripts. Durations are a few seconds so a take is short and low-effort.
@@ -88,6 +89,15 @@ pub fn script(name: &str) -> Option<Vec<Key>> {
             Key::Pose(1150.0, p(65.0, -0.2, 84.0)),
             Key::Pose(1400.0, relaxed),
             Key::Pose(1800.0, relaxed),
+        ],
+        // the playground's light: palm up held for about 2.6 s
+        "palm-up-long" => vec![
+            Key::Pose(0.0, relaxed),
+            Key::Pose(400.0, relaxed),
+            Key::Pose(650.0, p(70.0, 0.97, 90.0)),
+            Key::Pose(3250.0, p(70.0, 0.97, 90.0)),
+            Key::Pose(3500.0, relaxed),
+            Key::Pose(3900.0, relaxed),
         ],
         "palm-up-hold" => vec![
             Key::Pose(0.0, relaxed),
@@ -238,6 +248,31 @@ impl HandPath {
             ],
             PoseParams::lerp(a.pose, b.pose, f),
         )
+    }
+
+    /// Carry something from `from` to `to` (the playground): the index tip reaches `from`
+    /// from 6 cm above, pinches there, lifts, moves above `to`, lowers to 3 cm over it and
+    /// lets go, then rises away. The pinch point sits within a few mm of the index tip.
+    pub fn carry(from: [f32; 3], to: [f32; 3]) -> HandPath {
+        let up = |p: [f32; 3], dy: f32| [p[0], p[1] + dy, p[2]];
+        let w = |t_ms, target, pose| Waypoint { t_ms, target, pose };
+        HandPath {
+            anchor: Anchor::IndexTip,
+            points: vec![
+                w(0.0, up(from, 0.06), RELAXED),
+                w(300.0, up(from, 0.06), RELAXED),
+                w(800.0, from, RELAXED),
+                w(1000.0, from, RELAXED),
+                w(1300.0, from, PINCHED),
+                w(1600.0, from, PINCHED),
+                w(1900.0, up(from, 0.07), PINCHED),
+                w(2700.0, up(to, 0.07), PINCHED),
+                w(3000.0, up(to, 0.03), PINCHED),
+                w(3200.0, up(to, 0.03), PINCHED),
+                w(3500.0, up(to, 0.03), RELAXED),
+                w(3900.0, up(to, 0.08), RELAXED),
+            ],
+        }
     }
 
     /// Poke a TouchPlane (e.g. a button) whose front faces +Z at `at`: the index tip comes
