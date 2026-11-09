@@ -232,6 +232,9 @@ pub enum UpSource {
     Reported,
     /// Assumed from the space convention (e.g. "client root +Y is up"); not measured.
     AssumedSpaceConvention,
+    /// +Y of the runtime's stage/world reference, expressed in this sample's space. The
+    /// stage is gravity-aligned where the runtime makes it so (e.g. an OpenXR STAGE space).
+    StageReference,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -151,6 +151,7 @@ pub struct GestureInner {
     recognizer: GestureRecognizer,
     scope: ScopeDetector,
     last_scope: Option<Scope>,
+    up: crate::up::UpTracker,
 }
 
 impl<State: ValidState> CustomElement<State> for Gesture<State> {
@@ -166,12 +167,13 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
         Ok(GestureInner {
             spatial,
             field,
-            reference,
+            reference: reference.clone(),
             local,
             global: Arc::new(Mutex::new(GlobalSlot::None)),
             recognizer: GestureRecognizer::new(),
             scope: ScopeDetector::new(self.global),
             last_scope: None,
+            up: crate::up::UpTracker::new(reference).await,
         })
     }
 
@@ -232,6 +234,8 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
                 merged.entry(m).or_insert(s);
             }
         }
+        let up = inner.up.poll(&context.stardust_client);
+        inner.recognizer.set_up(up);
         let update = inner.recognizer.update(merged.iter().map(|(m, s)| (m, s.as_ref())), info.predicted_display_time);
         for e in &update.events {
             if self.gesture.as_ref().is_some_and(|g| *g != e.gesture_name) {

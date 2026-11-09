@@ -119,6 +119,7 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 | `scripts/verify/gesture/drive-calibration-journey.sh` | no args; exit 0 only if all journey checks pass and live state is unchanged |
 | `scripts/verify/gesture/drive-ghost-guidance.sh` | no args; ghost guidance drive with pixel-count + provenance checks |
 | `scripts/verify/gesture/drive-palm-up-fit.sh` | no args; palm-up fit → validate → commit → activate → recognised in lab + demo |
+| `scripts/verify/gesture/drive-gravity-up.sh` | no args; palm-up in a 40°-tilted lab frame with stage up vs forced `assumed` fallback |
 | `scripts/verify/gesture/drive-time-ranges.sh` | no args; suggest → dial trim → confirm → episode validation with latency |
 | `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |
 

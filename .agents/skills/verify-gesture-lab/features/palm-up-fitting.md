@@ -29,6 +29,6 @@ Preconditions:
 
 ## Gotchas
 
-- The palm-up "up" direction is the assumed +Y of the lab's space (provenance says so); a tilted head/space would change alignment. Real gravity alignment is UNVERIFIED.
+- "Up" comes from the server's `stardust-stage` reference expressed in the lab's frame when available (`up_source: stage_reference`), else the lab frame's +Y (`assumed_space_convention`); the evidence column says which. `scripts/verify/gesture/drive-gravity-up.sh` proves it with a 40°-tilted lab frame. That the stage is truly gravity-aligned in XR is Inferred from OpenXR's STAGE definition — UNVERIFIED until the headset session.
 - `palm-up-brief` peaks at 0.95 but only ~150 ms: it is a confuser for the HOLD, not for the pose.
 - Fitting palm-up after a pinch commit requires palm-up held-out takes; pinch data alone gives `InsufficientEvidence` for `palm_up_hold`.

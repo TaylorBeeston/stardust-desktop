@@ -24,6 +24,7 @@
 #   restart-lab             stop only the lab (verified pid) and relaunch it on the same data dir
 #   mouse down|move|up [x y | "<demo target>"]  raw XTEST pointer (capture A/B)
 #   (env) GESTURE_SERVER_BIN  server binary to copy+run (default ~/.local/bin/stardust-xr-server-verify)
+#   (env) GESTURE_LAB_TILT_DEG / GESTURE_UP_SOURCE=assumed  verification switches passed to the lab
 #   lab <args...>           run the lab CLI (inspect/replay) against this run's data dir
 #   down                    stop owned processes, verify none survive, compare live baseline
 #   evidence                print the evidence dir of the current run
@@ -124,6 +125,7 @@ start_lab() {
   local run="$1"
   launch lab "$run/logs/lab.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
     GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=gesture_lab=info \
+    ${GESTURE_LAB_TILT_DEG:+GESTURE_LAB_TILT_DEG=$GESTURE_LAB_TILT_DEG} ${GESTURE_UP_SOURCE:+GESTURE_UP_SOURCE=$GESTURE_UP_SOURCE} \
     "$run/prefix/bin/gesture-lab" ui
 }
 

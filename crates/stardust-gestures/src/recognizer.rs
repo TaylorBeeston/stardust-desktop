@@ -166,6 +166,10 @@ impl GestureRecognizer {
     pub fn adapter(&self) -> &SuisAdapter {
         &self.adapter
     }
+    /// Stage/world up in the consumer's space (from an [`crate::UpTracker`]); None = +Y.
+    pub fn set_up(&mut self, up: Option<[f32; 3]>) {
+        self.adapter.set_up(up);
+    }
     /// Feed a molecules `InputQueue` (call `queue.handle_events()` first, as usual).
     pub fn update_from_queue(&mut self, queue: &stardust_xr_molecules::input_action::InputQueue, frame_time: Timestamp) -> RecognizerUpdate {
         let snaps = queue.input();

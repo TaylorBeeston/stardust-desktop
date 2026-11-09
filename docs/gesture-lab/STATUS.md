@@ -13,6 +13,18 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: 
 - Test: `every_suggested_range_can_be_trimmed_and_ranges_never_overlap` (lab tests 24/24).
 - Real renderer, `drive-time-ranges.sh` 9/9: range 1 start +100 ms and range 2 end −100 ms, both via the real dials; the confirmed revision matches each dial value exactly. Evidence: `.verify-evidence/gesture-lab/20261108-232355-1935729/`.
 
+### 2. Gravity-aware palm-up (Measured, except where marked)
+- **Measured:** the 0.53 server always publishes a `stardust-stage` reference (`objects/stage.rs`); in flatscreen it is the world identity.
+- **Inferred:** in XR it follows the OpenXR STAGE space, which the spec defines as gravity-aligned.
+- `stardust_gestures::UpTracker` reads the stage's +Y in the consumer's own reference space (~4 Hz, `SpatialInterface::get_relative_transform`). Both the lab and the `Gesture` element use it, falling back to the frame's +Y when there's no stage (or `GESTURE_UP_SOURCE=assumed`). Every sample records the source (new kernel `UpSource::StageReference`), and the lab shows it.
+- Test with SYNTHETIC tilted-frame data: `stage_up_restores_palm_up_alignment_in_a_tilted_frame`.
+- Real renderer, `drive-gravity-up.sh`, lab frame tilted 40°:
+  - **Stage:** up = (0.64, 0.77, 0) in the lab frame, held alignment 0.970, palm-up recognised.
+  - **Assumed:** alignment 0.743, not recognised; every sample is tagged with the source used.
+
+  Evidence: `.verify-evidence/gesture-lab/20261108-232807-1951611/` (stage) and `…/20261108-232821-1953429/` (assumed).
+- The adapter's coordinate-convention string changed. That alters the source fingerprint, so profiles committed by earlier builds count as a different source (Inferred consequence; fresh data per run here).
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.

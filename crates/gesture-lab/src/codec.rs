@@ -181,6 +181,7 @@ pub fn sample_to_dto(s: &HandSample) -> SampleDto {
         Availability::Known((v, src)) => (Some(v.0), match src {
             UpSource::Reported => "reported".to_string(),
             UpSource::AssumedSpaceConvention => "assumed_space_convention".to_string(),
+            UpSource::StageReference => "stage_reference".to_string(),
         }),
         Availability::Unknown(r) => (None, format!("missing:{}", reason_name(r))),
     };
@@ -270,6 +271,7 @@ pub fn dto_to_sample(d: &SampleDto) -> Result<HandSample, String> {
     let up = match (d.up, d.up_source.as_str()) {
         (Some(v), "reported") => Availability::Known((UnitVector::new(v).map_err(|e| e.to_string())?, UpSource::Reported)),
         (Some(v), "assumed_space_convention") => Availability::Known((UnitVector::new(v).map_err(|e| e.to_string())?, UpSource::AssumedSpaceConvention)),
+        (Some(v), "stage_reference") => Availability::Known((UnitVector::new(v).map_err(|e| e.to_string())?, UpSource::StageReference)),
         (None, s) if s.starts_with("missing:") => Availability::Unknown(parse_reason(&s[8..])?),
         _ => return Err("bad up".into()),
     };

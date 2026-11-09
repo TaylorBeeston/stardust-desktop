@@ -15,7 +15,7 @@ use crate::profile::{Metadata, SourceFingerprint};
 
 pub const FAMILY: &str = "suis-hand-via-inputqueue";
 pub const JOINT_SCHEMA: &str = "suis-0.53-hand (26 joints, no validity flags)";
-pub const COORDINATES: &str = "consumer handler space, metres, +Y assumed up";
+pub const COORDINATES: &str = "consumer handler space, metres; up per sample (stage reference, else +Y assumed)";
 pub const TIME_SEMANTICS: &str = "input-method declared Timestamp (acquisition unknown)";
 pub const ADAPTER_BUILD: &str = concat!("stardust-gestures ", env!("CARGO_PKG_VERSION"));
 pub const METRIC_SEMANTICS: &str = "SUIS 0.53 joints (no per-joint validity); datamap pinch_strength/grab_strength only if published";
@@ -31,6 +31,8 @@ pub struct SuisAdapter {
     pub rejected: u64,
     /// Latest self-declaration (datamap `source` string) of any routed hand source.
     pub declared: Option<String>,
+    /// Stage +Y in the consumer's space, if known (see [`crate::up::UpTracker`]).
+    up: Option<[f32; 3]>,
 }
 
 fn ns(t: Timestamp) -> i128 {
@@ -69,8 +71,17 @@ impl SuisAdapter {
         }
     }
 
+    /// Use the stage/world up (in the consumer's space) instead of the assumed +Y.
+    pub fn set_up(&mut self, up: Option<[f32; 3]>) {
+        self.up = up;
+    }
+    /// Which up the next samples will carry.
+    pub fn up_source(&self) -> UpSource {
+        if self.up.is_some() { UpSource::StageReference } else { UpSource::AssumedSpaceConvention }
+    }
+
     pub fn new() -> Self {
-        SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0, declared: None }
+        SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0, declared: None, up: None }
     }
     fn time(&mut self, t: Timestamp) -> SampleTime {
         let n = ns(t);
@@ -135,7 +146,10 @@ impl SuisAdapter {
                 .native(NativeMetric::PinchStrength, native(dm, "pinch_strength"))
                 .native(NativeMetric::GrabStrength, native(dm, "grab_strength"))
                 .native(NativeMetric::TrackingQuality, Availability::Unknown(MissingReason::NotPublished))
-                .up(Availability::Known((UnitVector([0.0, 1.0, 0.0]), UpSource::AssumedSpaceConvention)));
+                .up(Availability::Known(match self.up.and_then(|u| UnitVector::new(u).ok()) {
+                    Some(u) => (u, UpSource::StageReference),
+                    None => (UnitVector([0.0, 1.0, 0.0]), UpSource::AssumedSpaceConvention),
+                }));
             match b.build() {
                 Ok(s) => {
                     present.insert(key);

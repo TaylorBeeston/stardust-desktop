@@ -18,6 +18,7 @@ pub mod observer;
 pub mod profile;
 pub mod recognizer;
 pub mod scope;
+pub mod up;
 
 pub use element::{Gesture, GestureFrame};
 pub use hand_gestures;
@@ -25,3 +26,4 @@ pub use observer::GestureObserver;
 pub use profile::ProfileStatus;
 pub use recognizer::{GestureRecognizer, RecognizerCore, RecognizerUpdate};
 pub use scope::{Scope, OBSERVER_INTERFACE, UNRANKED};
+pub use up::UpTracker;

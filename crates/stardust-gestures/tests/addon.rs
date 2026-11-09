@@ -194,3 +194,34 @@ fn compatibility_rules() {
     x.declared_source = Metadata::Unavailable;
     assert!(matches!(compatibility(&fp("a"), &x), Compatibility::Unsupported(_)));
 }
+
+/// SYNTHETIC tilted-lab data: a world palm-up hand observed in a frame tilted 40° about the
+/// view axis. With the stage's up (expressed in that frame) the alignment equals the world
+/// value; with the assumed frame +Y it is underestimated enough to miss the 0.80 threshold.
+#[test]
+fn stage_up_restores_palm_up_alignment_in_a_tilted_frame() {
+    use hand_gestures::synthetic;
+    let world = synthetic::sample(T, Side::Right, 1, 0.0, SpaceEpoch(1), synthetic::PoseParams::PALM_UP_OPEN);
+    let world_align = PoseModel::feature(&world, Feature::PalmUpAlignment).value.known().unwrap();
+    let tilt = glam::Quat::from_rotation_z(40f32.to_radians());
+    let to_frame = tilt.inverse(); // world -> tilted lab frame
+    let rotated = |up: Availability<(UnitVector, UpSource)>| {
+        let mut b = HandSample::builder(T, Side::Right, ObservationId(1), SampleTime(0), SpaceEpoch(1), synthetic::provenance());
+        for (id, j) in world.joints() {
+            let j = j.known().unwrap();
+            let p = to_frame * glam::Vec3::from(j.position.0);
+            let o = to_frame * glam::Quat::from_array(j.orientation.0);
+            b = b.joint(id, Availability::Known(Joint { position: Point3(p.to_array()), orientation: Rotation(o.to_array()), radius: j.radius }));
+        }
+        b.up(up).build().unwrap()
+    };
+    let stage_up = (to_frame * glam::Vec3::Y).to_array();
+    let with_stage = rotated(Availability::Known((UnitVector::new(stage_up).unwrap(), UpSource::StageReference)));
+    let assumed = rotated(Availability::Known((UnitVector::new([0.0, 1.0, 0.0]).unwrap(), UpSource::AssumedSpaceConvention)));
+    let fs = PoseModel::feature(&with_stage, Feature::PalmUpAlignment);
+    let fa = PoseModel::feature(&assumed, Feature::PalmUpAlignment);
+    assert!((fs.value.known().unwrap() - world_align).abs() < 1e-4, "stage up restores {world_align}");
+    assert!(fa.value.known().unwrap() < 0.80, "assumed up underestimates: {:?}", fa.value);
+    assert!(matches!(fs.origin, MetricOrigin::GeometryWithContext { up: UpSource::StageReference, .. }));
+    assert!(matches!(fa.origin, MetricOrigin::GeometryWithContext { up: UpSource::AssumedSpaceConvention, .. }));
+}

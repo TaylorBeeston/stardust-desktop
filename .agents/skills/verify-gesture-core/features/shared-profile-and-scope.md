@@ -11,6 +11,7 @@ Every stardust-gestures consumer reads the one machine-wide `ACTIVE` profile the
 - `rate-limit`: polling reads the file at most every 500 ms.
 - `scope-detection`: a global field only after some method delivers `order == u32::MAX`; torn down for good when any method treats it as an ordinary handler.
 - `activation-contract`: the lab's Activate writes the record an independent consumer reloads.
+- `stage-up`: SYNTHETIC tilted-frame data: stage-referenced up restores the world palm-up alignment, the assumed +Y underestimates it; provenance records which.
 
 ## How to get to it (user POV)
 
@@ -30,6 +31,7 @@ Preconditions:
 - **Rate limit.** Run `core-verify.sh poll_is_rate_limited`. `ok`.
 - **Scope.** Run `core-verify.sh global_field_needs_an_honouring_method`. `ok`.
 - **Activation contract.** Run `core-verify.sh activation_writes_the_shared_record`. `ok`.
+- **Stage up.** Run `core-verify.sh stage_up_restores`. `ok`.
 
 ## Gotchas
 

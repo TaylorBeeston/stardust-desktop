@@ -26,7 +26,7 @@ use stardust_xr_fusion::{
     fields::Shape,
     types::{rgba_linear, Color},
 };
-use stardust_gestures::{GestureObserver, GestureRecognizer, ProfileStatus};
+use stardust_gestures::{GestureObserver, GestureRecognizer, ProfileStatus, UpTracker};
 use std::sync::Mutex;
 
 const GIT_REV: &str = match option_env!("GESTURE_LAB_GIT_REV") {
@@ -103,6 +103,7 @@ struct Runtime {
     /// Throttled copy of the evidence text (the server re-meshes text on every change).
     evidence_shown: String,
     session_shown: String,
+    up: Option<[f32; 3]>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -144,8 +145,10 @@ impl Lab {
             rt.evidence_shown = evidence_text(rt);
         });
     }
-    fn observe(&mut self, snaps: &std::collections::HashMap<stardust_xr_fusion::suis::InputMethod, std::sync::Arc<stardust_xr_molecules::input_action::InputSnapshot>>, info: &FrameInfo) {
+    fn observe(&mut self, snaps: &std::collections::HashMap<stardust_xr_fusion::suis::InputMethod, std::sync::Arc<stardust_xr_molecules::input_action::InputSnapshot>>, info: &FrameInfo, up: Option<[f32; 3]>) {
         self.with_mut(|rt| {
+            rt.recognizer.set_up(up);
+            rt.up = up;
             rt.hands = snaps
                 .values()
                 .filter_map(|s| match s.input() {
@@ -204,16 +207,28 @@ impl Lab {
 #[derive(Debug, Clone, Copy)]
 struct HandObserver;
 impl Component<Lab> for HandObserver {
-    type Inner = GestureObserver;
+    type Inner = (GestureObserver, UpTracker);
     type Error = stardust_xr_fusion::Error;
-    async fn create_inner(&self, context: &Context, info: ComponentCreateInfo<'_>) -> Result<GestureObserver, Self::Error> {
-        GestureObserver::new(&context.stardust_client, info.spatial.clone(), info.field.clone(), info.parent_space.clone()).await
+    async fn create_inner(&self, context: &Context, info: ComponentCreateInfo<'_>) -> Result<Self::Inner, Self::Error> {
+        let observer = GestureObserver::new(&context.stardust_client, info.spatial.clone(), info.field.clone(), info.parent_space.clone()).await?;
+        // gravity-aware up: the stage's +Y expressed in the observer's reference space
+        let up = UpTracker::new(info.parent_space.clone()).await;
+        tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "up_reference", "detail": {"stage_available": up.has_stage(), "tilt_deg": lab_tilt_deg()}}));
+        Ok((observer, up))
     }
     fn diff(&self, _: &Self, _: &Context, _: ComponentCreateInfo<'_>, _: &mut Inners<'_, Lab, Self>) {}
-    fn frame(&self, _context: &Context, info: &FrameInfo, state: &mut Lab, inners: &mut Inners<'_, Lab, Self>) {
-        let snaps = inners.self_inner().input();
-        state.observe(&snaps, info);
+    fn frame(&self, context: &Context, info: &FrameInfo, state: &mut Lab, inners: &mut Inners<'_, Lab, Self>) {
+        let (observer, up) = inners.self_inner();
+        let snaps = observer.input();
+        let up = up.poll(&context.stardust_client);
+        state.observe(&snaps, info, up);
     }
+}
+
+/// Verification-only: tilt the lab's observation frame about the view axis (degrees) to
+/// simulate a lab space that is not gravity-aligned. 0 = untilted (default).
+fn lab_tilt_deg() -> f32 {
+    std::env::var("GESTURE_LAB_TILT_DEG").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
 }
 
 fn mm(v: f64) -> String {
@@ -238,7 +253,11 @@ fn evidence_text(rt: &Runtime) -> String {
         Metadata::Reported(d) => d.clone(),
         _ => "unavailable".into(),
     };
-    out.push_str(&format!("source {} | declared: {declared}\nclock: method-declared | up: +Y assumed | hands routed to this lab's field: {}\n", stardust_gestures::adapter::FAMILY, rt.hands.len()));
+    let up = match rt.up {
+        Some(u) => format!("stage reference ({:+.2},{:+.2},{:+.2} in lab frame)", u[0], u[1], u[2]),
+        None => "+Y assumed (no stage reference)".into(),
+    };
+    out.push_str(&format!("source {} | declared: {declared}\nclock: method-declared | up: {up} | hands routed here: {}\n", stardust_gestures::adapter::FAMILY, rt.hands.len()));
     let Some(f) = &rt.last else {
         out.push_str("\nNo hand routed to the observation zone.\n");
         return out;
@@ -422,15 +441,18 @@ impl Reify for Lab {
             .child(Text::new(session).character_height(0.0125).color(white).pos([0.0, 0.385, PANEL_Z]).build())
             .child(Text::new("observation zone (field-routed hands only)").character_height(0.011).color(white).pos([OBSERVE_CENTER[0] - 0.13, OBSERVE_CENTER[1] - OBSERVE_RADIUS - 0.01, OBSERVE_CENTER[2]]).build())
             .child(LinesEl::new(zone_lines()).build())
-            .child(LinesEl::new(hand_lines(&hands, hand_color)).build())
-            .child(LinesEl::new(ghost_lines).build())
-            .child(Text::new(ghost_label).character_height(0.009).color(rgba_linear!(0.9, 0.6, 1.0, 1.0)).pos(ghost_pos).build())
-            .child(
-                Entity::new(Shape::Sphere { radius: OBSERVE_RADIUS })
-                    .pos(OBSERVE_CENTER)
-                    .component(HandObserver)
-                    .build(),
-            );
+            .child({
+                // the observation frame (optionally tilted for verification): observer, hand and
+                // ghost all live in it, so drawings stay faithful; the sphere stays put in the world
+                let tilt = Quat::from_rotation_z(lab_tilt_deg().to_radians());
+                let center = tilt.inverse() * glam::Vec3::from(OBSERVE_CENTER);
+                SpatialEl(stardust_xr_fusion::spatial::Transform::from_rotation(tilt))
+                    .build()
+                    .child(LinesEl::new(hand_lines(&hands, hand_color)).build())
+                    .child(LinesEl::new(ghost_lines).build())
+                    .child(Text::new(ghost_label).character_height(0.009).color(rgba_linear!(0.9, 0.6, 1.0, 1.0)).pos(ghost_pos).build())
+                    .child(Entity::new(Shape::Sphere { radius: OBSERVE_RADIUS }).pos(center.to_array()).component(HandObserver).build())
+            });
         let root = root.children(BUTTONS.iter().copied().map(|(label, cmd, x, y)| {
             Button::new(move |s: &mut Lab| s.run(cmd))
                 .size([BTN_W, BTN_H])
@@ -516,7 +538,7 @@ impl ClientState for Lab {
             let (ex, _) = screen_of([x + DIAL_RADIUS, y, PANEL_Z]);
             tracing::info!(target: "gesture_lab", "UI_TARGET dial \"{name}\" {sx} {sy} r={}", ex - sx);
         }
-        self.rt = Some(Mutex::new(Runtime { session, recognizer, profile_status: ProfileStatus::Starter { reason: "not yet read".into() }, preview_events: vec![], last: None, hands: vec![], frames: 0, evidence_shown: String::new(), session_shown: String::new() }));
+        self.rt = Some(Mutex::new(Runtime { session, recognizer, profile_status: ProfileStatus::Starter { reason: "not yet read".into() }, preview_events: vec![], last: None, hands: vec![], frames: 0, evidence_shown: String::new(), session_shown: String::new(), up: None }));
     }
     fn on_frame(&mut self, _context: &Context, _info: &FrameInfo) {
         if let Some(n) = self.with(|rt| rt.frames) {
