@@ -1851,10 +1851,10 @@ pub fn live_hand(pts: &[[f32; 3]], tip_glow: f32, pinch: bool) -> Vec<Line> {
 
 /// The playground on the stage: lines (ring, held glow, the light, effects) and the block
 /// placements (`play.block` meshes, keyed per block so they move rather than respawn).
-pub fn playground(
-    p: &super::play::Playground,
-    now: f32,
-) -> (Vec<Line>, Vec<(String, &'static str, [f32; 2], Transform)>) {
+/// A keyed mesh placement: (key, mesh name, size, transform), as in [`Scene::model`].
+pub type Placement = (String, &'static str, [f32; 2], Transform);
+
+pub fn playground(p: &super::play::Playground, now: f32) -> (Vec<Line>, Vec<Placement>) {
     use super::play::{BLOCK, Flash, RING_R, ring_centre};
     let mut lines = Vec::new();
     let circle = |c: Vec3, r: f32, n: usize| -> Vec<Vec3> {

@@ -504,10 +504,12 @@ mod tests {
 
     #[test]
     fn three_tosses_a_two_second_light_and_three_pushes_finish_it() {
-        let mut p = Playground::default();
-        p.tossed = 3;
-        p.pushed = 3;
-        p.best_hold_ms = 2000.0;
+        let p = Playground {
+            tossed: 3,
+            pushed: 3,
+            best_hold_ms: 2000.0,
+            ..Default::default()
+        };
         assert!(p.all_done());
         assert!(p.view().rows.iter().all(|r| r.3));
         assert_eq!(p.score(), 30 + 15 + 20);
