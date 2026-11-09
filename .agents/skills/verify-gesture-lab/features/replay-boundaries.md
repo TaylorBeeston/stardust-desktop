@@ -26,6 +26,6 @@ Preconditions:
 
 ## Gotchas
 
-- The journey covers equality only; the dropout recipe above is NOT in the journey and was last proven by `cargo test -p gesture-lab every_take_replays_to_exactly_the_live_event_log` (synthetic, no renderer).
+- The dropout recipe is not part of `drive-calibration-journey.sh`; it was driven manually through the UI on 2026-11-08 (live log `started, completed, cancelled:trackinglost`, replay equal) and is also covered by `cargo test -p gesture-lab every_take_replays_to_exactly_the_live_event_log`.
 - Recenter and source replacement have no UI trigger in this slice; they are core-tested only.
 - Exact duplicate inputs are not recorded (the engine ignores them); that is intended.

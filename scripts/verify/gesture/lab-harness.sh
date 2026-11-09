@@ -248,8 +248,9 @@ import json, sys
 from PIL import Image
 p = sys.argv[1]; im = Image.open(p).convert("RGB")
 small = im.resize((64, 36))
-cols = len(set(small.getdata()))
-bright = sum(1 for px in im.getdata() if max(px) > 40)
+px = lambda i: list(i.get_flattened_data()) if hasattr(i, "get_flattened_data") else list(i.getdata())
+cols = len(set(px(small)))
+bright = sum(1 for p in px(im) if max(p) > 40)
 meta = {"path": p, "size": im.size, "unique_colors_64x36": cols, "pixels_brighter_than_40": bright}
 open(sys.argv[2], "w").write(json.dumps(meta, indent=1) + "\n")
 print(json.dumps(meta))
