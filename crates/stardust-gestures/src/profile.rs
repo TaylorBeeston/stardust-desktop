@@ -21,6 +21,78 @@ pub const APP_DATA_ID: &str = "io.github.TaylorBeeston.GestureLab";
 pub const DEFAULT_USER: &str = "local-user";
 pub const PROFILE_SCHEMA: &str = "gesture-lab-profile-revision-v1";
 pub const ACTIVATION_SCHEMA: &str = "stardust-gestures-activation-v1";
+/// Newest on-disk format version this build understands (the `-vN` suffix of the schemas).
+pub const SUPPORTED_FORMAT_VERSION: u32 = 1;
+
+/// Accept `<prefix>-vN` with N ≤ supported; explain anything else.
+pub fn check_schema(found: &str, expected: &str) -> Result<(), String> {
+    let (prefix, _) = expected.rsplit_once("-v").expect("schema constants end in -vN");
+    let Some((p, v)) = found.rsplit_once("-v") else { return Err(format!("unrecognised schema '{found}'")) };
+    if p != prefix {
+        return Err(format!("unrecognised schema '{found}' (expected {prefix}-vN)"));
+    }
+    match v.parse::<u32>() {
+        Ok(n) if n <= SUPPORTED_FORMAT_VERSION => Ok(()),
+        Ok(n) => Err(format!("written by a newer format (v{n}); this build understands up to v{SUPPORTED_FORMAT_VERSION}")),
+        Err(_) => Err(format!("unrecognised schema version in '{found}'")),
+    }
+}
+
+fn unique_tmp(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let name = format!(
+        ".{}.{}.{}.{}.tmp",
+        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed),
+        nanos
+    );
+    path.with_file_name(name)
+}
+
+fn write_tmp(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let tmp = unique_tmp(path);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(tmp)
+}
+
+fn sync_dir(path: &Path) {
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+}
+
+/// Replace `path` atomically: readers see the old or the new complete file, never a mix.
+/// Each writer uses its own temp file, so concurrent writers cannot corrupt each other
+/// (last rename wins).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = write_tmp(path, bytes)?;
+    let r = std::fs::rename(&tmp, path);
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r?;
+    sync_dir(path);
+    Ok(())
+}
+
+/// Create an immutable file atomically and only if it does not exist (`AlreadyExists`
+/// otherwise): the complete file appears at once via a hard link, never partially.
+pub fn write_new_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = write_tmp(path, bytes)?;
+    let r = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    r?;
+    sync_dir(path);
+    Ok(())
+}
 
 /// Lab data root: `GESTURE_LAB_DATA_DIR`, else `$XDG_DATA_HOME/<APP_DATA_ID>`.
 pub fn data_dir() -> PathBuf {
@@ -111,14 +183,19 @@ pub enum RevisionKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RevisionRecord {
     pub schema: String,
+    #[serde(default)]
     pub user_key: String,
     pub revision: u64,
+    #[serde(default)]
     pub parent: Option<u64>,
     pub kind: RevisionKind,
+    #[serde(default)]
     pub created_unix_ms: u64,
     pub values: BTreeMap<String, f64>,
     pub definition_hash: String,
+    #[serde(default)]
     pub feature_version: String,
+    #[serde(default)]
     pub engine_version: String,
     /// Source this revision was validated for; other sources need revalidation.
     pub source_requirements: SourceFingerprint,
@@ -131,7 +208,9 @@ pub struct Activation {
     pub schema: String,
     pub revision: u64,
     pub definition_hash: String,
+    #[serde(default)]
     pub activated_unix_ms: u64,
+    #[serde(default)]
     pub scope: String,
 }
 fn activation_schema() -> String {
@@ -152,9 +231,7 @@ pub fn revision_path(dir: &Path, r: u64) -> PathBuf {
 pub fn load_revision(dir: &Path, r: u64) -> Result<(RevisionRecord, Profile), String> {
     let text = std::fs::read_to_string(revision_path(dir, r)).map_err(|e| format!("revision {r}: {e}"))?;
     let rec: RevisionRecord = serde_json::from_str(&text).map_err(|e| format!("revision {r}: {e}"))?;
-    if rec.schema != PROFILE_SCHEMA {
-        return Err(format!("revision {r}: unknown schema {}", rec.schema));
-    }
+    check_schema(&rec.schema, PROFILE_SCHEMA).map_err(|e| format!("revision {r}: {e}"))?;
     let p = rebuild(&rec.values, r)?;
     if p.definition_hash() != rec.definition_hash {
         return Err(format!("revision {r}: stored hash {} != rebuilt {} (definitions/algorithm changed)", rec.definition_hash, p.definition_hash()));
@@ -202,12 +279,15 @@ pub enum SharedUpdate {
 pub struct SharedProfile {
     dir: PathBuf,
     last: Option<Option<Vec<u8>>>,
+    /// Reason the current bytes were unusable; while set, unchanged bytes are re-checked
+    /// (e.g. ACTIVE written before its revision file) without repeating the same report.
+    failing: Option<String>,
     last_poll: Option<Instant>,
     pub interval: Duration,
 }
 impl SharedProfile {
     pub fn new(dir: PathBuf) -> Self {
-        SharedProfile { dir, last: None, last_poll: None, interval: Duration::from_millis(500) }
+        SharedProfile { dir, last: None, failing: None, last_poll: None, interval: Duration::from_millis(500) }
     }
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -220,29 +300,45 @@ impl SharedProfile {
         self.last_poll = Some(now);
         self.check()
     }
-    /// Unconditional check (still change-detected).
+    /// Unconditional check (still change-detected). After an unusable result the same bytes
+    /// are re-evaluated on every check; an identical failure is reported only once.
     pub fn check(&mut self) -> Option<SharedUpdate> {
         let bytes = std::fs::read(self.dir.join("ACTIVE")).ok();
-        if self.last.as_ref() == Some(&bytes) {
+        let unchanged = self.last.as_ref() == Some(&bytes);
+        if unchanged && self.failing.is_none() {
             return None;
         }
         self.last = Some(bytes.clone());
-        let Some(bytes) = bytes else { return Some(SharedUpdate::Starter) };
+        let update = Self::evaluate(&self.dir, bytes);
+        match &update {
+            SharedUpdate::Unusable(reason) => {
+                if unchanged && self.failing.as_deref() == Some(reason.as_str()) {
+                    return None;
+                }
+                self.failing = Some(reason.clone());
+            }
+            _ => self.failing = None,
+        }
+        Some(update)
+    }
+
+    fn evaluate(dir: &Path, bytes: Option<Vec<u8>>) -> SharedUpdate {
+        let Some(bytes) = bytes else { return SharedUpdate::Starter };
         let act: Activation = match serde_json::from_slice(&bytes) {
             Ok(a) => a,
-            Err(e) => return Some(SharedUpdate::Unusable(format!("ACTIVE unreadable: {e}"))),
+            Err(e) => return SharedUpdate::Unusable(format!("ACTIVE unreadable: {e}")),
         };
-        if act.schema != ACTIVATION_SCHEMA {
-            return Some(SharedUpdate::Unusable(format!("ACTIVE unknown schema {}", act.schema)));
+        if let Err(e) = check_schema(&act.schema, ACTIVATION_SCHEMA) {
+            return SharedUpdate::Unusable(format!("ACTIVE {e}"));
         }
-        match load_revision(&self.dir, act.revision) {
+        match load_revision(dir, act.revision) {
             Ok((record, profile)) => {
                 if record.definition_hash != act.definition_hash {
-                    return Some(SharedUpdate::Unusable(format!("ACTIVE hash {} != revision {} hash {}", act.definition_hash, act.revision, record.definition_hash)));
+                    return SharedUpdate::Unusable(format!("ACTIVE hash {} != revision {} hash {}", act.definition_hash, act.revision, record.definition_hash));
                 }
-                Some(SharedUpdate::Activated(ActiveRevision { record, profile }))
+                SharedUpdate::Activated(ActiveRevision { record, profile })
             }
-            Err(e) => Some(SharedUpdate::Unusable(e)),
+            Err(e) => SharedUpdate::Unusable(e),
         }
     }
 }

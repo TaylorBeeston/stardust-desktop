@@ -221,7 +221,7 @@ cmd_up() {
     grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" || { tail -30 "$run/logs/hands.log" >&2; die "sim hands not ready"; }
     # add-on demo client: reads the same shared profile dir as the lab writes
     launch demo "$run/logs/demo.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
-      GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=stardust_gestures_demo=info \
+      GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=stardust_gestures_demo=info,stardust_gestures=warn \
       "$run/prefix/bin/stardust-gestures-demo"
     for _ in $(seq 1 600); do grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" 2>/dev/null && break; owned_alive demo || break; sleep 0.1; done
     grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" || { tail -30 "$run/logs/demo.log" >&2; die "demo not ready"; }

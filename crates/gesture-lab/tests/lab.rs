@@ -702,3 +702,53 @@ fn every_suggested_range_can_be_trimmed_and_ranges_never_overlap() {
     assert!(clamped.windows(2).all(|w| w[0].end_ns <= w[1].start_ns));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn concurrent_commits_have_exactly_one_winner_and_head_survives_an_interrupted_writer() {
+    let dir = tmp("concurrent-commit");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    record_standard(&mut s, &mut f);
+    s.confirm_labels();
+    s.validate();
+    s.commit();
+    assert_eq!(s.store().head().unwrap(), 1);
+    // 8 independent writers (separate store handles) race to restore rev 1 on top of HEAD 1
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let results: Vec<_> = (0..8)
+        .map(|_| {
+            let (dir, barrier) = (dir.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                let mut st = ProfileStore::open(&dir, "taylor-local").unwrap();
+                barrier.wait();
+                st.commit(1, CommitRequest::RestoreAccepted(1), &fingerprint())
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+    assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| matches!(e, StoreError::RevisionConflict { expected: 1, .. })));
+    let store = ProfileStore::open(&dir, "taylor-local").unwrap();
+    assert_eq!(store.head().unwrap(), 2);
+    assert_eq!(store.history().unwrap().len(), 2, "no partial or duplicate revisions");
+    // a writer that created revision 2 but stopped before HEAD: HEAD rolls forward, commits continue
+    let root = store.root().to_path_buf();
+    std::fs::write(root.join("HEAD"), r#"{"revision":1}"#).unwrap();
+    assert_eq!(store.head().unwrap(), 2);
+    let mut st = ProfileStore::open(&dir, "taylor-local").unwrap();
+    assert_eq!(st.commit(2, CommitRequest::RestoreAccepted(1), &fingerprint()).unwrap().revision, 3);
+    let leftovers: Vec<_> = walk(&root).into_iter().filter(|p| p.to_string_lossy().ends_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn walk(d: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(d).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
+    }
+    out
+}

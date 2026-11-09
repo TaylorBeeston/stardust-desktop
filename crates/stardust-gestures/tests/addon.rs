@@ -225,3 +225,229 @@ fn stage_up_restores_palm_up_alignment_in_a_tilted_frame() {
     assert!(matches!(fs.origin, MetricOrigin::GeometryWithContext { up: UpSource::StageReference, .. }));
     assert!(matches!(fa.origin, MetricOrigin::GeometryWithContext { up: UpSource::AssumedSpaceConvention, .. }));
 }
+
+// ---- profile robustness: partial / newer / sparse files, concurrent and cross-process writers ----
+
+fn activation_json(dir: &Path, r: u64) -> String {
+    let (rec, _) = load_revision(dir, r).unwrap();
+    serde_json::to_string(&Activation { schema: ACTIVATION_SCHEMA.into(), revision: r, definition_hash: rec.definition_hash, activated_unix_ms: 7, scope: "test".into() }).unwrap()
+}
+
+fn applied(c: &mut RecognizerCore) {
+    if let Some(u) = c.shared_mut().check() {
+        c.apply(u);
+    }
+}
+
+#[test]
+fn truncated_active_keeps_last_good_then_recovers() {
+    let dir = tmp("truncated");
+    let mut c = RecognizerCore::new(dir.clone());
+    c.set_observed(fp("sim"));
+    let hash2 = publish(&dir, 2, 0.02, fp("sim"));
+    applied(&mut c);
+    publish(&dir, 3, 0.03, fp("sim"));
+    let good = activation_json(&dir, 3);
+    for cut in [0, 1, good.len() / 2, good.len() - 1] {
+        std::fs::write(dir.join("ACTIVE"), &good[..cut]).unwrap();
+        applied(&mut c);
+        assert!(matches!(c.status(), ProfileStatus::Error { keeping, .. } if keeping == "rev 2"), "cut {cut}: {:?}", c.status());
+        assert_eq!(c.profile().definition_hash(), hash2, "cut {cut}");
+    }
+    write_atomic(&dir.join("ACTIVE"), good.as_bytes()).unwrap();
+    applied(&mut c);
+    assert!(matches!(c.status(), ProfileStatus::Active { revision: 3, .. }), "{:?}", c.status());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn newer_format_is_refused_with_a_clear_reason() {
+    let dir = tmp("newer");
+    let mut c = RecognizerCore::new(dir.clone());
+    c.set_observed(fp("sim"));
+    publish(&dir, 2, 0.02, fp("sim"));
+    applied(&mut c);
+    let mut act: serde_json::Value = serde_json::from_str(&activation_json(&dir, 2)).unwrap();
+    act["schema"] = "stardust-gestures-activation-v2".into();
+    act["field_from_the_future"] = 1.into();
+    std::fs::write(dir.join("ACTIVE"), act.to_string()).unwrap();
+    applied(&mut c);
+    assert!(matches!(c.status(), ProfileStatus::Error { reason, keeping } if reason.contains("newer format (v2)") && keeping == "rev 2"), "{:?}", c.status());
+    // a newer revision file behind a current ACTIVE is refused the same way
+    let mut rev: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(revision_path(&dir, 2)).unwrap()).unwrap();
+    rev["schema"] = "gesture-lab-profile-revision-v9".into();
+    std::fs::write(revision_path(&dir, 2), rev.to_string()).unwrap();
+    std::fs::write(dir.join("ACTIVE"), activation_json_unchecked(2, &rev)).unwrap();
+    applied(&mut c);
+    assert!(matches!(c.status(), ProfileStatus::Error { reason, .. } if reason.contains("revision 2") && reason.contains("newer format (v9)")), "{:?}", c.status());
+    assert_eq!(check_schema("something-else-v1", ACTIVATION_SCHEMA).unwrap_err(), "unrecognised schema 'something-else-v1' (expected stardust-gestures-activation-vN)");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+fn activation_json_unchecked(r: u64, rev: &serde_json::Value) -> String {
+    serde_json::json!({ "schema": ACTIVATION_SCHEMA, "revision": r, "definition_hash": rev["definition_hash"] }).to_string()
+}
+
+#[test]
+fn missing_optional_fields_load_and_missing_required_fields_are_named() {
+    let dir = tmp("sparse");
+    let mut c = RecognizerCore::new(dir.clone());
+    c.set_observed(fp("sim"));
+    publish(&dir, 2, 0.02, fp("sim"));
+    let mut rev: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(revision_path(&dir, 2)).unwrap()).unwrap();
+    for k in ["user_key", "parent", "created_unix_ms", "feature_version", "engine_version"] {
+        rev.as_object_mut().unwrap().remove(k);
+    }
+    std::fs::write(revision_path(&dir, 2), rev.to_string()).unwrap();
+    // ACTIVE with only the essential fields (no schema, timestamp or scope)
+    std::fs::write(dir.join("ACTIVE"), serde_json::json!({ "revision": 2, "definition_hash": rev["definition_hash"] }).to_string()).unwrap();
+    applied(&mut c);
+    assert!(matches!(c.status(), ProfileStatus::Active { revision: 2, .. }), "{:?}", c.status());
+    std::fs::write(dir.join("ACTIVE"), serde_json::json!({ "schema": ACTIVATION_SCHEMA, "revision": 2 }).to_string()).unwrap();
+    applied(&mut c);
+    assert!(matches!(c.status(), ProfileStatus::Error { reason, keeping } if reason.contains("missing field `definition_hash`") && keeping == "rev 2"), "{:?}", c.status());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn activation_written_before_its_revision_recovers_without_a_new_write() {
+    let dir = tmp("order");
+    let mut sp = SharedProfile::new(dir.clone());
+    publish(&dir, 2, 0.02, fp("sim"));
+    let act = activation_json(&dir, 2);
+    let rev = std::fs::read(revision_path(&dir, 2)).unwrap();
+    std::fs::remove_file(revision_path(&dir, 2)).unwrap();
+    std::fs::write(dir.join("ACTIVE"), &act).unwrap();
+    assert!(matches!(sp.check(), Some(SharedUpdate::Unusable(_))));
+    assert!(sp.check().is_none(), "the same failure is reported once, not every poll");
+    write_new_atomic(&revision_path(&dir, 2), &rev).unwrap();
+    assert!(matches!(sp.check(), Some(SharedUpdate::Activated(a)) if a.record.revision == 2), "ACTIVE unchanged, revision appeared");
+    assert!(sp.check().is_none());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn concurrent_writers_never_show_a_reader_a_partial_file() {
+    let dir = tmp("concurrent");
+    publish(&dir, 2, 0.02, fp("sim"));
+    publish(&dir, 3, 0.03, fp("sim"));
+    let acts = [activation_json(&dir, 2), activation_json(&dir, 3)];
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = (0..4)
+        .map(|w| {
+            let (dir, acts, stop) = (dir.clone(), acts.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    write_atomic(&dir.join("ACTIVE"), acts[(n as usize + w) % 2].as_bytes()).unwrap();
+                    n += 1;
+                }
+                n
+            })
+        })
+        .collect();
+    let mut sp = SharedProfile::new(dir.clone());
+    let (mut reads, mut activations) = (0, 0);
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(1500) {
+        reads += 1;
+        match sp.check() {
+            Some(SharedUpdate::Unusable(r)) => panic!("reader saw an unusable file after {reads} reads: {r}"),
+            Some(SharedUpdate::Activated(_)) => activations += 1,
+            _ => {}
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let writes: u64 = writers.into_iter().map(|h| h.join().unwrap()).sum();
+    assert!(writes > 100 && activations > 10, "writes {writes} activations {activations}");
+    let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+    eprintln!("concurrent: {writes} atomic writes by 4 writers, {reads} reads, {activations} activations, 0 unusable");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn no_clobber_create_has_exactly_one_winner() {
+    let dir = tmp("noclobber");
+    let path = dir.join("revisions").join("000009.json");
+    let results: Vec<_> = (0..8)
+        .map(|i| {
+            let path = path.clone();
+            std::thread::spawn(move || write_new_atomic(&path, format!("writer {i} {}", "x".repeat(4096)).as_bytes()).map(|_| i))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+    let winners: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+    assert_eq!(winners.len(), 1, "{results:?}");
+    assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| e.kind() == std::io::ErrorKind::AlreadyExists));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("writer {} {}", winners[0], "x".repeat(4096)));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Child half of the cross-process test: runs only when re-executed with the env var set.
+#[test]
+fn cross_process_writer_child() {
+    let Ok(dir) = std::env::var("STARDUST_GESTURES_TEST_WRITER_DIR") else { return };
+    let dir = PathBuf::from(dir);
+    // a slow, real second process: revision first (no-clobber), then the activation
+    let mut values: BTreeMap<String, f64> = Profile::starter().values().iter().map(|(k, v)| (k.0.clone(), *v)).collect();
+    values.insert(ids::PINCH_GAP_ENTER.into(), 0.045);
+    values.insert(ids::PINCH_GAP_EXIT.into(), 0.055);
+    let p = rebuild(&values, 5).unwrap();
+    let rec = RevisionRecord {
+        schema: PROFILE_SCHEMA.into(),
+        user_key: "child".into(),
+        revision: 5,
+        parent: Some(2),
+        kind: RevisionKind::Restore { restored_from: 0 },
+        created_unix_ms: 0,
+        values,
+        definition_hash: p.definition_hash().into(),
+        feature_version: FEATURE_ALGORITHM_VERSION.into(),
+        engine_version: ENGINE_VERSION.into(),
+        source_requirements: fp("sim"),
+    };
+    write_new_atomic(&revision_path(&dir, 5), serde_json::to_string_pretty(&rec).unwrap().as_bytes()).unwrap();
+    let act = Activation { schema: ACTIVATION_SCHEMA.into(), revision: 5, definition_hash: p.definition_hash().into(), activated_unix_ms: 1, scope: format!("child pid {}", std::process::id()) };
+    write_atomic(&dir.join("ACTIVE"), serde_json::to_string(&act).unwrap().as_bytes()).unwrap();
+}
+
+#[test]
+fn another_process_activating_hot_reloads_a_running_recognizer() {
+    let dir = tmp("crossproc");
+    let mut c = RecognizerCore::new(dir.clone());
+    c.set_observed(fp("sim"));
+    publish(&dir, 2, 0.02, fp("sim"));
+    applied(&mut c);
+    assert!(matches!(c.status(), ProfileStatus::Active { revision: 2, .. }));
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "cross_process_writer_child", "--test-threads=1", "--quiet"])
+        .env("STARDUST_GESTURES_TEST_WRITER_DIR", &dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let child_pid = child.id();
+    // the running recognizer keeps polling while the other process writes
+    let start = std::time::Instant::now();
+    let mut statuses = vec![];
+    while start.elapsed() < std::time::Duration::from_secs(20) {
+        if let Some(u) = c.shared_mut().check() {
+            c.apply(u);
+            statuses.push(c.status().clone());
+        }
+        if matches!(c.status(), ProfileStatus::Active { revision: 5, .. }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(child.wait().unwrap().success());
+    assert!(matches!(c.status(), ProfileStatus::Active { revision: 5, .. }), "{:?}", c.status());
+    assert!(!statuses.iter().any(|s| matches!(s, ProfileStatus::Error { .. })), "{statuses:?}");
+    assert!(c.profile().values().iter().any(|(k, v)| k.0 == ids::PINCH_GAP_ENTER && (*v - 0.045).abs() < 1e-12));
+    let scope = serde_json::from_str::<Activation>(&std::fs::read_to_string(dir.join("ACTIVE")).unwrap()).unwrap().scope;
+    assert_eq!(scope, format!("child pid {child_pid}"), "written by the other process");
+    assert_ne!(child_pid, std::process::id());
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -10,8 +10,7 @@ use crate::validate::ValidatedCandidate;
 use hand_gestures::{ENGINE_VERSION, FEATURE_ALGORITHM_VERSION, Profile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use stardust_gestures::profile::{Activation, RevisionKind, RevisionRecord, ACTIVATION_SCHEMA, PROFILE_SCHEMA};
@@ -56,14 +55,9 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// One implementation of atomic writes for writer and readers: the add-on's.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    let tmp = path.with_extension("tmp");
-    {
-        let mut f = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp).map_err(io)?;
-        f.write_all(bytes).map_err(io)?;
-        f.sync_all().map_err(io)?;
-    }
-    fs::rename(&tmp, path).map_err(io)
+    stardust_gestures::profile::write_atomic(path, bytes).map_err(io)
 }
 
 impl ProfileStore {
@@ -75,12 +69,22 @@ impl ProfileStore {
     pub fn root(&self) -> &Path {
         &self.root
     }
+    /// The newest revision. Revision files are the truth (each is created no-clobber, so
+    /// creating `N` is the compare-and-swap); `HEAD` is a hint rolled forward over any
+    /// revision whose writer stopped before updating it.
     pub fn head(&self) -> Result<u64, StoreError> {
-        match fs::read_to_string(self.root.join("HEAD")) {
-            Ok(s) => Ok(serde_json::from_str::<Head>(&s).map_err(|e| StoreError::Corrupt(e.to_string()))?.revision),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-            Err(e) => Err(io(e)),
+        let mut h = match fs::read_to_string(self.root.join("HEAD")) {
+            Ok(s) => serde_json::from_str::<Head>(&s).map_err(|e| StoreError::Corrupt(format!("HEAD: {e}")))?.revision,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(io(e)),
+        };
+        while self.revision_path(h + 1).exists() {
+            h += 1;
         }
+        Ok(h)
+    }
+    fn revision_path(&self, r: u64) -> PathBuf {
+        self.root.join("revisions").join(format!("{r:06}.json"))
     }
     pub fn revision(&self, r: u64) -> Result<RevisionRecord, StoreError> {
         let p = self.root.join("revisions").join(format!("{r:06}.json"));
@@ -140,17 +144,11 @@ impl ProfileStore {
             engine_version: ENGINE_VERSION.into(),
             source_requirements: source_req,
         };
-        let path = self.root.join("revisions").join(format!("{next:06}.json"));
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
+        // The compare-and-swap: the immutable revision appears complete, and only if no other
+        // writer created `next` first.
+        stardust_gestures::profile::write_new_atomic(&self.revision_path(next), serde_json::to_string_pretty(&rec).map_err(io)?.as_bytes()).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists { StoreError::RevisionConflict { expected: expected_head, actual: next } } else { io(e) }
         })?;
-        f.write_all(serde_json::to_string_pretty(&rec).map_err(io)?.as_bytes()).map_err(io)?;
-        f.sync_all().map_err(io)?;
-        // CAS again right before moving HEAD
-        let again = self.head()?;
-        if again != expected_head {
-            return Err(StoreError::RevisionConflict { expected: expected_head, actual: again });
-        }
         write_atomic(&self.root.join("HEAD"), serde_json::to_string(&Head { revision: next }).map_err(io)?.as_bytes())?;
         Ok(rec)
     }

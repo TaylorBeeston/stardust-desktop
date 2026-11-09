@@ -25,6 +25,17 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: 
   Evidence: `.verify-evidence/gesture-lab/20261108-232807-1951611/` (stage) and `…/20261108-232821-1953429/` (assumed).
 - The adapter's coordinate-convention string changed. That alters the source fingerprint, so profiles committed by earlier builds count as a different source (Inferred consequence; fresh data per run here).
 
+### 3. Profile robustness (Measured)
+- One implementation in the add-on, used by the lab's store and every reader:
+  - `profile::write_atomic`: a unique temp file per writer (pid + counter + nanos), fsync, rename, fsync the dir. Readers see the old or the new file, never a mix; last writer wins.
+  - `profile::write_new_atomic`: an immutable revision appears complete via a no-clobber hard link. Creating revision N **is** the compare-and-swap, so concurrent commits have exactly one winner. `HEAD` is now a hint, rolled forward over a revision whose writer stopped before updating it (before this change, such an orphan blocked every later commit).
+- **Versioned schema.** `check_schema` accepts `<name>-vN` up to `SUPPORTED_FORMAT_VERSION` (1). Newer files are refused with "written by a newer format (vN); this build understands up to v1". Non-essential fields default when missing (user, parent, timestamps, versions, scope); a missing essential field is named ("missing field `definition_hash`").
+- **Readers keep the last good profile** and log `WARN shared gesture profile unusable: <reason>; keeping the last good profile (rev N)` once per distinct failure. A failed read is re-checked each poll even if the bytes are unchanged, so an ACTIVE written before its revision recovers by itself. The status no longer nests "keeping error: … keeping …".
+- **Tests:** add-on 16 (8 new: truncated, newer format, sparse/missing fields, out-of-order write, 4 concurrent writers vs a polling reader, no-clobber race, and cross-process (the test binary re-executes itself as a separate writer process while a running recognizer hot-reloads)); lab 25 (concurrent commits + interrupted writer). `core-verify.sh` passes, live unchanged: `.verify-evidence/gesture-core/20261108-233338-1971377/`.
+- **Negative control:** with the concurrent test's writers switched to `std::fs::write`, the reader saw an empty ACTIVE on its first read. The test detects the failure it guards against.
+- **Real renderer:** `drive-profile-robustness.sh` 7/7. The demo hot-reloads rev 1; with ACTIVE truncated it shows `error: ACTIVE unreadable…; keeping rev 1`, logs a WARN and still completes a pinch under rev 1; with a v2 ACTIVE it says "newer format (v2)"; pressing `Activate (all apps)` recovers it; no temp files are left. Evidence: `.verify-evidence/gesture-lab/20261108-233501-1975886/`.
+- **Limitations (Inferred):** rename and hard-link atomicity assume one local POSIX filesystem; network filesystems are not covered. Last-writer-wins on ACTIVE is intended (activation is an explicit user action). The harness enables `stardust_gestures=warn` for the demo; an app with its own log filter must do the same to see the warning.
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.

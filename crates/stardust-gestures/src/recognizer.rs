@@ -67,7 +67,12 @@ impl RecognizerCore {
             SharedUpdate::Starter => self.active = None,
             SharedUpdate::Activated(a) => self.active = Some(a),
             SharedUpdate::Unusable(reason) => {
-                self.set_status(ProfileStatus::Error { reason, keeping: self.status.short() });
+                let keeping = match &self.status {
+                    ProfileStatus::Error { keeping, .. } => keeping.clone(),
+                    s => s.short(),
+                };
+                tracing::warn!(target: "stardust_gestures", profile_dir = %self.shared.dir().display(), "shared gesture profile unusable: {reason}; keeping the last good profile ({keeping})");
+                self.set_status(ProfileStatus::Error { reason, keeping });
                 return vec![];
             }
         }

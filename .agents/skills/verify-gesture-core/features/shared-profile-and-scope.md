@@ -6,7 +6,8 @@ Every stardust-gestures consumer reads the one machine-wide `ACTIVE` profile the
 
 - `missing-starter`: no `ACTIVE` file means the starter profile.
 - `hot-reload`: a changed `ACTIVE` cancels in-flight gestures, bumps the epoch and awaits a valid release under the new revision; an unchanged file is not re-applied.
-- `unusable-keeps-current`: unreadable/unknown-schema/hash-mismatch files keep the last good profile and report an error.
+- `unusable-keeps-current`: unreadable/unknown-schema/hash-mismatch files keep the last good profile, report an error and log one `WARN … keeping the last good profile (…)` per distinct failure.
+- `robust-files`: writers use `write_atomic` (unique temp + fsync + rename) and `write_new_atomic` (no-clobber hard link for immutable revisions); truncated files, a newer format (`-vN` above `SUPPORTED_FORMAT_VERSION`), missing optional fields (defaulted) and missing required fields (named) are handled; an ACTIVE written before its revision recovers without a new write; concurrent writers never expose a partial file; concurrent lab commits have exactly one winner; HEAD rolls forward over an interrupted writer.
 - `source-compat`: a different declared source (e.g. SYNTHETIC vs a real tracker) falls back to the starter profile; a build-only difference is accepted with a note.
 - `rate-limit`: polling reads the file at most every 500 ms.
 - `scope-detection`: a global field only after some method delivers `order == u32::MAX`; torn down for good when any method treats it as an ordinary handler.
@@ -32,8 +33,10 @@ Preconditions:
 - **Scope.** Run `core-verify.sh global_field_needs_an_honouring_method`. `ok`.
 - **Activation contract.** Run `core-verify.sh activation_writes_the_shared_record`. `ok`.
 - **Stage up.** Run `core-verify.sh stage_up_restores`. `ok`.
+- **Robust files.** Run `core-verify.sh truncated_active`, `newer_format`, `missing_optional_fields`, `activation_written_before`, `concurrent_writers`, `no_clobber_create`, `another_process_activating` (re-executes the test binary as a separate writer process) and `concurrent_commits`. `ok`; `concurrent_writers` prints its write/read counts with `--nocapture`.
 
 ## Gotchas
 
-- Tests write under `$TMPDIR/stardust-gestures-test-*` and remove it.
+- Tests write under `$TMPDIR/stardust-gestures-test-*` and remove it. A failed run leaves its dir; remove only the dirs whose pid suffix is your own run's.
+- Negative control for `concurrent_writers`: replacing `write_atomic` with `std::fs::write` in the test makes the reader see an empty ACTIVE on the first read (Measured 2026-11-08).
 - Scope detection is per input method: a server-side pointer can honour the marker while a client-side molecules hand source (e.g. `gesture-sim-hands`, Starleap) does not.
