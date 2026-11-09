@@ -98,6 +98,18 @@ Evidence: `.verify-evidence/gesture-lab/20261109-032703-2699935/`.
   - Exports are unencrypted local folders of raw hand data.
   - There is no import.
 
+### 4. Headset checklist updated
+`docs/gesture-lab/HEADSET-SESSION.md` (now "about 30 minutes", with a note on what to keep if time runs short):
+- **§1:** index-finger pokes (exactly one press? neighbour presses?); the hand dial gesture "pinch, pull back, circle"; and a deliberately **slow** dial turn, which is the M5 rounding fix.
+- **§2:** `Exclude last` after a fumbled take.
+- **New §4b, open hand:** the starter vs fitted threshold on your own open and half-open hands, and whether palm-up trips open hand. That is Inferred possible from the synthetic palm-up spread of 90 mm.
+- **New §6b, take management:** delete a throwaway take, see a used take refused, export.
+- **Wrap-up:** notes that exports are raw personal data.
+- **Decision table:** three new rows.
+
+### Milestone 5 commits
+`db02248` (1) · `11f448b` (2) · `f3e3c9a` (3) · item 4 and these notes in the commit after `f3e3c9a`, plus an earlier status-only commit `1e3bca0`. All local; nothing pushed, installed or restarted. Milestone 4's open decisions were not touched.
+
 ## Milestone 4 (2026-11-08 overnight): polish
 
 Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: Measured / Inferred / Guess. Baseline `.verify-evidence/gesture-baseline/live-m4-start.json`; it was unchanged since the end of milestone 3 (Measured). One commit per item.

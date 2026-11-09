@@ -1,8 +1,8 @@
-# Headset session: 20–30 minutes with real hands
+# Headset session: about 30 minutes with real hands
 
 Everything so far was verified with a SYNTHETIC hand in a private flatscreen server. This session answers what only real hands in the headset can.
 
-Work top to bottom. Each block has a time box, steps, and **what to record**. A failed step is a result too: write it down and move on.
+Work top to bottom. Each block has a time box, steps, and **what to record**. A failed step is a result too: write it down and move on. If time runs short, §1, §2, §4 and §6 matter most; §4b and §6b are quick extras added in milestone 5.
 
 ## 0. Setup (≈3 min, before putting the headset on)
 
@@ -31,11 +31,16 @@ Work top to bottom. Each block has a time box, steps, and **what to record**. A 
 ## 1. Comfort and legibility (≈3 min)
 
 - Can you read the lab's left (evidence) and right (session) columns without leaning in? Note the distance you settle at.
-- Are the button rows (CAPTURE / REVIEW + PROFILE / GUIDE + RANGES) reachable without stretching? Can you press a button with a real pinch-click without hitting its neighbours?
-- Turn the **Pinch enter** dial one full turn and back. Does it feel controllable (10 mm per turn)?
+- Are the four button rows (CAPTURE: FIT / CAPTURE: HELD-OUT / REVIEW + PROFILE / GUIDE · RANGES · TAKES) reachable without stretching?
+- **Poke buttons with your index fingertip** (push through the button face and back). Milestone 5 made this work for a simulated hand; real hands are untested. Try `Target gesture` a few times: does each poke press **exactly once**? Does a neighbouring button ever fire?
+- **Turn a dial with your hand:** pinch inside the **Pinch enter** dial, pull your hand ~10 cm toward you, circle, and release. The dial only turns once your hand has left its disc. Try a fast turn and a **very slow** one; slow turns used to round away to nothing and now should move steadily (10 mm per turn). Then do the same with the pointer, if you have one.
 - Your live hand skeleton should appear in the observation zone. Is it where your hand is?
 
-**Record:** text size (OK / too small / too big), any button you miss-hit, dial feel, and anything that tires your arm in under a minute.
+**Record:**
+- **Text size:** OK / too small / too big.
+- **Pokes:** double or missed presses, and neighbour presses.
+- **Dials:** whether "pinch, pull back, circle" feels natural or confusing; whether slow turns move.
+- **Fatigue:** anything that tires your arm in under a minute.
 
 ## 2. Pinch with your own hands (≈5 min)
 
@@ -46,7 +51,7 @@ Work top to bottom. Each block has a time box, steps, and **what to record**. A 
    - `Rec held-out pinch` ×2;
    - `Rec held-out negative` ×1.
 
-   Press `Stop take` after each.
+   Press `Stop take` after each. If a take went wrong (you fumbled, or did the wrong thing), press `Exclude last` right after it. Excluded takes never reach Fit or Validate.
 3. Press `Confirm labels`, `Fit`, `Validate`. If validation passes, press `Commit`, then `Activate (all apps)`.
 4. Pinch at the demo (it uses the same data dir). Its `completed gestures` count should go up by exactly one per pinch.
 
@@ -87,6 +92,27 @@ Work top to bottom. Each block has a time box, steps, and **what to record**. A 
 - **Fit and validation:** what Fit proposed, and whether validation passed.
 - **Mis-triggers:** any accidental palm-up completions while you did other things.
 
+## 4b. Open hand (≈3 min)
+
+Open hand is a tunable **pose**, not a gesture: apps get no open-hand event yet. The lab shows it on the evidence column's `open hand … fingertip spread = … mm` line, ending `[Active]` while open, and validates it by counting how often it turns on.
+
+1. Press `Target gesture` until the target is `open_hand` (pinch → palm-up → open hand).
+2. Spread your fingers wide a few times and note the `fingertip spread` you reach. Then let your hand relax half-open and note that spread too.
+3. Record:
+   - `Rec fit open hand` ×2;
+   - `Rec fit negative` ×1 (a relaxed, half-open hand);
+   - `Rec held-out open hand` ×2;
+   - `Rec held-out negative` ×1.
+
+   Then `Confirm labels`, `Validate` (this tests the starter's 80 mm threshold), `Fit`, then `Validate` again. The second Validate needs **fresh** held-out takes, because the first one already viewed them.
+4. Hold a palm-up for a second. Does the evidence column also show open hand as `[Active]`? A flat, spread palm-up hand may count as open.
+
+**Record:**
+- your open and half-open spreads;
+- whether the starter opened on your half-open hand;
+- the fitted enter, and Validate's recall and false counts;
+- whether palm-up or ordinary movement trips open hand.
+
 ## 5. Time-range labels (≈4 min)
 
 1. Press `Rec held-out pinch` and do **three** separate pinches in one take, with a pause between them. Then `Stop take`.
@@ -115,6 +141,19 @@ Work top to bottom. Each block has a time box, steps, and **what to record**. A 
 - **Interference:** any app that behaved differently while the demo ran (this is the risk the server change must not introduce).
 - **Privacy, your judgement:** how it felt that the demo could see your hands everywhere.
 
+## 6b. Take management (≈1 min)
+
+1. Record a throwaway take (`Rec fit negative`, then `Stop take`), then press `Delete last take`. The session column should say it was deleted.
+2. Press `Delete last take` again. If that take was used by a Fit or Validate, the lab must **refuse** and suggest `Exclude last`. Nothing should be deleted.
+3. Press `Export takes`. The session column names the export folder.
+
+There's no confirmation step on delete, and it only touches the newest unused take.
+
+**Record:**
+- whether delete and refuse behaved as described;
+- whether a delete button with no confirmation feels safe enough in the headset;
+- the export folder name.
+
 ## 7. Wrap up (≈2 min, headset off)
 
 ```bash
@@ -124,7 +163,7 @@ grep -c '"equal":true' "$GESTURE_LAB_DATA_DIR/logs/replay.jsonl"
 kill %1 %2    # the lab and demo you started in step 0 (this shell's jobs only)
 ```
 
-Keep the whole `$GESTURE_LAB_DATA_DIR`: it holds the takes, labels, revisions, reports, logs and your notes. Real takes are what the next milestone should test against (see below).
+Keep the whole `$GESTURE_LAB_DATA_DIR`: it holds the takes, labels, revisions, reports, logs, your notes and the §6b export (`exports/<ms>/`). An export is raw hand data, so treat it as personal. Real takes are what the next milestone should test against (see below).
 
 ## What this session decides
 
@@ -136,5 +175,8 @@ Keep the whole `$GESTURE_LAB_DATA_DIR`: it holds the takes, labels, revisions, r
 | Are suggested ranges good enough to trim instead of re-recording? | §5 |
 | Does observe-only work with the headset's real hand method, without side effects? | §6 |
 | Is text, button and dial comfort acceptable? | §1 |
+| Do index-finger pokes press exactly once, and is "pinch, pull back, circle" a usable dial gesture? | §1 |
+| Does a fitted open-hand threshold separate your open hand from a half-open one, and does palm-up trip it? | §4b |
+| Are exclude, delete (with refusal) and export understandable in the headset? | §2, §6b |
 
 **Afterwards:** convert two or three real takes (with Taylor's consent) into a regression fixture, so the synthetic tests are joined by at least one real-hand replay.
