@@ -98,7 +98,7 @@ pub const PRIMARY: [f32; 2] = [0.160, 0.052];
 pub const SECONDARY: [f32; 2] = [0.135, 0.052];
 pub const TERTIARY: [f32; 2] = [0.125, 0.052];
 pub const STOP: [f32; 2] = [0.275, 0.052];
-pub const TILE: [f32; 2] = [0.140, 0.080];
+pub const TILE: [f32; 2] = [0.140, 0.096];
 pub const RAIL: [f32; 2] = [0.054, 0.060];
 pub const SMALL: [f32; 2] = [0.110, 0.042];
 
@@ -161,12 +161,14 @@ impl Surface {
 }
 
 /// Fixed rows on the main surface.
-pub const Y_HEADER: f32 = 0.180;
+pub const Y_HEADER: f32 = 0.174;
 pub const Y_RAIL: f32 = 0.112;
 pub const Y_TITLE: f32 = 0.058;
 pub const Y_TEXT: f32 = 0.026;
 pub const Y_VISUAL: f32 = -0.050;
 pub const Y_ACTIONS: f32 = -0.135;
+/// Gesture tiles fill the visual band and the (empty) action row of step 1.
+pub const Y_TILES: f32 = -0.072;
 /// Action slots (x centre on MAIN): primary, secondary, tertiary; Stop spans B+C.
 pub const SLOT_A: f32 = -0.145;
 pub const SLOT_B: f32 = 0.020;
@@ -211,6 +213,10 @@ pub struct View {
     pub recording: bool,
     pub ranges_pending: bool,
     pub ghost_on: bool,
+    /// a committed revision exists that isn't active yet: Activate becomes the primary
+    pub activate_next: bool,
+    /// HEAD is committed and active for every app: nothing left to do, no primary
+    pub live: bool,
 }
 
 pub const TARGETS: [(&str, &str, &str); 3] = [
@@ -273,7 +279,7 @@ pub fn controls(v: &View) -> Vec<Ctl> {
         },
         Cmd::Inspector,
         Look::Small,
-        MAIN_HALF_W - 0.015 - SMALL[0] / 2.0,
+        MAIN_HALF_W - 0.024 - SMALL[0] / 2.0,
         Y_HEADER,
         SMALL,
     );
@@ -313,7 +319,7 @@ pub fn controls(v: &View) -> Vec<Ctl> {
                         Cmd::SetTarget(t),
                         Look::Tile,
                         -0.155 + 0.155 * i as f32,
-                        Y_VISUAL + 0.004,
+                        Y_TILES,
                         TILE,
                     );
                     c.on = v.target == *t;
@@ -432,11 +438,19 @@ pub fn controls(v: &View) -> Vec<Ctl> {
                 PRIMARY,
             )),
             Step::Activate => {
+                // the primary look follows what is next: commit first, then activate
+                let (commit, activate) = if v.activate_next {
+                    (Look::Secondary, Look::Primary)
+                } else if v.live {
+                    (Look::Secondary, Look::Secondary)
+                } else {
+                    (Look::Primary, Look::Secondary)
+                };
                 out.push(ctl(
                     "Commit",
                     "Commit",
                     Cmd::Commit,
-                    Look::Primary,
+                    commit,
                     SLOT_A,
                     Y_ACTIONS,
                     PRIMARY,
@@ -445,7 +459,7 @@ pub fn controls(v: &View) -> Vec<Ctl> {
                     "Activate (all apps)",
                     "Activate for all apps",
                     Cmd::Activate,
-                    Look::Secondary,
+                    activate,
                     SLOT_B,
                     Y_ACTIONS,
                     SECONDARY,
@@ -612,6 +626,8 @@ mod tests {
                         recording,
                         ranges_pending,
                         ghost_on: false,
+                        activate_next: false,
+                        live: false,
                     });
                 }
             }

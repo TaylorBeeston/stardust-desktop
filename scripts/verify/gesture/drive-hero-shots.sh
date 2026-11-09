@@ -21,9 +21,13 @@ rc=0
   "$H" hands play pinch || rc=1; "$H" press "Stop take" || rc=1
   "$H" press "Confirm labels" || rc=1
   "$H" press "Ghost guidance" || rc=1
-  # hold the hand slightly open and offset so the ghost and the live hand don't coincide
-  "$H" hands play near-miss || rc=1; sleep 0.4
+  # hold the hand slightly open and a few cm off the ghost, so the frame shows lining up
+  # (the old build has no nudge and draws its ghost beside the hand anyway)
+  "$H" hands play near-miss || rc=1
+  [[ $BEFORE == 0 ]] && { "$H" hands nudge 0.008 -0.006 0.01 >/dev/null || rc=1; }
+  sleep 0.6
   "$H" shot hero-ghost-alignment >/dev/null || rc=1
+  "$H" hands home >/dev/null || rc=1
   "$H" press "Rec fit pinch" || rc=1; "$H" hands play pinch || rc=1; "$H" press "Stop take" || rc=1
   "$H" press "Ghost guidance" || rc=1; "$H" press "Ghost guidance" || rc=1
   for k in "fit negative:near-miss" "held-out pinch:pinch" "held-out pinch:pinch" "held-out negative:near-miss"; do

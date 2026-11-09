@@ -26,7 +26,7 @@ use std::collections::HashSet;
 
 /// Where hands are observed: the Gesture Lab's capture stage (`gesture_lab::STAGE_PALM`), so
 /// the lab, this demo and the simulated hand used in verification all watch the same hand.
-const ZONE: [f32; 3] = [0.0, -0.24, -0.42];
+const ZONE: [f32; 3] = [0.0, -0.26, -0.43];
 const PAD: [f32; 3] = [0.66, -0.30, -0.45];
 
 fn log(event: &str, detail: serde_json::Value) {

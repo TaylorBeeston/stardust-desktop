@@ -155,7 +155,7 @@ pub fn generate_meshes() -> std::io::Result<HashMap<String, PathBuf>> {
     put(
         "stage.disc".into(),
         mesh::radial_disc(
-            views::STAGE_R + 0.022,
+            views::STAGE_R + 0.016,
             96,
             &[
                 (0.0, ICE.k(0.16).v(0.55)),

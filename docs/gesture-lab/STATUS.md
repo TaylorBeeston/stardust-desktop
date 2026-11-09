@@ -1,8 +1,101 @@
-# Gesture foundation + calibration lab — status (2026-11-08)
+# Gesture foundation + calibration lab — status (2026-11-09)
 
 Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus-5-5).
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
+
+## Milestone 6 (2026-11-09 morning): make the Gesture Lab beautiful
+
+Brief: `scratch/gesture-foundation-handoff/MILESTONE6-VISUAL-DESIGN-BRIEF.md`. Labels: Measured / Inferred / Guess. Same rules (private test copy only, nothing installed, no restarts, local commits, no pushes). The design note, guidance and iteration log are in [`DESIGN.md`](./DESIGN.md).
+
+### What changed (Measured unless marked)
+- **One step at a time.** A rail of seven pokeable steps (Choose → Record → Test → Review → Fit → Validate → Activate). Each card shows its title, one or two lines of copy, its own visual and one to three buttons.
+  - The step's visual is one of: gesture tiles, take progress + a live meter, take chips, a threshold track + dial, a verdict, or the profile state.
+  - The amber primary button follows what is next.
+  - The raw readout and the rare or destructive buttons moved into an **Inspector**, off by default: two wings turned ±45°.
+- **A capture stage** below the panel: a floor disc with ticks, a faint dome, a hand shadow and a "HAND HERE" mark.
+  - **Shared position:** one constant (`gesture_lab::STAGE_PALM`) places the lab's observer, the sim hand's home and the add-on demo's and examples' zones.
+- **Crafted look** (`crates/gesture-lab/src/ui/`):
+  - **Theme:** 7 named colours, 4 type sizes.
+  - **Meshes:** procedural glTF with baked shading, generated at startup (no assets to license).
+  - **Buttons:** poke buttons with depth, a cap that follows the fingertip in, and a hover rim light.
+  - **Dials:** knurled knobs that turn with the value, with value arcs.
+  - **Hand and ghost:** a tactile live hand with fingertip glow near a control. The pinned, breathing ice ghost warms to amber joint by joint as you line up, with pull lines and an alignment %.
+  - **Celebration:** a ring of light when a fit validates; a halo and stage ripple when a profile activates.
+  - **Sky:** a dim starfield.
+- **Comfort, by the numbers (unit-tested):**
+  - every hit area ≥ 40 mm with ≥ 14 mm gaps in every reachable view (old: 7 mm gaps);
+  - smallest text ≈ 0.74° cap height at 0.46 m (Microsoft's comfortable band);
+  - every text colour ≥ 5.2:1 contrast;
+  - main panel within ±28° azimuth (old: ±62°);
+  - periodic motion ≤ 0.5 Hz.
+- **Renderer findings** that shaped it (details in DESIGN.md "Findings"):
+  1. gluon's 8192-byte message limit silently drops large `Lines`, so line sets are chunked.
+  2. Translucent surfaces wash out text, so solids are opaque.
+  3. Tangent text recedes behind a concave plate, so the panels are flat facets.
+  4. Meshes far from their origin didn't render, so meshes are built around their own centre.
+  5. A `Model` keeps its first resource, so caps are keyed by look.
+6. **OPEN BLOCKER: the private test server sometimes dies while the M6 lab runs** (see "Test-server crashes" below).
+
+### Verification
+**Not yet one clean full run on a single build.** Every drive has passed on M6 builds, but each full run lost something to a test-server crash (see "Test-server crashes"):
+- final1 lost examples (it passed 8/8 when re-run);
+- final2 lost the eye-point hero set;
+- final3 lost one gravity variant and hung in every-control after the sim hand died with the server.
+
+**Selectors updated, not weakened:**
+- **Addressing:** drives address controls by id from the lab's `UI_LAYOUT` log and reveal hidden ones through their home chip (`UI_HOME`). They click only after `UI_READY`, with the same input the drive uses.
+- **Target:** `Target gesture` became `Target: <gesture>`.
+- **Hand path:** the drive now checks navigation presses separately, and switches target before the hold dial.
+- **Ghost check:** it now counts the ghost *alone* in the stage's projected box (sim hand hidden) against the no-ghost baseline: 1,516 / 937 / 802 ghost pixels for personal / faded / generic, and 0 for every no-ghost frame. Before, it counted magenta across the whole frame.
+
+**New drives and tools:**
+- `drive-every-control.sh`: all **32 declared buttons poked by the simulated hand, each pressed exactly once**, and **all 4 dials turned by the hand**, each moving only its own value. No pointer action anywhere.
+- `drive-hero-shots.sh`, `contact-sheet.py`.
+
+**Harness:**
+- **Camera switch:** `GESTURE_CAM` moves the flatscreen camera for legible close-ups; the lab projects its targets from the same point.
+- **Demo switch:** `GESTURE_NO_DEMO=1` keeps the demo out of hero frames.
+- **Clicks:** the dwell before pressing is now 0.3 s, with one logged `RETRY`. One pointer click in about 285 was missed once (Measured), with no reproduction in 8 more targeted cycles.
+  - Inferred cause: molecules grants a press only to a pointer seen hovering in an earlier input update, and the old 0.15 s dwell could fall inside one slow lab update.
+  - The final run logged 0 retries.
+
+### Test-server crashes (OPEN, Measured)
+- **Rate:** the private verify server (stock `2c22107` + the screenshot patch, run from a copy) died **4 times in about 75 lab runs this milestone, against 0 in 112 runs before it.** So the M6 lab's traffic triggers it.
+- **Two signatures:**
+  - `Option::unwrap()` on `None` at the server's `model.rs:800`, i.e. `LOAD_MODEL.send()` found no live receiver. Runs `20261109-090808-3741203` and `…093121-3886673`, both on the lab's first frame.
+  - `memory allocation of 1414130282994335512 bytes failed` (`0x139FFFFFFFFFFF18`; the second time `…FFF8`). Runs `…093821-3923969` (lab start-up) and `…094241-3952264` (mid-poke).
+- **Mesh delay:** meshes now wait for 10 server frames. That is an **untested precaution**, not a fix: two crashes happened with it in place.
+- **Live risk (Inferred):** the same thing could end a live session.
+
+### Frame cost (Measured, real renderer, lavapipe, a hand moving)
+| What | p50 | p99 |
+|---|---|---|
+| Scene build in `reify` (layout, views, hands, ghost) | 0.19 ms | 0.37 ms |
+| `GestureRecognizer::update` | 0.03 ms | 0.07 ms |
+| Whole lab process CPU per frame (incl. asteroids diffing, IPC, tokio) | 0.63–0.83 ms (600-frame windows) | n/a |
+
+- The lab's own work (scene build + recognizer) is well under 1 ms.
+- The whole-process figure is an upper bound, measured on a CPU also running the software renderer.
+- The static sky and stage geometry are sent once (`CachedLines`), and layout logging skips unchanged frames.
+
+### Hero frames
+In the project library at `m6-visual/`:
+- **Eye point:** overview and inspector.
+- **Close-up:** camera 15 cm forward and 8 cm down, for the 1280×720 capture; captions say so.
+- **Contact sheet:** before (left) vs after (right), both at the eye point, like for like.
+
+### Limits (not claimed)
+- **Simulated hands only.** All verification used the SYNTHETIC hand and the flatscreen pointer, so real-hand comfort, legibility in the headset optics, poke feel and whether the ghost helps a person are untested. HEADSET-SESSION.md §1 and §3 now ask exactly these.
+- **Flatscreen frames.** Hero frames come from a 100°-FOV flatscreen camera at 1280×720, far lower pixel density than a headset, so text looks smaller there than it will in the headset (Inferred).
+- **Software renderer.** Everything was rendered with lavapipe, not the NVIDIA GPU, and against a black background, not passthrough.
+- **Sim hand pose.** It now faces forward-left (45°) for legible frames. Recognition is yaw-invariant (Inferred from the features; every drive passed).
+
+### Decisions for Taylor (new; Milestone 4's open decisions are untouched)
+- **Before the headset session:** the test-server crash above. Until it's understood, run the headset session with the Milestone 5 build (`7c89c2b`), or on a session you're willing to lose.
+- **Touch distance:** 0.46 m (Meta's 42–46 cm for direct touch) instead of the brief's 0.5–0.8 m.
+- **Ghost placement:** the ghost is pinned in the stage (you move into it) instead of floating 16 cm beside your hand.
+- **Stage position:** the stage sits below the panel (palm 31° below eye level). Confirm in the headset that it's comfortable for a minute.
 
 ## Milestone 5 (2026-11-09 night): no-headset follow-up
 

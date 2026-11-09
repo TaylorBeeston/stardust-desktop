@@ -382,3 +382,42 @@ impl DialInner {
 pub fn follow(current: f32, target: f32, rate: f32, dt: f32) -> f32 {
     current.lerp(target, 1.0 - (-rate * dt.clamp(0.0, 0.1)).exp())
 }
+
+/// A `Lines` element that only re-sends its lines when `version` changes, so geometry that
+/// never changes is neither rebuilt nor compared point by point every frame.
+#[derive(Clone)]
+pub struct CachedLines {
+    pub version: u64,
+    pub lines: std::sync::Arc<Vec<stardust_xr_fusion::drawable::Line>>,
+}
+impl std::fmt::Debug for CachedLines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedLines")
+            .field("version", &self.version)
+            .field("lines", &self.lines.len())
+            .finish()
+    }
+}
+impl<S: ValidState> CustomElement<S> for CachedLines {
+    type Inner = stardust_xr_fusion::drawable::Lines;
+    type Error = stardust_xr_fusion::Error;
+
+    async fn create_inner(
+        &self,
+        context: &Context,
+        info: CreateInnerInfo,
+    ) -> Result<Self::Inner, Self::Error> {
+        use stardust_xr_fusion::drawable::LinesExt;
+        stardust_xr_fusion::drawable::Lines::new(
+            &context.stardust_client,
+            &info.child_space,
+            self.lines.to_vec(),
+        )
+        .await
+    }
+    fn diff(&self, old: &Self, _context: &Context, inner: &mut Self::Inner) {
+        if self.version != old.version {
+            let _ = inner.set_lines(self.lines.to_vec());
+        }
+    }
+}

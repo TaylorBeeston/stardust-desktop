@@ -157,7 +157,7 @@ fn breath(now: f32, hz: f32) -> f32 {
 }
 
 pub const CAP_LIFT: f32 = 0.008;
-pub const PILL: [f32; 2] = [0.212, 0.024];
+pub const PILL: [f32; 2] = [0.190, 0.024];
 
 /// Mesh name for a control's cap.
 pub fn cap_mesh(look: Look) -> &'static str {
@@ -171,7 +171,6 @@ pub fn cap_mesh(look: Look) -> &'static str {
 
 pub fn build(m: &Model) -> Scene {
     let mut s = Scene::default();
-    stars(&mut s);
     plates(&mut s, m);
     header(&mut s, m);
     rail(&mut s, m);
@@ -194,7 +193,73 @@ pub fn build(m: &Model) -> Scene {
 
 /// A sparse, dim planetarium sky behind the lab (2.2–2.8 m away, never in front of a panel):
 /// depth and mood without detail to read. Deterministic, so it never shimmers.
-fn stars(s: &mut Scene) {
+/// Geometry that never changes (the sky and the stage's ticks, rings and dome): built once
+/// and sent once (`main.rs` keeps it in a versioned element instead of rebuilding and
+/// diffing it every frame).
+pub fn decor() -> Vec<Line> {
+    let mut out = Vec::new();
+    stars(&mut out);
+    let palm = Vec3::from(gesture_lab::STAGE_PALM);
+    let floor = palm - Vec3::Y * STAGE_DROP;
+    for i in 0..72 {
+        let a = i as f32 / 72.0 * std::f32::consts::TAU;
+        let d = Vec3::new(a.cos(), 0.0, a.sin());
+        let major = i % 9 == 0;
+        let (r0, r1) = if major {
+            (STAGE_R - 0.016, STAGE_R + 0.004)
+        } else {
+            (STAGE_R - 0.007, STAGE_R)
+        };
+        let c = if major { ICE.a(0.6) } else { MIST.a(0.35) };
+        out.push(geom::tube(
+            floor + d * r0 + Vec3::Y * 0.001,
+            floor + d * r1 + Vec3::Y * 0.001,
+            0.0007,
+            0.0007,
+            c,
+            c,
+        ));
+    }
+    out.push(geom::arc(
+        floor + Vec3::Y * 0.001,
+        Vec3::X,
+        Vec3::Z,
+        STAGE_R + 0.010,
+        0.0,
+        std::f32::consts::TAU,
+        0.0008,
+        ICE.a(0.35),
+        96,
+    ));
+    out.push(geom::arc(
+        floor + Vec3::Y * 0.001,
+        Vec3::X,
+        Vec3::Z,
+        STAGE_R * 0.45,
+        0.0,
+        std::f32::consts::TAU,
+        0.0006,
+        ICE.a(0.22),
+        64,
+    ));
+    // the dome: two faint latitude rings say "this volume", without walls
+    for (h, k) in [(0.055, 0.86), (0.105, 0.55)] {
+        out.push(geom::arc(
+            floor + Vec3::Y * h,
+            Vec3::X,
+            Vec3::Z,
+            STAGE_R * k,
+            0.0,
+            std::f32::consts::TAU,
+            0.0005,
+            ICE.a(0.16),
+            96,
+        ));
+    }
+    out
+}
+
+fn stars(out: &mut Vec<Line>) {
     let mut seed = 0x9e37_79b9u32;
     let mut rnd = || {
         seed ^= seed << 13;
@@ -216,7 +281,7 @@ fn stars(s: &mut Scene) {
             BONE
         };
         let a = 0.25 + rnd() * 0.45;
-        s.lines.push(geom::dot(d * r, size, -d, 0.001, tone.a(a)));
+        out.push(geom::dot(d * r, size, -d, 0.001, tone.a(a)));
     }
 }
 
@@ -246,6 +311,24 @@ fn plates(s: &mut Scene, m: &Model) {
 
 fn header(s: &mut Scene, m: &Model) {
     let x0 = -MAIN_HALF_W + 0.018;
+    // the mark: thumb (ice) meets index (amber), a pinch in two dots and an arc
+    let mt = MAIN.at(x0 + 0.008, Y_HEADER, 0.003);
+    let mp = |x: f32, y: f32| world(&mt, Vec3::new(x, y, 0.0));
+    s.lines
+        .push(geom::sphere(mp(-0.0028, -0.002), 0.0030, ICE.c(), Vec3::Z));
+    s.lines
+        .push(geom::sphere(mp(0.0030, -0.002), 0.0030, AMBER.c(), Vec3::Z));
+    s.lines.push(geom::poly(
+        &(0..=8)
+            .map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 8.0;
+                mp(-0.0058 * a.cos(), -0.002 + 0.0085 * a.sin())
+            })
+            .collect::<Vec<_>>(),
+        0.0007,
+        MIST.a(0.8),
+    ));
+    let x0 = x0 + 0.020;
     s.text(
         "wordmark",
         "Gesture Lab",
@@ -257,7 +340,7 @@ fn header(s: &mut Scene, m: &Model) {
         YAlign::Center,
     );
     // the safety promise as a calm chip, not a headline
-    let chip_x = -0.008;
+    let chip_x = -0.004;
     let chip_w = PILL[0];
     s.model(
         "chip.status",
@@ -410,6 +493,16 @@ fn card(s: &mut Scene, m: &Model) {
                     tile_face(s, c, t);
                 }
             }
+            s.text(
+                "choose.next",
+                "Then poke Record on the rail to start",
+                CAPTION,
+                MIST,
+                1.0,
+                on(MAIN, 0.0, Y_ACTIONS - 0.012, 0.001),
+                XAlign::Center,
+                YAlign::Center,
+            );
         }
         Step::Record | Step::Test => {
             progress(s, m, step == Step::Test);
@@ -448,7 +541,7 @@ fn recording_badge(s: &mut Scene, m: &Model, what: &str, obs: u64) {
     );
     s.text(
         "rec.obs",
-        format!("{obs} frames · press Stop take when done"),
+        format!("{}+ samples · press Stop take when done", obs / 50 * 50),
         CAPTION,
         MIST,
         1.0,
@@ -514,7 +607,7 @@ fn tile_face(s: &mut Scene, c: &Ctl, target: &str) {
     let tone = if c.on { AMBER } else { MIST };
     glyph(
         target,
-        &c.surface.at(c.x, c.y + 0.016, lift),
+        &c.surface.at(c.x, c.y + 0.022, lift),
         tone.c(),
         &mut s.lines,
     );
@@ -529,7 +622,7 @@ fn tile_face(s: &mut Scene, c: &Ctl, target: &str) {
         CAPTION,
         MIST,
         1.0,
-        c.surface.at(c.x, c.y - 0.027, lift),
+        c.surface.at(c.x, c.y - 0.031, lift),
         XAlign::Center,
         YAlign::Center,
     );
@@ -1021,7 +1114,7 @@ fn fit_track(s: &mut Scene, m: &Model) {
     track(s, "fit", &g, -0.205, x1, Y_VISUAL - 0.004, None, &marks);
     let note = match m.fit {
         Some(FitOutcome::Candidate { changed, .. }) if !changed.is_empty() => {
-            "● your takes   ○ near-misses   · candidate from Fit".to_string()
+            "amber dots: your takes · rose rings: near-misses · thresholds from Fit".to_string()
         }
         Some(FitOutcome::Candidate { .. }) => "Fit kept the current thresholds".into(),
         Some(FitOutcome::InsufficientEvidence { reasons, .. }) => format!(
@@ -1030,7 +1123,7 @@ fn fit_track(s: &mut Scene, m: &Model) {
         ),
         Some(FitOutcome::ConflictingIntents { .. }) => "Takes conflict: review the labels".into(),
         Some(FitOutcome::Unobservable { .. }) => "Some takes had no usable hand data".into(),
-        None => "● your takes   ○ near-misses".into(),
+        None => "amber dots: your takes · rose rings: near-misses".into(),
     };
     s.text(
         "fit.note",
@@ -1222,7 +1315,7 @@ fn button(s: &mut Scene, m: &Model, c: &Ctl) {
         c.surface.at(c.x, c.y, 0.0012),
     );
     s.model(
-        format!("cap.{}", c.id),
+        format!("cap.{}.{:?}", c.id, c.look),
         cap_mesh(c.look),
         c.size,
         c.surface.at(c.x, c.y, lift),
@@ -1429,61 +1522,6 @@ fn stage(s: &mut Scene, hand: bool) {
         [0.0; 2],
         Transform::from_translation((floor + Vec3::Y * 0.002).to_array()),
     );
-    for i in 0..72 {
-        let a = i as f32 / 72.0 * std::f32::consts::TAU;
-        let d = Vec3::new(a.cos(), 0.0, a.sin());
-        let major = i % 9 == 0;
-        let (r0, r1) = if major {
-            (STAGE_R - 0.016, STAGE_R + 0.004)
-        } else {
-            (STAGE_R - 0.007, STAGE_R)
-        };
-        let c = if major { ICE.a(0.6) } else { MIST.a(0.35) };
-        s.lines.push(geom::tube(
-            floor + d * r0 + Vec3::Y * 0.001,
-            floor + d * r1 + Vec3::Y * 0.001,
-            0.0007,
-            0.0007,
-            c,
-            c,
-        ));
-    }
-    s.lines.push(geom::arc(
-        floor + Vec3::Y * 0.001,
-        Vec3::X,
-        Vec3::Z,
-        STAGE_R + 0.010,
-        0.0,
-        std::f32::consts::TAU,
-        0.0008,
-        ICE.a(0.35),
-        96,
-    ));
-    s.lines.push(geom::arc(
-        floor + Vec3::Y * 0.001,
-        Vec3::X,
-        Vec3::Z,
-        STAGE_R * 0.45,
-        0.0,
-        std::f32::consts::TAU,
-        0.0006,
-        ICE.a(0.22),
-        64,
-    ));
-    // the dome: two faint latitude rings say "this volume", without walls
-    for (h, k) in [(0.055, 0.86), (0.105, 0.55)] {
-        s.lines.push(geom::arc(
-            floor + Vec3::Y * h,
-            Vec3::X,
-            Vec3::Z,
-            STAGE_R * k,
-            0.0,
-            std::f32::consts::TAU,
-            0.0005,
-            ICE.a(0.16),
-            96,
-        ));
-    }
     if !hand {
         let far = floor + Vec3::new(0.0, 0.004, -(STAGE_R + 0.022));
         s.text(
@@ -1517,7 +1555,7 @@ pub fn shadow(palm: Vec3) -> Option<(f32, Transform)> {
     })
 }
 pub const STAGE_R: f32 = 0.115;
-pub const STAGE_DROP: f32 = 0.10;
+pub const STAGE_DROP: f32 = 0.09;
 
 fn celebration(s: &mut Scene, t: f32, big: bool) {
     let dur = 1.6;
@@ -1528,14 +1566,26 @@ fn celebration(s: &mut Scene, t: f32, big: bool) {
     // eases out as it grows; holds its light for most of its life, then lets go
     let ease = 1.0 - (1.0 - k).powi(3);
     let fade = 1.0 - k.powi(3);
-    // around the verdict badge on the panel
-    let c = MAIN.at(-0.195, Y_VISUAL, 0.004);
-    let r = 0.026 + 0.10 * ease;
-    s.live.push(ring(
-        rounded_rect(&c, r * 2.0, r * 2.0, r, 0.0),
-        0.0012,
-        ICE.a(0.7 * fade),
-    ));
+    // validation: around the verdict badge; activation: around the button that did it
+    let (c, r) = if big {
+        (MAIN.at(SLOT_B, Y_ACTIONS, CAP_LIFT), 0.0)
+    } else {
+        (MAIN.at(-0.195, Y_VISUAL, 0.004), 0.026 + 0.022 * ease)
+    };
+    if big {
+        let (w, h) = (SECONDARY[0] + 0.03 * ease, SECONDARY[1] + 0.03 * ease);
+        s.live.push(ring(
+            rounded_rect(&c, w, h, h / 2.0, 0.0),
+            0.0012,
+            AMBER.a(0.8 * fade),
+        ));
+    } else {
+        s.live.push(ring(
+            rounded_rect(&c, r * 2.0, r * 2.0, r, 0.0),
+            0.0012,
+            ICE.a(0.7 * fade),
+        ));
+    }
     if big {
         // and a ripple across the stage floor: the profile now reaches every app
         let floor = Vec3::from(gesture_lab::STAGE_PALM) - Vec3::Y * (STAGE_DROP - 0.002);
@@ -1551,21 +1601,21 @@ fn celebration(s: &mut Scene, t: f32, big: bool) {
             96,
         ));
     }
-    for i in 0..10 {
+    for i in 0..(if big { 0 } else { 10 }) {
         let a = i as f32 / 10.0 * std::f32::consts::TAU + 0.3;
         let p0 = world(
             &c,
             Vec3::new(
-                a.cos() * (0.03 + 0.07 * ease),
-                a.sin() * (0.03 + 0.07 * ease) + 0.02 * ease,
+                a.cos() * (0.03 + 0.016 * ease),
+                a.sin() * (0.03 + 0.016 * ease) + 0.006 * ease,
                 0.0,
             ),
         );
         let p1 = world(
             &c,
             Vec3::new(
-                a.cos() * (0.036 + 0.07 * ease),
-                a.sin() * (0.036 + 0.07 * ease) + 0.02 * ease,
+                a.cos() * (0.036 + 0.016 * ease),
+                a.sin() * (0.036 + 0.016 * ease) + 0.006 * ease,
                 0.0,
             ),
         );
@@ -1759,11 +1809,12 @@ pub fn ghost(
         }
     }
     for i in 0..26 {
-        let r = if TIPS.contains(&i) { 0.0085 } else { 0.0070 };
+        // joints barely wider than the bones: one soft silhouette, not a string of beads
+        let r = if TIPS.contains(&i) { 0.0064 } else { 0.0054 };
         out.push(geom::sphere(
             gp(i),
             r,
-            tone(i).a((a * 1.6).min(0.9)),
+            tone(i).a((a * 1.3).min(0.85)),
             Vec3::Y,
         ));
     }

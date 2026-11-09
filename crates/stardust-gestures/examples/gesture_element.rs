@@ -17,7 +17,7 @@ use stardust_xr_asteroids::{
 
 /// Where the gesture sphere sits (client-root metres): in front of you, below eye level,
 /// where a resting hand is (the Gesture Lab's capture stage uses the same spot).
-const AT: [f32; 3] = [0.0, -0.24, -0.42];
+const AT: [f32; 3] = [0.0, -0.26, -0.43];
 
 #[derive(Default, Serialize, Deserialize)]
 struct PinchCounter {

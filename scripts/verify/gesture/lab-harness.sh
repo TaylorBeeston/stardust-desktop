@@ -331,7 +331,10 @@ win() { xd search --name 'Stardust' 2>/dev/null | head -1; }
 
 cmd_click() {
   local w; w=$(win); [[ -n "$w" ]] || die "no Stardust window on private display"
-  xd mousemove "$1" "$2"; sleep 0.15
+  # dwell before pressing: molecules only grants a press to a pointer it saw hovering in an
+  # earlier input update than the press (MultiAction), so a press too soon after arriving
+  # can be ignored when the client batches a slow frame
+  xd mousemove "$1" "$2"; sleep 0.3
   xd mousedown 1; sleep 0.25; xd mouseup 1; sleep 0.3
   echo "$(date -Iseconds) click $1 $2" >> "$(evid_dir)/actions.log"; echo "click $1 $2"
 }
@@ -428,6 +431,13 @@ press_shown() {
   local n0; n0=$(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true)
   cmd_click "$x" "$y" >/dev/null
   for _ in $(seq 1 30); do [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] && break; sleep 0.1; done
+  if [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -eq $n0 ]]; then
+    # one visible retry: logged as RETRY so a missed click is never silent
+    echo "$(date -Iseconds) RETRY press \"$1\" at $x,$y (no UI_PRESSED after 3 s)" >> "$(evid_dir)/actions.log"
+    log "RETRY press \"$1\" (no UI_PRESSED after 3 s)"
+    cmd_click "$x" "$y" >/dev/null
+    for _ in $(seq 1 30); do [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] && break; sleep 0.1; done
+  fi
   [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] || die "press \"$1\" at $x,$y produced no UI_PRESSED"
   local got; got=$(grep 'UI_PRESSED' "$(run_dir)/logs/lab.log" | tail -1 | sed 's/.*UI_PRESSED //' || true)
   echo "$(date -Iseconds) press \"$1\" at $x,$y -> $got" >> "$(evid_dir)/actions.log"
@@ -510,8 +520,10 @@ cmd_hand_turn() {
 cmd_hands() {
   local run; run=$(run_dir)
   [[ -p "$run/hands.fifo" ]] || die "sim-hands fifo missing"
+  # a FIFO write blocks forever once its reader is gone: check, then bound the write
+  owned_alive hands || die "sim hands died (is the server still up? see $run/logs/server.log)"
   local n0; n0=$(grep -c 'SCRIPT_DONE' "$run/logs/hands.log" || true)
-  echo "$*" > "$run/hands.fifo"
+  timeout 5 bash -c 'printf "%s\n" "$1" > "$2"' _ "$*" "$run/hands.fifo" || die "sim hands did not read the command within 5 s"
   for _ in $(seq 1 600); do
     [[ $(grep -c 'SCRIPT_DONE' "$run/logs/hands.log" || true) -gt $n0 ]] && break
     owned_alive hands || die "sim hands died"

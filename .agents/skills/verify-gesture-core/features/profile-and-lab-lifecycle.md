@@ -17,7 +17,8 @@ Profiles validate instead of silently fixing; the lab domain keeps raw takes imm
 - `activation`: activation during held pinch cancels and needs fresh release.
 - `viewed-takes`: held-out takes viewed for another candidate are excluded (lifecycle test).
 - `declared-source`: a SYNTHETIC-declared take is unsupported for a source that declares otherwise.
-- `ghost-guidance`: fade schedule; personal ghost needs a confirmed natural take and is the person's own unwarped joints; rigid placement; generic ghost labelled and scaled; held-out takes cue-free; fit reports assisted counts.
+- `take-cards` / `set-target` (milestone 6): `CalibrationSession::take_cards` is the structured form of the review rows (same source; the text rows are unchanged), and `set_target` chooses a target directly; choosing the current target changes nothing. Test: `core-verify.sh take_cards_mirror` (`take_cards_mirror_the_review_rows_and_set_target_is_idempotent`).
+- `ghost-guidance`: fade schedule; personal ghost needs a confirmed natural take and is the person's own unwarped joints; rigid placement pinned on the capture stage (`guidance::place(&g, STAGE_PALM)` puts the ghost's palm on the anchor; milestone 6, previously 16 cm beside the live hand); generic ghost labelled and scaled; held-out takes cue-free; fit reports assisted counts.
 - `palm-up-fit`: sustained alignment over the hold window; bounded fit; conflicts reported; per-gesture validation; unvalidatable parameter changes block.
 - `time-ranges`: typed suggestions, trim + confirm, episode validation with latency, take-level duplicates without ranges, range-segment fit.
 - `open-hand-fit`: `fit::fit_open_hand` from peak fingertip spread (bounded, clearance-maximising); `replay::pose_activations` counts open-hand latch rising edges; `open_hand` is in `VALIDATABLE`, and `pose.open_hand.*` changes require open-hand held-out data.

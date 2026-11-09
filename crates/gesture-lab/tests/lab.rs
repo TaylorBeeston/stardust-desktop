@@ -1268,3 +1268,50 @@ fn takes_can_be_excluded_deleted_when_unused_and_exported_verified() {
     std::fs::write(&inputs, orig).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn take_cards_mirror_the_review_rows_and_set_target_is_idempotent() {
+    use gesture_lab::session::LabelState;
+    let dir = tmp("cards");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    f.take(&mut s, TakeKind::FitNegative, "near-miss");
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
+    let cards = s.take_cards();
+    let rows = s.review();
+    assert_eq!(cards.len(), 3);
+    assert_eq!(rows.len(), 3);
+    // newest first, same ids as the text rows
+    for (c, r) in cards.iter().zip(&rows) {
+        assert!(r.starts_with(&c.id), "{r} vs {}", c.id);
+    }
+    assert!(cards[0].held_out && !cards[0].negative() && cards[0].gesture == "index_pinch");
+    assert!(!cards[1].held_out && cards[1].negative());
+    assert!(cards.iter().all(|c| c.label == LabelState::Unconfirmed));
+    let gap = cards[2].value.expect("the natural pinch has a min gap");
+    assert!(gap < 0.02, "pinch min gap {gap}");
+    s.confirm_labels();
+    assert!(
+        s.take_cards()
+            .iter()
+            .all(|c| c.label == LabelState::Confirmed)
+    );
+    s.exclude_last("fumbled");
+    assert_eq!(s.take_cards()[0].label, LabelState::Excluded);
+    assert!(!s.take_cards()[0].counts());
+    // choosing a target directly; choosing it again changes nothing (the ghost stays)
+    s.cycle_guidance();
+    let mode = s.guidance().mode;
+    assert_ne!(mode, gesture_lab::guidance::GuidanceMode::Off);
+    s.set_target("index_pinch");
+    assert_eq!(s.guidance().mode, mode, "same target keeps guidance");
+    s.set_target("palm_up_hold");
+    assert_eq!(s.target(), "palm_up_hold");
+    assert_eq!(
+        s.guidance().mode,
+        gesture_lab::guidance::GuidanceMode::Off,
+        "a new target resets guidance like cycling did"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

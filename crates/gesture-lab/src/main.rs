@@ -91,10 +91,7 @@ fn clip_lines(text: String, max: usize) -> String {
         return text;
     }
     let mut out: Vec<&str> = text.lines().take(max - 1).collect();
-    let note = format!(
-        "… {} more line(s) — run `gesture-lab inspect` for everything",
-        n - (max - 1)
-    );
+    let note = format!("… {} more line(s): `gesture-lab inspect`", n - (max - 1));
     out.push(&note);
     out.join("\n")
 }
@@ -169,12 +166,15 @@ struct UiState {
     last_frame: Option<Instant>,
     celebrate: Option<(f32, bool)>,
     layout_sig: String,
+    layout_last: Option<(View, Vec<layout::Ctl>)>,
     layout_seq: u64,
     meshes: HashMap<String, PathBuf>,
     cam: Vec3,
     /// lab-side cost per frame: scene build in reify (ns)
     reify_ns: Vec<u64>,
     cpu_mark: Option<(u64, u64)>,
+    /// frames seen from the server; meshes are placed only after a few (see reify)
+    server_frames: u64,
 }
 
 struct Runtime {
@@ -223,6 +223,14 @@ impl Runtime {
             recording: self.session.recording().is_some(),
             ranges_pending: self.session.pending_ranges().is_some(),
             ghost_on: self.session.guidance().mode != gesture_lab::guidance::GuidanceMode::Off,
+            activate_next: {
+                let head = self.session.store().head().unwrap_or(0);
+                head > 0 && self.session.store().active().map(|a| a.revision) != Some(head)
+            },
+            live: {
+                let head = self.session.store().head().unwrap_or(0);
+                head > 0 && self.session.store().active().map(|a| a.revision) == Some(head)
+            },
         }
     }
     /// Which steps are done, and the first one that isn't.
@@ -879,6 +887,16 @@ fn build_frame(rt: &mut Runtime) -> Frame {
 /// One line per layout change: which controls exist and where (screen pixels for pointer
 /// drives, client-root metres + yaw for the simulated hand). Drives read the latest one.
 fn log_layout(rt: &mut Runtime, view: &View, controls: &[layout::Ctl]) {
+    // cheap change test first: only serialize when the shown controls actually changed
+    if rt
+        .ui
+        .layout_last
+        .as_ref()
+        .is_some_and(|(v, c)| v == view && c.as_slice() == controls)
+    {
+        return;
+    }
+    rt.ui.layout_last = Some((view.clone(), controls.to_vec()));
     let screen = rt.ui.cam;
     let mut items = Vec::new();
     for c in controls {
@@ -909,7 +927,17 @@ impl Reify for Lab {
     ) -> impl Element<Self> {
         let t0 = Instant::now();
         let (frame, meshes) = self
-            .with(|rt| (build_frame(rt), rt.ui.meshes.clone()))
+            .with(|rt| {
+                // Meshes wait for a few server frames: creating ~50 models in the client's
+                // first moments crashed the test server once (`Option::unwrap()` on `None` in
+                // its model.rs, Measured 2026-11-09; Inferred: its model loader was not ready).
+                let meshes = if rt.ui.server_frames > 10 {
+                    rt.ui.meshes.clone()
+                } else {
+                    HashMap::new()
+                };
+                (build_frame(rt), meshes)
+            })
             .unwrap_or_else(|| {
                 (
                     Frame {
@@ -1022,8 +1050,29 @@ impl Reify for Lab {
                 .component(HandObserver)
                 .build(),
             );
+        // sky + stage decor: built once, sent once (chunked under the IPC limit)
+        static DECOR: std::sync::OnceLock<
+            Vec<std::sync::Arc<Vec<stardust_xr_fusion::drawable::Line>>>,
+        > = std::sync::OnceLock::new();
+        let decor = DECOR.get_or_init(|| {
+            ui::geom::chunks(views::decor())
+                .into_iter()
+                .map(std::sync::Arc::new)
+                .collect()
+        });
+        let decor_els = decor.iter().enumerate().map(|(i, c)| {
+            (
+                i,
+                ui::elements::CachedLines {
+                    version: 1,
+                    lines: c.clone(),
+                }
+                .build(),
+            )
+        });
         let root = SpatialEl::default()
             .build()
+            .stable_children(decor_els)
             .stable_children(model_els)
             .stable_children(line_els)
             .stable_children(text_els)
@@ -1131,11 +1180,13 @@ impl ClientState for Lab {
                 last_frame: None,
                 celebrate: None,
                 layout_sig: String::new(),
+                layout_last: None,
                 layout_seq: 0,
                 meshes,
                 cam: layout::camera(),
                 reify_ns: Vec::with_capacity(600),
                 cpu_mark: None,
+                server_frames: 0,
             },
         };
         // resume where the person left off: the first step that isn't done yet
@@ -1147,6 +1198,7 @@ impl ClientState for Lab {
     }
     fn on_frame(&mut self, _context: &Context, _info: &FrameInfo) {
         let ready = self.with_mut(|rt| {
+            rt.ui.server_frames += 1;
             let now = Instant::now();
             let dt = rt.ui.last_frame.map(|l| (now - l).as_secs_f32()).unwrap_or(0.0);
             rt.ui.last_frame = Some(now);

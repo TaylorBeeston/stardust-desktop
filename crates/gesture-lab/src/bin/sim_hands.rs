@@ -11,6 +11,7 @@
 //!
 //! Commands arrive one per line on the FIFO named by `GESTURE_SIM_FIFO`:
 //!   play `<script>` (see `gesture_lab::script::NAMES`)    hide | show    side left|right
+//!   nudge `<dx> <dy> <dz>`  hold the hand that far from home (until `home`)
 //!   route `<metres>`    home (back to the observation zone)
 //!   poke `<x> <y> <z> [yaw°]`  index tip pokes a TouchPlane (button) at that point; the plane
 //!                       faces +Z turned by `yaw` about +Y (the lab's curved panels)
@@ -283,6 +284,20 @@ fn command(state: &Mutex<SimState>, line: &str) {
             }
             _ => info!("SCRIPT_DONE {line} error=bad-route"),
         },
+        (Some("nudge"), Some(first)) => {
+            // hold the hand `dx dy dz` metres from its home (a pose off the ghost, for frames)
+            let v: Vec<f32> = std::iter::once(first)
+                .chain(parts.by_ref())
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            if let [dx, dy, dz] = v[..] {
+                s.moving = None;
+                s.offset = [dx, dy, dz];
+                info!("SCRIPT_DONE nudge frames=0");
+            } else {
+                info!("SCRIPT_DONE {line} error=bad-nudge");
+            }
+        }
         (Some("home"), _) => {
             s.moving = None;
             s.offset = [0.0; 3];
