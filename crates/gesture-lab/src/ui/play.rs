@@ -18,6 +18,8 @@ pub const GRAB_R: f32 = 0.045;
 pub const PUSH_R: f32 = 0.17;
 pub const RING_R: f32 = 0.034;
 pub const HOLD_GOAL_MS: f32 = 2000.0;
+/// how long an opening waits before it pushes (palm-up may still be engaging)
+pub const PUSH_DELAY: f32 = 0.3;
 /// the light floats this far above the palm
 pub const ORB_DY: f32 = 0.055;
 const H: f32 = 1.0 / 120.0;
@@ -91,6 +93,8 @@ pub struct Playground {
     /// recent effects: (when, where, what)
     pub flashes: Vec<(f32, Vec3, Flash)>,
     done_logged: bool,
+    /// an opening seen, its push wave due at this time unless the palm comes up first
+    push_at: Option<f32>,
 }
 
 impl Default for Playground {
@@ -126,6 +130,7 @@ impl Default for Playground {
             last_t: None,
             flashes: Vec::new(),
             done_logged: false,
+            push_at: None,
         }
     }
 }
@@ -152,7 +157,10 @@ impl Playground {
 
     /// Advance to `now` (seconds) with this frame's hand.
     pub fn step(&mut self, now: f32, hand: Option<HandIn>) {
-        let dt = self.last_t.map_or(0.0, |t| (now - t).clamp(0.0, 0.1));
+        // wall time since the last frame: the hold timer uses it as is (a slow frame still
+        // took that long); the physics clamps it so one stall can't tunnel blocks
+        let wall = self.last_t.map_or(0.0, |t| (now - t).clamp(0.0, 0.5));
+        let dt = wall.min(0.1);
         self.last_t = Some(now);
         self.flashes.retain(|(t, _, _)| now - t < 1.2);
         let (pinch, up, open) =
@@ -218,7 +226,7 @@ impl Playground {
             event("light_on", serde_json::json!({}));
         }
         if up && let Some(h) = hand {
-            self.hold_ms += dt * 1000.0;
+            self.hold_ms += wall * 1000.0;
             let before = self.best_hold_ms;
             self.best_hold_ms = self.best_hold_ms.max(self.hold_ms);
             self.orb = Some(h.palm + Vec3::Y * ORB_DY);
@@ -241,14 +249,24 @@ impl Playground {
             self.orb = None;
         }
 
-        // open hand: a push wave from the palm on the rising edge, palm NOT up (a palm-up
-        // hold spreads the fingers too; Taylor's real palm-up takes reach 128 mm of spread)
-        if open && !was_open && up {
+        // open hand: a push wave from the palm, palm NOT up. A palm-up hold spreads the
+        // fingers too (Taylor's real palm-up takes reach 128 mm of spread), and the fingers
+        // usually spread before the palm-up latch engages, so the wave waits up to PUSH_DELAY
+        // after the opening and is dropped if the palm comes up meanwhile.
+        if open && !was_open {
+            self.push_at = Some(now + PUSH_DELAY);
+        }
+        if self.push_at.is_some() && up {
+            self.push_at = None;
             event("push_skipped", serde_json::json!({"why": "palm up"}));
         }
-        if open && !was_open && !up {
+        // due, or the hand already closed again (a quick flick still pushes)
+        if let Some(t) = self.push_at
+            && (now >= t || !open)
+            && let Some(h) = hand
+        {
+            self.push_at = None;
             self.opens += 1;
-            let h = hand.expect("open implies a hand");
             let mut moved = 0;
             for (i, b) in self.blocks.iter_mut().enumerate() {
                 if Some(i) == self.held || b.gone_at.is_some() {
@@ -490,6 +508,30 @@ mod tests {
         // and they come back
         run(&mut p, 10.0, 1.5, |_| None);
         assert!(p.blocks.iter().all(|b| b.gone_at.is_none()));
+    }
+
+    #[test]
+    fn fingers_spreading_just_before_palm_up_engages_do_not_push() {
+        // the hand opens 0.15 s before the palm-up latch comes on (turning the palm up)
+        let mut p = Playground::default();
+        let palm = Vec3::from(gesture_lab::STAGE_PALM);
+        let t = run(&mut p, 0.0, 0.2, |_| hand(palm, palm, false, false, false));
+        let t = run(&mut p, t, 0.15, |_| hand(palm, palm, false, false, true));
+        run(&mut p, t, 1.0, |_| hand(palm, palm, false, true, true));
+        assert_eq!((p.opens, p.pushed), (0, 0));
+    }
+
+    #[test]
+    fn a_slow_frame_rate_still_counts_the_whole_hold() {
+        // 7 fps (Measured on a loaded host): 2.2 s of palm-up must count as 2.2 s
+        let mut p = Playground::default();
+        let palm = Vec3::from(gesture_lab::STAGE_PALM);
+        let mut t = 0.0;
+        while t < 2.2 {
+            p.step(t, hand(palm, palm, false, true, false));
+            t += 1.0 / 7.0;
+        }
+        assert!(p.best_hold_ms >= HOLD_GOAL_MS, "{}", p.best_hold_ms);
     }
 
     #[test]
