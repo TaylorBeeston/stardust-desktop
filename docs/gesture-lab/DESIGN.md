@@ -1,11 +1,118 @@
 # Gesture Lab: visual design
 
-Milestone 6. This note was written before the redesign code and updated as the renders came back.
+Milestones 6 and 7. This note was written before the redesign code and updated as the renders came back.
 - **Measured:** read from a render, a log or a computation.
 - **Inferred:** deduced from that.
 - **Guess:** taste, or a proposal.
 
-The hero frames and the before/after contact sheet are in the project library under `m6-visual/`.
+The hero frames and the before/after contact sheets are in the project library under `m6-visual/` and `m7-flow/`.
+
+## Milestone 7: the guided flow, the demo ghost and the playground
+
+Taylor used the milestone-6 lab in the headset on 2026-11-09 (session data in
+`~/gesture-lab-headset-20261109/`; a copy was analysed, never the original). He loved the
+look, so the art direction below is unchanged. What did not work was the flow:
+- the open hand was confusing;
+- Review made no sense;
+- Fit was not live;
+- Validate felt unnecessary;
+- Commit and Activate should be one thing;
+- he did not know how to close the lab or try his gestures.
+
+His session log shows the same things (Measured, from the copy):
+- He passed through Review in 1–3 s every time, five times out of five.
+- For pinch he pressed Activate without Commit, which re-activated the palm-up revision 1.
+- One open-hand attempt stalled for 76 s.
+- On the second open-hand attempt he skipped Fit, and Validate "passed" without the open hand ever being fitted.
+- Validation spoke jargon: "1 duplicate completions", "need ≥1 held-out negative".
+
+### The flow: Pick → Teach → Try → Save → Play
+
+| Old (7 steps) | New (5 steps) | Why |
+|---|---|---|
+| Choose | **Pick** | The same tiles. Each one now says whether the gesture is `default` or `tuned · rev N`. A **demo ghost** (a real recorded hand) plays the motion on the stage, and a caption says it in words. |
+| Record + Test | **Teach** | One place to record. Whether a take is used to *fit* or kept back to *check* is decided by the lab when the take starts (fit first, then checks, then alternating). The person only chooses "example" or "near-miss". |
+| Review | folded into **Teach** | Each take becomes a chip with a live verdict: `recognised`, `missed`, `ignored, good`, `would trigger`, `odd one out`, `tracking dropped`, or `kept for the Save check`. Labels are confirmed by recording intent (the annotation says so). Odd or missed fit takes say "poke to discard". One poke discards, with no confirm step. |
+| Fit | automatic, shown in **Try** | After 2 examples and 1 near-miss the lab fits, and re-fits after every take. Try shows your live hand on the band, the draft recognising it ("caught 3 pinches", with a flash), and a dial to nudge it. |
+| Validate | inside **Save** | Runs silently. It only speaks on failure, in plain words, with one fix button. |
+| Commit + Activate | **Save** | One poke: validate on the check takes, then commit, then activate for every app. The old safety stays underneath: the held-out split, the validated hash, the store's revisions and Undo. |
+| (none) | **Play** | A physics playground that needs each gesture. |
+| (none) | **Done** (header) | "All done?" lists each gesture's status and says where to go next: close the lab, then open an app (the stardust-gestures demo counts them). **Close the lab** exits the process. |
+
+Inferred: five steps fit the rail with room to spare, and every step's card has 1–2 buttons.
+The expert pipeline is unchanged and keeps its ids in the Inspector:
+- Rec fit/held-out, Confirm, Exclude, Fit, Validate, Commit, Activate, Undo;
+- ghost, ranges, export, delete.
+
+Drives and power users keep it, and nobody has to see it.
+
+**Auto-fit and the pin rule (decision for Taylor).**
+- Auto-fit runs after every Teach take *unless the band is pinned*.
+- Turning a Try dial pins it ("manual: your nudge is kept until Re-fit"), and new takes no longer move it.
+- "Re-fit from takes" unpins it.
+- Alternative: let new takes always win, at the cost of silently discarding the person's nudge. Guess: pinning is less surprising.
+
+**Check takes (decision for Taylor).**
+- A check take shows as a chip ("kept for the Save check") but gets no verdict, so tuning against it stays blind.
+- It can't be discarded unless tracking dropped out (more than 25 % unknown), so it can't be cherry-picked.
+- A failed Save *retires* its check takes: they were seen, so they no longer count as fresh.
+- So every fix button returns to Teach. "Make it stricter" or "Make it looser" also moves the band half a hysteresis width, pinned.
+- The next Save asks for 2 fresh checks and a near-miss, in words.
+
+**Save's words (Measured, from Taylor's real data through `tests/real_data.rs`).**
+- On his pinch and palm-up sessions, Save refuses with "need fresh check takes: 2 more … and 1 more near-miss", where the old flow had passed silently after a rubber-stamped review.
+- On his open hand it refuses with "Your open hand and your other poses look the same to the lab…".
+
+### The demo ghost
+
+- **The clips:** three short loops in `crates/gesture-lab/assets/demo/` (20–42 KB each), derived from one of Taylor's real takes per gesture:
+  - pinch: take-0008;
+  - palm-up: take-0001, chosen because it shows the turn from palm-sideways to palm-up;
+  - open hand: take-0017, 158 mm thumb–little spread.
+- **What they keep:** joint positions *relative to the palm only*; no position in the room, no timestamps, ids or device fields. Each clip is yaw-normalised so the fingers point away from you, resampled to 20 fps, rounded to 0.1 mm, and loop-blended over 0.4 s.
+- **Tests:** unit tests check each clip really shows its gesture (pinch tips under 12 mm, spread over 130 mm, palm normal over 0.8 up), loops seamlessly, and stays hand-sized.
+- **Where it plays:** on the left half of the stage, so your own hand at the centre stays clear of it. It shows on Pick and Teach; it's hidden while recording and while the line-up ghost is shown.
+- **Style:** the same ice silhouette as the ghost, brighter, with the label "watch: <gesture> (a real recorded hand)".
+- **Proof:** the log line `UI_DEMO "<gesture>" on|off` and the stage pixel check in `drive-guided-flow.sh`.
+
+### The playground (Play)
+
+The stage becomes a small physics space, and it uses the **active (saved) profile**, so you play with what you just tuned:
+- **Pinch:** grab a block (within 4.5 cm of the thumb–index midpoint), carry or throw it, and let go. A block that lands in the amber ring scores a toss.
+- **Palm up:** a light appears above your palm while palm-up holds. A progress arc fills toward 2 s.
+- **Open hand (palm not up):** sends a push wave from your palm. Blocks it knocks off the stage count as pushed. A palm-up hold spreads the fingers too: Taylor's palm-up takes reach 128 mm of spread, so a wave while the palm is up would be a false push (Inferred).
+
+How it's built and what it shows:
+- 120 Hz fixed steps, gravity, a floor only on the stage disc, and position-only block separation. Blocks respawn at home 0.9 s after leaving the stage or scoring.
+- The panel lists the three challenges with a check, a count per gesture and a score. Toss, push and light each flash.
+- Measured with the simulated hand: three carried tosses, a 2.6 s light, and one wave that pushed 5 blocks off. The scene build (which includes the physics) had p50 ≈ 0.18 ms while playing.
+
+### Findings this milestone
+
+- **Text renders white in the flatscreen captures (Measured):**
+  - pixel samples of amber, ice and mist labels are all neutral white or grey;
+  - the colour is passed (`Text::color`), and the server puts it in the vertex colours;
+  - it was true at M6 too (the "Failed" verdict renders white).
+  - The design never relies on text colour alone: glyph + word + stroke colour carry the meaning.
+  - Whether the headset shows the colours is a headset check (HEADSET-SESSION §1).
+- **A missed poke under host load (Measured, at load ≈ 40):** the simulated poke held 200 ms at depth, about 2 frames at the ~10 fps the sim reached. The lab saw hover but no press. The sim poke now holds 500 ms, and `hand-press` retries once, logged as `RETRY`. Real hands at 72–90 Hz are not affected (Inferred).
+- **A too-loose band can also miss a pinch on a loaded host (Measured):** recorded pinch takes had only about 2 samples under the band at about 20 Hz. Save then offered "Make it looser". The hero drive presses whichever fix Save offers.
+- **The starter open-hand band holds the sim's relaxed hand latched (Measured):**
+  - the band is enter 80 mm / exit 70 mm, and the sim's relaxed spread is 75 mm, so after one opening the latch never re-arms;
+  - Taylor's own near-miss takes reach 121 mm and his palm-up takes 127.8 mm, far over the 80 mm starter enter (Measured). On the starter profile his latch would be on nearly always (Inferred): one push as his hand enters the stage, then none.
+  - This belongs to the open-hand redefinition decision.
+
+### Iterations (milestone 7)
+
+| Round | Run | Seen | Changed |
+|---|---|---|---|
+| 1 | `20261109-133204-832314` | Teach's counts line collided with the first chip row, and a hairline ran through the chips. Try's lower half was empty. The close-up camera crops the Inspector wings. | counts moved into the copy (one line: `Learn from: 2/2 · 1/1   Save check: 3/3`); no hairline in Teach; Inspector frames from the eye point |
+| 2 | `20261109-134517-886166` | Teach clean. The Try card needed a live verdict. All text renders white (the finding above). After a failed Save, "Save again" could only fail again. | Try: "caught N <gesture>" with a 0.8 s amber flash ring; every fix returns to Teach |
+| 3 | `20261109-141019-1023824` (hero), `20261109-141559-1048266` | The demo ghost sat on top of the live hand; the hero drive assumed a tighten fix | demo moved 7.5 cm left, opacity 1.7 → 1.35; drive presses whichever fix Save offers |
+| 4 | `20261109-142424-1082387`, `…142616…`, `…142814…` (playground) | The push wave fired during the palm-up hold. Block tops were dark slab sides. The palm-up row went blank mid-hold (text re-meshes on every 0.1 s change). The light hid the panel edge. | push gated on palm not up; lighter block shading; hold text in 0.5 s steps; the light 5.5 cm above the palm |
+| 5 (final) | see STATUS.md, Milestone 7 | | |
+
+The sections below are the milestone-6 design. They still hold, except that the rail now has five steps and the step table is the one above.
 
 ## What was wrong (the "before" render, evidence `20261109-075325-3436968`)
 

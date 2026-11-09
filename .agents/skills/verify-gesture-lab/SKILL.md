@@ -12,7 +12,7 @@ Core engine/domain behaviour without a renderer has its own skill: `verify-gestu
 
 | Surface | What a person touches | Driven here by |
 |---|---|---|
-| Lab panel in Stardust (primary) | A guided stepper (`features/guided-stepper-and-visuals.md`): step chips `Step: Choose` … `Step: Activate`; per step `Target: pinch/palm-up/open hand`, `Rec fit <target>`, `Rec fit negative`, `Ghost guidance`, `Rec held-out <target>`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Suggest ranges`, `Next range`, `Fit`, `Validate`, `Commit`, `Activate (all apps)`, `Undo`; dials `Range start`, `Range end`, `Pinch enter`, `Palm-up hold`; `Inspector` (wings with the raw evidence/session text, `Delete last take`, `Export takes`); live meter; capture stage with the hand, its shadow and a pinned ghost | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`); controls addressed by id from the lab's `UI_LAYOUT` log, revealed through their home chip (`UI_HOME`) |
+| Lab panel in Stardust (primary) | A guided flow (`features/guided-flow-and-playground.md`, `features/guided-stepper-and-visuals.md`): step chips `Step: Pick` … `Step: Play`; `Target: pinch/palm-up/open hand`, `Teach: example`, `Teach: near-miss`, `Stop take`, `Discard 1`–`6`, `Try: re-fit`, `Save`, `Fix: tighten/loosen/record`, `Save: play`, `Play: reset`, header `Done` → `Close lab` / `Done: back`; dials `Pinch enter`, `Palm-up enter`, `Palm-up hold`, `Open-hand enter`, `Range start`, `Range end`; `Inspector` (wings: raw evidence/session text and the whole expert pipeline with unchanged ids: `Rec fit <target>`, `Rec fit negative`, `Rec held-out …`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Activate (all apps)`, `Undo`, `Ghost guidance`, `Suggest ranges`, `Next range`, `Delete last take`, `Export takes`); capture stage with the hand, its shadow, the demo ghost, the line-up ghost and the playground | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`); controls addressed by id from the lab's `UI_LAYOUT` log, revealed through their home chip (`UI_HOME`) |
 | Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing; grants captures to the nearest requester like the server's methods; no native metrics; `hand-press` / `hand-turn` drive buttons and dials with it) |
 | `gesture-lab inspect` / `replay` CLI | Read-only JSON of takes, labels, splits, revisions, draft, activation; replay equality | `lab-harness.sh lab …` |
 
@@ -118,14 +118,16 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 
 | Helper | Invocation |
 |---|---|
-| `scripts/verify/gesture/lab-harness.sh` | `up`, `doctor`, `status`, `restart-lab`, `press "<label>"`, `turn "<dial>" <deg> [start_deg]`, `hands <cmd>`, `shot <label>`, `click <x> <y>`, `drag <x> <y> <x2> <y2> [steps]`, `lab inspect`, `lab replay [--take ID]`, `evidence`, `down` |
+| `scripts/verify/gesture/lab-harness.sh` | `up`, `doctor`, `status`, `restart-lab`, `press "<label>"`, `turn "<dial>" <deg> [start_deg]`, `hand-press "<id>"` (one logged `RETRY` if a poke produced no press), `hand-turn "<dial>" <deg>`, `hands <cmd>` (`play <script>`, `poke`, `pinch-turn`, `carry x0 y0 z0 x1 y1 z1`, `nudge`, `home`, `route`, `hide`/`show`), `shot <label>`, `click <x> <y>`, `drag <x> <y> <x2> <y2> [steps]`, `lab inspect`, `lab replay [--take ID]`, `evidence`, `down` |
 | `scripts/verify/gesture/drive-calibration-journey.sh` | no args; exit 0 only if all journey checks pass and live state is unchanged |
 | `scripts/verify/gesture/drive-ghost-guidance.sh` | no args; ghost guidance drive with pixel-count + provenance checks |
 | `scripts/verify/gesture/drive-palm-up-fit.sh` | no args; palm-up fit → validate → commit → activate → recognised in lab + demo |
 | `scripts/verify/gesture/drive-gravity-up.sh` | no args; palm-up in a 40°-tilted lab frame with stage up vs forced `assumed` fallback |
 | `scripts/verify/gesture/drive-time-ranges.sh` | no args; suggest → dial trim → confirm → episode validation with latency |
-| `scripts/verify/gesture/drive-every-control.sh` | no args; every button and dial operated by the SIMULATED HAND only |
-| `scripts/verify/gesture/drive-hero-shots.sh` | `[--before]`; design-review frames; `GESTURE_NO_DEMO=1`, `GESTURE_CAM=x,y,z` |
+| `scripts/verify/gesture/drive-every-control.sh` | no args; every button (48) and dial (6) operated by the SIMULATED HAND only; Close lab last (the lab must exit) |
+| `scripts/verify/gesture/drive-guided-flow.sh` | no args; the milestone-7 flow with the sim hand (split, auto-fit, live Try, dial nudge, Save refusals + fixes, demo ghost, Close); `GUIDED_ROUND=rN` names frames |
+| `scripts/verify/gesture/drive-playground.sh` | no args; Play with the sim hand (carry/toss, light, push wave, reset) + frame cost on the Play step |
+| `scripts/verify/gesture/drive-hero-shots.sh` | `[--m6\|--before]`; design-review frames (default: the milestone-7 flow); `GESTURE_NO_DEMO=1`, `GESTURE_CAM=x,y,z` |
 | `scripts/verify/gesture/contact-sheet.py` | `BEFORE AFTER OUT.png`; before/after grid of hero frames |
 | `scripts/verify/gesture/stress-server.sh` | `<cycles>`; lab restart + UI churn per cycle, fails if the private server dies (`STRESS_CONTROL=1` for the pre-M6 build) |
 | `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |

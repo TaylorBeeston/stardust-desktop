@@ -38,6 +38,7 @@ Each file: H1 title, one paragraph, then exactly `Sub-features`, `How to get to 
 | Palm-up fitting + per-gesture validation | [palm-up-fitting.md](./palm-up-fitting.md) | DRIVEN (`drive-palm-up-fit.sh`) |
 | Open-hand pose fitting + activation-based validation | [open-hand-fitting.md](./open-hand-fitting.md) | DRIVEN (`drive-open-hand-fit.sh`) |
 | Time-range labels (suggest, trim, confirm; episode validation) | [time-range-labels.md](./time-range-labels.md) | DRIVEN (`drive-time-ranges.sh`) |
+| Guided flow (Pick → Teach → Try → Save → Play), demo ghost, playground, Done/Close (milestone 7) | [guided-flow-and-playground.md](./guided-flow-and-playground.md) | DRIVEN (`drive-guided-flow.sh`, `drive-playground.sh`, `drive-every-control.sh`) |
 | Buttons and dials operated by the simulated hand (poke, pinch-turn, capture) | [hand-path-interaction.md](./hand-path-interaction.md) | DRIVEN (`drive-hand-path.sh`; every control: `drive-every-control.sh`) |
 | Guided stepper, reveal protocol, meters, verdict, celebration, inspector, stage | [guided-stepper-and-visuals.md](./guided-stepper-and-visuals.md) | DRIVEN by every drive (reveal) + `drive-hero-shots.sh` frames; look judged by eye, not asserted |
 | Commit / undo / reload / activate with neutral rearm | [commit-undo-activate.md](./commit-undo-activate.md) | commit, refused commit, undo, activate + rearm, restart + reload DRIVEN; held-pinch activation core-tested only |

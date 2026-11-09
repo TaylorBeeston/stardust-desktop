@@ -4,6 +4,79 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 7 (2026-11-09 afternoon): a flow Taylor understands, a demo hand, a playground
+
+Brief: `scratch/gesture-foundation-handoff/MILESTONE7-FLOW-AND-PLAYGROUND-BRIEF.md`.
+- **Input:** Taylor's headset feedback, plus his session data in `~/gesture-lab-headset-20261109/`, analysed from a copy only; raw takes are never committed.
+- **Rules:** same as before. Labels: Measured / Inferred / Guess.
+- **Design and rationale:** [`DESIGN.md`](./DESIGN.md), "Milestone 7".
+
+### What his session showed (Measured, from the copy)
+- **Replay:** all 23 takes replay equal.
+- **Review was a rubber stamp:** five of five Review visits lasted 1–3 s.
+- **Commit/Activate confusion:** he pressed Activate without Commit for pinch, which re-activated the palm-up revision 1.
+- **Open hand:**
+  - One attempt stalled for 76 s.
+  - In the second he skipped Fit, and Validate "passed" with open hand never fitted. In the old flow, Validate checked only what had a candidate (Inferred).
+- **Jargon:** validation spoke it: "1 duplicate completions", "need ≥1 held-out negative".
+- **Feature separation on his hands:**
+  - **Pinch** separates well: 1.6–8.9 mm pinched vs 23.6–43.3 mm otherwise.
+  - **Palm-up** separates: 0.92–0.98 vs 0.81–0.82.
+  - **Open hand does not separate.** His open-hand peaks are 123.7–126.3 mm, his near-misses reach 121 mm and his palm-up takes 127.8 mm. Index–little span and finger fan don't separate either.
+  - The starter's 80 mm enter means his ordinary hand already reads as "open". The feature needs redefining, or the gesture dropping (a decision for Taylor).
+- **The new Save on his own data** (`tests/real_data.rs`, env-gated, on a temp copy):
+  - pinch and palm-up refuse in plain words: "need fresh check takes: 2 more … and 1 more near-miss";
+  - open hand refuses with "Your open hand and your other poses look the same to the lab…".
+  - The old flow had passed or stalled silently in both cases.
+
+### What changed (Measured unless marked)
+1. **Five steps instead of seven: Pick → Teach → Try → Save → Play.**
+   - **Review folded into Teach:** inline verdict chips, odd and missed fit takes flagged with "poke to discard", one-poke discard with no confirm.
+   - **Labels:** confirmed by recording intent.
+   - **Fit or check:** decided when a take starts.
+   - The expert pipeline keeps its ids in the Inspector.
+2. **Auto-fit** after 2 examples and 1 near-miss, then after every take, unless pinned. **Try** runs the draft live:
+   - the needle on the band;
+   - "caught N <gesture>" with a flash;
+   - a dial per target (pinch enter; palm-up enter + hold; open-hand enter). A nudge pins the band until "Re-fit from takes".
+3. **One Save:** validate on fresh check takes, then commit, then activate.
+   - On failure: one headline in plain words and one fix (stricter, looser, or record fresh checks). Every fix returns to Teach, because a failed Save retires its checks.
+   - The held-out split, validated hash, store revisions and Undo are unchanged underneath.
+4. **Demo ghost:** a real recorded hand, derived from his takes: palm-relative joints only, yaw-normalised, 20 fps, 0.1 mm, 20–42 KB per clip.
+   - It loops each gesture on the left half of the stage in Pick and Teach, with a caption.
+   - Open hand is described in words on its tile ("all five fingers wide apart") and in the caption.
+5. **Done / Close:** a `Done` header button opens "All done?":
+   - each gesture's status (`tuned · rev N` / `default`);
+   - where to go next (close the lab, open an app; the stardust-gestures demo counts them);
+   - **Close the lab**, which exits the process.
+6. **Playground (Play)**, driven by the active profile:
+   - pinch-grab blocks into a ring;
+   - palm-up holds a light for 2 s;
+   - open hand (palm not up) sends a push wave;
+   - physics, score, flashes and three challenges on the panel.
+7. **Verification tooling:**
+   - `drive-guided-flow.sh` (17 checks) and `drive-playground.sh` (9 checks);
+   - `drive-every-control.sh` rewritten for the new ids, with Close last;
+   - the M7 sequence in `drive-hero-shots.sh`;
+   - sim `carry` and `palm-up-long`;
+   - a 500 ms poke hold and one logged `RETRY`;
+   - a drive's in-pipe failures now fail the drive (before, they were lost in a subshell; the Python checks were the real guard).
+
+### Verification
+<!--M7-VERIFY-->
+
+### Findings (details in DESIGN.md, Milestone 7)
+- **White text:** text renders white in the flatscreen captures whatever its colour (Measured; true at M6 too). The design never relies on text colour alone. Headset check: HEADSET-SESSION §1.
+- **Missed pokes under load (Measured, load ≈ 40):** at a 200 ms hold the sim poke could press nothing. Now it holds 500 ms, with one logged RETRY. Real hands are not affected (Inferred).
+- **Starter open-hand band:** with enter 80 mm and exit 70 mm, it keeps the sim's relaxed (75 mm) hand latched after one opening (Measured). On Taylor's hands the starter latch should be on nearly always (Inferred from the spreads above): one push as his hand enters the stage, then none. Part of the open-hand decision.
+- **Palm-up spreads the fingers too,** so the playground's push is gated on palm not up. Otherwise every light would also push (Measured with the sim; his palm-up takes reach 127.8 mm).
+
+### Decisions for Taylor (new; M4 and M6 decisions are untouched)
+- **Demo clips from your hands are in the repo** (`crates/gesture-lab/assets/demo/`, commit `2e10c3c`): palm-relative joint positions only, from takes 0008, 0001 and 0017. If you'd rather not, they can be re-recorded from another hand, or replaced by synthetic clips from the sim (less natural). Same format, same tests.
+- **Auto-fit vs a manual nudge:** a nudge pins the band until Re-fit (proposed). The alternative is that new takes always win.
+- **Check-take visibility:** check takes show as chips with no verdict and can't be discarded (unless tracking dropped), so Save stays an honest held-out check. A failed Save retires them.
+- **Open hand:** redefine the feature (it does not separate on your hands), or drop the gesture. This decides whether the playground's push works for you on the starter profile.
+
 ## Milestone 6 (2026-11-09 morning): make the Gesture Lab beautiful
 
 Brief: `scratch/gesture-foundation-handoff/MILESTONE6-VISUAL-DESIGN-BRIEF.md`. Labels: Measured / Inferred / Guess. Same rules (private test copy only, nothing installed, no restarts, local commits, no pushes). The design note, guidance and iteration log are in [`DESIGN.md`](./DESIGN.md).

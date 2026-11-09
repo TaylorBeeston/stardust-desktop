@@ -1,15 +1,16 @@
 # Guided stepper, reveal protocol and visuals
 
-Since milestone 6 the lab shows one step at a time. A seven-step rail runs Choose → Record → Test → Review → Fit → Validate → Activate, and under it a card holds that step's copy, a visual (meter, take chips, threshold track, verdict) and one to three buttons. Everything else lives in the Inspector: two wings turned ±45° toward you, with the raw evidence and session text, `Delete last take` and `Export takes`. Below the panel sits the capture stage, a floor disc with ticks and a faint dome, where the live hand, its shadow and a pinned ghost appear. Design and the guidance used: `docs/gesture-lab/DESIGN.md`.
+Since milestone 6 the lab shows one step at a time. Since milestone 7 the rail has five steps, Pick → Teach → Try → Save → Play (the flow itself: `guided-flow-and-playground.md`). Under the rail a card holds that step's copy, a visual (tiles, take chips, threshold track with "caught N", the Save verdict, the playground's challenges) and one or two buttons. Everything else lives in the Inspector, which now also holds the whole expert pipeline (Rec fit/held-out, Confirm, Exclude, Fit, Validate, Commit, Activate, Undo, ghost, ranges): two wings turned ±45° toward you, with the raw evidence and session text, `Delete last take` and `Export takes`. Below the panel sits the capture stage, a floor disc with ticks and a faint dome, where the live hand, its shadow and a pinned ghost appear. Design and the guidance used: `docs/gesture-lab/DESIGN.md`.
 
 ## Sub-features
 
-- `steps`: each rail chip (`Step: Choose` … `Step: Activate`) is a poke target. The current step is amber, done steps carry an ice check, and the first step not yet done breathes at 0.5 Hz. On start the lab opens at the first step not yet done.
+- `steps`: each rail chip (`Step: Pick` … `Step: Play`) is a poke target. The current step is amber, done steps carry an ice check, and the first step not yet done breathes at 0.5 Hz. On start the lab opens at the first step not yet done.
 - `homes`: every control has exactly one home (`UI_HOME "<id>" "<chip>" "<needs>"` in the lab log).
   - Rec buttons depend on the target: `Rec fit pinch` exists only while the target is pinch.
   - `Stop take` replaces the step's buttons while recording, in its own slot.
   - Range dials and `Next range` appear only once ranges are suggested.
-  - `Pinch enter` / `Palm-up hold` appear in Fit only for their target.
+  - `Pinch enter`, `Palm-up enter` / `Palm-up hold` and `Open-hand enter` appear in Try only for their target.
+  - Expert controls home on `Inspector`; `Close lab` / `Done: back` home on `Done`.
 - `layout-log`: every layout change logs `UI_LAYOUT {"seq","step","inspector","target","recording","controls":[{id,kind,screen,world,yaw,size|r}]}`. Each control logs `UI_READY "<id>"` once its field exists and `UI_GONE "<id>"` when removed.
 - `meter`: the target's most limiting gate as a track. Amber shows the pass band, a hatched band the hysteresis between enter and exit, and an eased needle the live value; the number beside it reads `● on` while the pose is latched.
 - `fit-track`: the same track for the draft thresholds, with fit takes marked (amber dots for positives, rose rings for near-misses). The target's dial sits to its right.
