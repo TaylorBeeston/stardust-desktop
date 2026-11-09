@@ -1,7 +1,8 @@
 //! Interactive elements with the lab's own visuals.
 //!
 //! - `PokeButton`: molecules' `Button` (TouchPlane + MultiAction, so presses still need a
-//!   fresh hover→interact edge and a granted capture) with **no** built-in visuals. It reports
+//!   fresh hover→interact edge and a granted capture) with **no** built-in visuals, firing only
+//!   on frames that processed new input (asteroids' `Button` fires again on every queued frame). It reports
 //!   how a fingertip or pointer feels it (hover, approach, depth) so the lab draws the cap.
 //! - `LabDial`: the asteroids `Dial` interaction, verbatim (same cylinder field, `SingleAction`,
 //!   hover `distance() < 0`, interact `pinch_strength() > 0.5` / `select > 0.5`, angle from
@@ -148,7 +149,14 @@ impl<S: ValidState> CustomElement<S> for PokeButton<S> {
         state: &mut S,
         inner: &mut PokeInner,
     ) {
-        inner.button.handle_events();
+        // `pressed()` reports the last input update's delta. When a lagging client runs several
+        // queued frames back to back, frame() is called again without a new update and the same
+        // press would fire twice (Measured: one poke, one capture, two presses 60 ms apart at
+        // ~9 fps). So act only on frames that processed new input.
+        let fresh = inner.button.handle_events();
+        if !fresh {
+            return;
+        }
         let tp = inner.button.touch_plane();
         let action = tp.action();
         let mut feel = Feel {
