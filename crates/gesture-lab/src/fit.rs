@@ -35,6 +35,9 @@ pub struct TakeGapSummary {
     pub min_gap_m: Option<f64>,
     /// largest gap after the minimum (did the take show a release?)
     pub max_gap_after_min_m: Option<f64>,
+    /// palm-up fits: the best alignment held for the whole hold window
+    #[serde(default)]
+    pub sustained_palm_up: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,7 +70,137 @@ pub fn gap_summary(take: &Take, class: &str) -> TakeGapSummary {
         Some((i, m)) => (Some(m), known[i..].iter().cloned().reduce(f64::max)),
         None => (None, None),
     };
-    TakeGapSummary { take_id: take.header.take_id.clone(), class: class.into(), known_samples: known.len(), unknown_samples: unknown, min_gap_m: min_gap, max_gap_after_min_m: after }
+    TakeGapSummary { take_id: take.header.take_id.clone(), class: class.into(), known_samples: known.len(), unknown_samples: unknown, min_gap_m: min_gap, max_gap_after_min_m: after, sustained_palm_up: None }
+}
+
+/// The highest palm-up alignment that was held continuously for `hold_ms` (the minimum
+/// within the best window). Windows must be covered by observations; unknown samples break
+/// a window (unknown is not "held").
+pub fn sustained_palm_up(take: &Take, hold_ms: f64) -> (Option<f64>, usize, usize) {
+    let mut seq: Vec<(f64, Option<f64>)> = Vec::new();
+    for i in &take.inputs {
+        if let EngineInput::Observed(s) = i {
+            let v = match PoseModel::feature(s, Feature::PalmUpAlignment).value {
+                Availability::Known(v) => Some(v as f64),
+                Availability::Unknown(_) => None,
+            };
+            seq.push((s.at().millis_f64(), v));
+        }
+    }
+    let known = seq.iter().filter(|x| x.1.is_some()).count();
+    let mut best: Option<f64> = None;
+    for i in 0..seq.len() {
+        let start = seq[i].0;
+        let mut lo = f64::MAX;
+        let mut covered = false;
+        for &(t, v) in &seq[i..] {
+            let Some(v) = v else { break };
+            lo = lo.min(v);
+            if t - start >= hold_ms {
+                covered = true;
+                break;
+            }
+        }
+        if covered {
+            best = Some(best.map_or(lo, |b: f64| b.max(lo)));
+        }
+    }
+    (best, known, seq.len() - known)
+}
+
+/// Fit the palm-up enter/exit alignment from whole Fit-partition takes. Positives: takes
+/// labelled `palm_up_hold`; negatives: takes labelled negative OR intended for another
+/// gesture (they must not complete a hold). The hold time itself is not fitted in v1.
+pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy, load: &dyn Fn(&str) -> Result<Take, String>) -> Result<FitOutcome, String> {
+    const MIN_SEPARATION: f64 = 0.05;
+    const MAX_CHANGE: f64 = 0.25;
+    let hold = baseline.value(ids::PALM_UP_HOLD_MS);
+    let (mut pos, mut neg, mut unobservable) = (Vec::new(), Vec::new(), Vec::new());
+    let mut assisted_pos = 0usize;
+    for e in dataset.entries(Partition::Fit) {
+        let is_pos = match &e.intended {
+            IntendedClass::Gesture { gesture, .. } => gesture == "palm_up_hold",
+            IntendedClass::Negative { .. } => false,
+            IntendedClass::Exclude { .. } => continue,
+        };
+        let take = load(&e.take_id)?;
+        let (v, known, unknown) = sustained_palm_up(&take, hold);
+        let s = TakeGapSummary { take_id: e.take_id.clone(), class: if is_pos { "positive" } else { "negative" }.into(), known_samples: known, unknown_samples: unknown, min_gap_m: None, max_gap_after_min_m: None, sustained_palm_up: v };
+        if v.is_none() {
+            unobservable.push(e.take_id.clone());
+            continue;
+        }
+        if is_pos && e.prompt.is_assisted() {
+            assisted_pos += 1;
+        }
+        if is_pos { pos.push(s) } else { neg.push(s) }
+    }
+    let mut per_take: Vec<TakeGapSummary> = pos.iter().chain(neg.iter()).cloned().collect();
+    per_take.sort_by(|a, b| a.take_id.cmp(&b.take_id));
+    if pos.is_empty() && neg.is_empty() && !unobservable.is_empty() {
+        return Ok(FitOutcome::Unobservable { takes: unobservable });
+    }
+    let mut reasons = Vec::new();
+    if pos.len() < policy.min_positive_takes { reasons.push(format!("need ≥{} confirmed palm-up takes in Fit, have {}", policy.min_positive_takes, pos.len())); }
+    if neg.len() < policy.min_negative_takes { reasons.push(format!("need ≥{} confirmed negative/other-gesture takes in Fit, have {}", policy.min_negative_takes, neg.len())); }
+    if !reasons.is_empty() {
+        return Ok(FitOutcome::InsufficientEvidence { reasons, per_take });
+    }
+    let p_weakest = pos.iter().filter_map(|s| s.sustained_palm_up).fold(f64::MAX, f64::min);
+    let n_strongest = neg.iter().filter_map(|s| s.sustained_palm_up).fold(f64::MIN, f64::max);
+    if n_strongest + MIN_SEPARATION > p_weakest {
+        return Ok(FitOutcome::ConflictingIntents {
+            positives: pos.iter().filter(|s| s.sustained_palm_up.unwrap() < n_strongest + MIN_SEPARATION).map(|s| s.take_id.clone()).collect(),
+            negatives: neg.iter().filter(|s| s.sustained_palm_up.unwrap() + MIN_SEPARATION > p_weakest).map(|s| s.take_id.clone()).collect(),
+            detail: format!(
+                "the weakest held palm-up reached {p_weakest:.2} for {hold:.0} ms but a negative held {n_strongest:.2} (need {MIN_SEPARATION:.2} clearance): orientation alone cannot separate these; record clearer examples or change the recipe/context"
+            ),
+            per_take,
+        });
+    }
+    let enter_d = baseline.parameter(ids::PALM_UP_ENTER).unwrap().clone();
+    let exit_d = baseline.parameter(ids::PALM_UP_EXIT).unwrap().clone();
+    let base = enter_d.current;
+    let lo = n_strongest.max(enter_d.min).max(base - MAX_CHANGE);
+    let hi = p_weakest.min(enter_d.max).min(base + MAX_CHANGE);
+    if lo >= hi {
+        return Ok(FitOutcome::InsufficientEvidence {
+            reasons: vec![format!("bounded range empty: separating band [{n_strongest:.2}, {p_weakest:.2}] lies outside ±{MAX_CHANGE:.2} of baseline {base:.2}")],
+            per_take,
+        });
+    }
+    let mut best = (f64::MIN, f64::MAX, lo);
+    for k in 0..=policy.budget {
+        let x = lo + (hi - lo) * k as f64 / policy.budget as f64;
+        let clearance = (p_weakest - x).min(x - n_strongest);
+        let dist = (x - base).abs();
+        if clearance > best.0 + 1e-12 || ((clearance - best.0).abs() <= 1e-12 && dist < best.1) {
+            best = (clearance, dist, x);
+        }
+    }
+    let enter = (best.2 * 1000.0).round() / 1000.0;
+    let width = (base - exit_d.current).max(0.02);
+    let exit = (enter - width).clamp(exit_d.min, enter - 0.02);
+    let mut values: BTreeMap<String, f64> = baseline.values().iter().map(|(k, v)| (k.0.clone(), *v)).collect();
+    values.insert(ids::PALM_UP_ENTER.into(), enter);
+    values.insert(ids::PALM_UP_EXIT.into(), exit);
+    let typed: BTreeMap<ParameterId, f64> = values.iter().map(|(k, v)| (ParameterId(k.clone()), *v)).collect();
+    Profile::from_values(0, &typed).map_err(|e| e.to_string())?;
+    let mut explanation = vec![
+        format!("{} palm-up takes ({} natural, {} ghost-assisted): weakest held alignment {p_weakest:.2} over {hold:.0} ms", pos.len(), pos.len() - assisted_pos, assisted_pos),
+        format!("{} negative/other-gesture takes: strongest held alignment {n_strongest:.2}", neg.len()),
+        format!("enter {enter:.2} leaves {:.2} clearance to both; exit keeps the baseline width {width:.2}; hold time not fitted (use the dial)", best.0),
+    ];
+    if !unobservable.is_empty() {
+        explanation.push(format!("ignored (alignment never observable for the hold time): {}", unobservable.join(", ")));
+    }
+    Ok(FitOutcome::Candidate {
+        changed: vec![(ids::PALM_UP_ENTER.into(), base, enter), (ids::PALM_UP_EXIT.into(), exit_d.current, exit)],
+        values,
+        explanation,
+        per_take,
+        manifest_hash: dataset.manifest().hash.clone(),
+    })
 }
 
 /// `load` returns the raw take for a manifest entry. Only Fit-partition takes are read.
@@ -80,8 +213,9 @@ pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy
         let take = load(&e.take_id)?;
         let (is_pos, class) = match &e.intended {
             IntendedClass::Gesture { gesture, count } if gesture == "index_pinch" && *count >= 1 => (true, "positive"),
-            IntendedClass::Negative { .. } => (false, "negative"),
-            _ => continue,
+            // takes intended for another gesture must not trigger a pinch either
+            IntendedClass::Negative { .. } | IntendedClass::Gesture { .. } => (false, "negative"),
+            IntendedClass::Exclude { .. } => continue,
         };
         let s = gap_summary(&take, class);
         if s.min_gap_m.is_none() {

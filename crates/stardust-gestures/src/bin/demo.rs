@@ -131,7 +131,7 @@ impl Reify for Demo {
                 Text::new(format!("stardust-gestures demo\nscope: {}\nprofile: {}\ncompleted gestures: {}", self.scope, self.profile, self.completed))
                     .character_height(0.011)
                     .color(white)
-                    .pos([0.42, -0.36, -0.45])
+                    .pos([0.42, -0.42, -0.45])
                     .build(),
             )
     }

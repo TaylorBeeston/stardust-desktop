@@ -16,7 +16,7 @@ fn p(gap_mm: f32, palm_up: f32, spread_mm: f32) -> PoseParams {
     PoseParams { pinch_gap_m: gap_mm / 1000.0, palm_up, spread_m: spread_mm / 1000.0 }
 }
 
-pub const NAMES: &[&str] = &["pinch", "near-miss", "rest", "palm-up-hold", "pinch-dropout", "deep-near-miss"];
+pub const NAMES: &[&str] = &["pinch", "near-miss", "rest", "palm-up-hold", "pinch-dropout", "deep-near-miss", "palm-up-brief", "palm-tilt"];
 
 /// Named scripts. Durations are a few seconds so a take is short and low-effort.
 pub fn script(name: &str) -> Option<Vec<Key>> {
@@ -30,6 +30,10 @@ pub fn script(name: &str) -> Option<Vec<Key>> {
         "deep-near-miss" => vec![Key::Pose(0.0, relaxed), Key::Pose(400.0, relaxed), Key::Pose(700.0, p(22.0, -0.1, 72.0)), Key::Pose(1000.0, p(22.0, 0.0, 70.0)), Key::Pose(1300.0, relaxed), Key::Pose(1800.0, relaxed)],
         "rest" => vec![Key::Pose(0.0, relaxed), Key::Pose(1000.0, p(55.0, -0.25, 74.0)), Key::Pose(2000.0, relaxed)],
         "palm-up-hold" => vec![Key::Pose(0.0, relaxed), Key::Pose(400.0, relaxed), Key::Pose(650.0, p(70.0, 0.97, 90.0)), Key::Pose(1250.0, p(70.0, 0.97, 90.0)), Key::Pose(1500.0, relaxed), Key::Pose(1900.0, relaxed)],
+        // confuser: palm flips up only briefly (~150 ms at the top), shorter than a 300 ms hold
+        "palm-up-brief" => vec![Key::Pose(0.0, relaxed), Key::Pose(400.0, relaxed), Key::Pose(550.0, p(70.0, 0.95, 88.0)), Key::Pose(700.0, p(70.0, 0.95, 88.0)), Key::Pose(850.0, relaxed), Key::Pose(1400.0, relaxed)],
+        // confuser: palm tilted part-way up (≈0.55) and held, e.g. looking at the wrist
+        "palm-tilt" => vec![Key::Pose(0.0, relaxed), Key::Pose(400.0, relaxed), Key::Pose(650.0, p(65.0, 0.55, 82.0)), Key::Pose(1350.0, p(65.0, 0.55, 82.0)), Key::Pose(1600.0, relaxed), Key::Pose(2000.0, relaxed)],
         // pinch, then the hand drops out mid-hold and comes back still pinched
         "pinch-dropout" => vec![Key::Pose(0.0, relaxed), Key::Pose(400.0, relaxed), Key::Pose(600.0, p(9.0, -0.15, 74.0)), Key::Hidden(800.0), Key::Pose(1200.0, p(9.0, -0.15, 74.0)), Key::Pose(1500.0, p(9.0, -0.15, 74.0)), Key::Pose(1700.0, relaxed), Key::Pose(2100.0, relaxed)],
         _ => return None,

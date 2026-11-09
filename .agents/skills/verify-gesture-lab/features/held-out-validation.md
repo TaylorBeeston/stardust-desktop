@@ -10,7 +10,7 @@ Fit uses only confirmed Fit-partition takes; validation replays whole, untouched
 - `validate-viewed` excludes held-out takes already viewed when validating a different candidate ("no longer untouched").
 - `validate-fail-retire` moves viewed held-out takes to Development after a failure.
 - `validate-source` excludes takes whose source fingerprint (incl. `declared_source`) is unsupported for the current source.
-- `validate-scope` states that only `index_pinch` is validated in v1.
+- `validate-scope`: each gesture whose parameters differ from HEAD is validated on its own held-out takes (see palm-up-fitting.md); changed parameters no recipe covers block the pass.
 
 ## How to get to it (user POV)
 

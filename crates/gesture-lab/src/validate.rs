@@ -26,6 +26,8 @@ impl Default for AcceptancePolicy {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TakeResult {
     pub take_id: String,
+    #[serde(default)]
+    pub gesture: String,
     pub class: String,
     pub expected: u32,
     pub completions: u32,
@@ -50,6 +52,9 @@ pub struct ValidationReport {
     pub engine_version: String,
     pub feature_version: String,
     pub compatibility: String,
+    #[serde(default)]
+    pub required_gestures: Vec<String>,
+    /// aggregate over required gestures; see `per_gesture` for each
     pub positive_takes: usize,
     pub recalled: usize,
     pub missed: usize,
@@ -57,6 +62,8 @@ pub struct ValidationReport {
     pub negative_takes: usize,
     pub false_events: u32,
     pub negative_valid_ms: f64,
+    #[serde(default)]
+    pub per_gesture: std::collections::BTreeMap<String, GestureResult>,
     pub per_take: Vec<TakeResult>,
     pub excluded: Vec<(String, String)>,
     pub notes: Vec<String>,
@@ -98,10 +105,51 @@ pub fn compatibility(take: &SourceFingerprint, current: &SourceFingerprint) -> S
     }
 }
 
-/// `viewed`: take id → definition hash of a DIFFERENT candidate whose validation already
-/// looked at that take. Such takes are no longer untouched and are excluded.
+/// Gestures the lab has held-out recipes for.
+pub const VALIDATABLE: &[&str] = &["index_pinch", "palm_up_hold"];
+
+/// Which validatable gestures a candidate changes relative to `baseline`, and which changed
+/// parameters no held-out recipe covers (those block a pass rather than slipping through).
+pub fn changed_gestures(candidate: &Profile, baseline: &Profile) -> (Vec<String>, Vec<String>) {
+    let mut gestures = std::collections::BTreeSet::new();
+    let mut blocked = Vec::new();
+    for (k, v) in candidate.values() {
+        if (baseline.value(k.as_str()) - v).abs() < 1e-12 {
+            continue;
+        }
+        let id = k.as_str();
+        if id.starts_with("pose.index_pinch.") || id.starts_with("gesture.index_pinch.") {
+            gestures.insert("index_pinch".to_string());
+        } else if id.starts_with("pose.palm_up.") || id.starts_with("gesture.palm_up_hold.") {
+            gestures.insert("palm_up_hold".to_string());
+        } else {
+            blocked.push(id.to_string());
+        }
+    }
+    (gestures.into_iter().collect(), blocked)
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct GestureResult {
+    pub positive_takes: usize,
+    pub recalled: usize,
+    pub missed: usize,
+    pub duplicate_completions: u32,
+    pub negative_takes: usize,
+    pub false_events: u32,
+    pub negative_valid_ms: f64,
+    pub reasons: Vec<String>,
+    pub passed: bool,
+}
+
+/// `required`: gestures whose parameters changed (must each pass on held-out data).
+/// `blocked`: changed parameters no recipe validates. `viewed`: take id → definition hash of
+/// a DIFFERENT candidate whose validation already looked at it (no longer untouched).
+#[allow(clippy::too_many_arguments)]
 pub fn validate(
     candidate: &Profile,
+    required: &[String],
+    blocked: &[String],
     dataset: &FrozenDataset,
     current_source: &SourceFingerprint,
     policy: &AcceptancePolicy,
@@ -112,10 +160,10 @@ pub fn validate(
     let mut excluded = Vec::new();
     let mut notes = vec![
         "pilot acceptance gates only; not an always-on false-activation guarantee".to_string(),
-        "scope: validates index_pinch only; palm_up_hold and open_hand parameters are NOT covered by held-out data in v1".to_string(),
+        format!("scope: validated gestures {:?} (parameters changed vs HEAD); takes intended for another gesture count as negatives for each gesture", required),
     ];
     let mut compat = "exact".to_string();
-    let (mut pos, mut rec, mut miss, mut dup, mut negs, mut fals, mut neg_ms) = (0, 0, 0, 0u32, 0, 0u32, 0.0);
+    let mut results: std::collections::BTreeMap<String, GestureResult> = required.iter().map(|g| (g.clone(), GestureResult::default())).collect();
     for e in dataset.entries(Partition::SealedValidation) {
         if e.prompt.is_assisted() || !matches!(e.prompt, PromptCondition::ValidationNoCue | PromptCondition::NaturalNoCue) {
             excluded.push((e.take_id.clone(), format!("assisted/prompted condition {:?} cannot validate", e.prompt)));
@@ -127,6 +175,9 @@ pub fn validate(
                 continue;
             }
         }
+        if matches!(e.intended, IntendedClass::Exclude { .. }) {
+            continue;
+        }
         let take = load(&e.take_id)?;
         let c = compatibility(&take.header.source, current_source);
         if c.starts_with("unsupported") {
@@ -137,46 +188,62 @@ pub fn validate(
             compat = c;
         }
         let events = replay::replay(&take, candidate)?;
-        let completions = events.iter().filter(|e| e.gesture == "index_pinch" && e.transition == "completed").count() as u32;
-        let cancellations = events.iter().filter(|e| e.gesture == "index_pinch" && e.transition.starts_with("cancelled")).count() as u32;
-        let (class, expected) = match &e.intended {
-            IntendedClass::Gesture { gesture, count } if gesture == "index_pinch" => ("positive", *count),
-            IntendedClass::Negative { .. } => ("negative", 0),
-            _ => {
-                excluded.push((e.take_id.clone(), "label not about index_pinch".into()));
-                continue;
+        for g in required {
+            let completions = events.iter().filter(|ev| &ev.gesture == g && ev.transition == "completed").count() as u32;
+            let cancellations = events.iter().filter(|ev| &ev.gesture == g && ev.transition.starts_with("cancelled")).count() as u32;
+            let (class, expected) = match &e.intended {
+                IntendedClass::Gesture { gesture, count } if gesture == g => ("positive", *count),
+                _ => ("negative", 0),
+            };
+            let r = results.get_mut(g).unwrap();
+            if class == "positive" {
+                r.positive_takes += 1;
+                if completions >= expected { r.recalled += 1 } else { r.missed += 1 }
+                r.duplicate_completions += completions.saturating_sub(expected);
+            } else {
+                r.negative_takes += 1;
+                r.false_events += completions;
+                r.negative_valid_ms += take.seal.valid_observation_ms;
             }
-        };
-        let ok = completions == expected;
-        if class == "positive" {
-            pos += 1;
-            if completions >= expected { rec += 1 } else { miss += 1 }
-            dup += completions.saturating_sub(expected);
-        } else {
-            negs += 1;
-            fals += completions;
-            neg_ms += take.seal.valid_observation_ms;
+            per_take.push(TakeResult { take_id: e.take_id.clone(), gesture: g.clone(), class: class.into(), expected, completions, cancellations, valid_observation_ms: take.seal.valid_observation_ms, ok: completions == expected });
         }
-        per_take.push(TakeResult { take_id: e.take_id.clone(), class: class.into(), expected, completions, cancellations, valid_observation_ms: take.seal.valid_observation_ms, ok });
     }
     let mut insufficient = Vec::new();
-    if pos < policy.min_positive_takes { insufficient.push(format!("need ≥{} held-out pinch takes, have {pos}", policy.min_positive_takes)); }
-    if negs < policy.min_negative_takes { insufficient.push(format!("need ≥{} held-out negative takes, have {negs}", policy.min_negative_takes)); }
-    if neg_ms < policy.min_negative_valid_ms { insufficient.push(format!("need ≥{:.0} ms tracking-valid negative time, have {neg_ms:.0} ms", policy.min_negative_valid_ms)); }
-    let recall = if pos > 0 { rec as f64 / pos as f64 } else { 0.0 };
+    let mut fails = Vec::new();
+    if required.is_empty() && blocked.is_empty() {
+        insufficient.push("no validatable parameter differs from HEAD; nothing to validate".to_string());
+    }
+    if !blocked.is_empty() {
+        insufficient.push(format!("changed parameters no held-out recipe validates: {}", blocked.join(", ")));
+    }
+    for (g, r) in results.iter_mut() {
+        let mut ins = Vec::new();
+        if r.positive_takes < policy.min_positive_takes { ins.push(format!("{g}: need ≥{} held-out {g} takes, have {}", policy.min_positive_takes, r.positive_takes)); }
+        if r.negative_takes < policy.min_negative_takes { ins.push(format!("{g}: need ≥{} held-out negative takes, have {}", policy.min_negative_takes, r.negative_takes)); }
+        if r.negative_valid_ms < policy.min_negative_valid_ms { ins.push(format!("{g}: need ≥{:.0} ms tracking-valid negative time, have {:.0} ms", policy.min_negative_valid_ms, r.negative_valid_ms)); }
+        let mut f = Vec::new();
+        if ins.is_empty() {
+            let recall = r.recalled as f64 / r.positive_takes.max(1) as f64;
+            if recall < policy.min_recall { f.push(format!("{g}: recall {:.0}% < {:.0}% ({} missed)", recall * 100.0, policy.min_recall * 100.0, r.missed)); }
+            if r.duplicate_completions > 0 { f.push(format!("{g}: {} duplicate completions", r.duplicate_completions)); }
+            if r.false_events as u64 > policy.max_false_events { f.push(format!("{g}: {} false activations in {:.0} ms of negative time", r.false_events, r.negative_valid_ms)); }
+        }
+        r.passed = ins.is_empty() && f.is_empty();
+        r.reasons = ins.iter().chain(f.iter()).cloned().collect();
+        insufficient.extend(ins);
+        fails.extend(f);
+        if r.negative_valid_ms > 0.0 {
+            notes.push(format!("{g}: zero-event 95% upper bound (Poisson) ≈ {:.0}/hour over {:.1} s of negatives", 3.0 / (r.negative_valid_ms / 3.6e6), r.negative_valid_ms / 1e3));
+        }
+    }
     let verdict = if !insufficient.is_empty() {
         Verdict::InsufficientEvidence(insufficient)
+    } else if !fails.is_empty() {
+        Verdict::Failed(fails)
     } else {
-        let mut fails = Vec::new();
-        if recall < policy.min_recall { fails.push(format!("recall {:.0}% < {:.0}% ({miss} missed)", recall * 100.0, policy.min_recall * 100.0)); }
-        if dup > 0 { fails.push(format!("{dup} duplicate completions")); }
-        if fals as u64 > policy.max_false_events { fails.push(format!("{fals} false activations in {neg_ms:.0} ms of negative time")); }
-        if fails.is_empty() { Verdict::Passed } else { Verdict::Failed(fails) }
+        Verdict::Passed
     };
-    if neg_ms > 0.0 {
-        let hours = neg_ms / 3.6e6;
-        notes.push(format!("zero-event 95% upper bound (Poisson) ≈ {:.0}/hour over {:.1} s of negatives", 3.0 / hours, neg_ms / 1e3));
-    }
+    let sum = |f: &dyn Fn(&GestureResult) -> f64| results.values().map(f).sum::<f64>();
     let report = ValidationReport {
         candidate_definition_hash: candidate.definition_hash().into(),
         candidate_values: candidate.values().iter().map(|(k, v)| (k.0.clone(), *v)).collect(),
@@ -184,13 +251,15 @@ pub fn validate(
         engine_version: ENGINE_VERSION.into(),
         feature_version: FEATURE_ALGORITHM_VERSION.into(),
         compatibility: compat,
-        positive_takes: pos,
-        recalled: rec,
-        missed: miss,
-        duplicate_completions: dup,
-        negative_takes: negs,
-        false_events: fals,
-        negative_valid_ms: neg_ms,
+        required_gestures: required.to_vec(),
+        positive_takes: sum(&|r| r.positive_takes as f64) as usize,
+        recalled: sum(&|r| r.recalled as f64) as usize,
+        missed: sum(&|r| r.missed as f64) as usize,
+        duplicate_completions: sum(&|r| r.duplicate_completions as f64) as u32,
+        negative_takes: sum(&|r| r.negative_takes as f64) as usize,
+        false_events: sum(&|r| r.false_events as f64) as u32,
+        negative_valid_ms: sum(&|r| r.negative_valid_ms),
+        per_gesture: results,
         per_take,
         excluded,
         notes,

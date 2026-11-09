@@ -25,16 +25,21 @@ pub enum TakeKind {
     FitNegative,
     HeldOutPinch,
     HeldOutNegative,
+    FitPalmUp,
+    HeldOutPalmUp,
 }
 impl TakeKind {
     fn intent(self) -> (TakeIntent, Partition, PromptCondition) {
         let pinch = |d: &str| TakeIntent { gesture: "index_pinch".into(), expected_count: 1, description: d.into() };
         let neg = |d: &str| TakeIntent { gesture: "none".into(), expected_count: 0, description: d.into() };
+        let palm = |d: &str| TakeIntent { gesture: "palm_up_hold".into(), expected_count: 1, description: d.into() };
         match self {
             TakeKind::FitPinch => (pinch("one natural index pinch"), Partition::Fit, PromptCondition::NaturalNoCue),
             TakeKind::FitNegative => (neg("rest / near-miss / ordinary movement, no pinch intended"), Partition::Fit, PromptCondition::NaturalNoCue),
             TakeKind::HeldOutPinch => (pinch("one natural index pinch (held-out, no cue)"), Partition::SealedValidation, PromptCondition::ValidationNoCue),
-            TakeKind::HeldOutNegative => (neg("no pinch intended (held-out, no cue)"), Partition::SealedValidation, PromptCondition::ValidationNoCue),
+            TakeKind::HeldOutNegative => (neg("no gesture intended (held-out, no cue)"), Partition::SealedValidation, PromptCondition::ValidationNoCue),
+            TakeKind::FitPalmUp => (palm("one natural palm-up hold"), Partition::Fit, PromptCondition::NaturalNoCue),
+            TakeKind::HeldOutPalmUp => (palm("one natural palm-up hold (held-out, no cue)"), Partition::SealedValidation, PromptCondition::ValidationNoCue),
         }
     }
     pub fn label(self) -> &'static str {
@@ -43,6 +48,8 @@ impl TakeKind {
             TakeKind::FitNegative => "fit negative",
             TakeKind::HeldOutPinch => "held-out pinch",
             TakeKind::HeldOutNegative => "held-out negative",
+            TakeKind::FitPalmUp => "fit palm-up",
+            TakeKind::HeldOutPalmUp => "held-out palm-up",
         }
     }
 }
@@ -286,14 +293,20 @@ impl CalibrationSession {
             };
             let part = dataset::latest_assignment(&self.data, id).map(|a| format!("{:?}", a.partition)).unwrap_or_default();
             let g = fit::gap_summary(&t, "");
-            let completions = t.live_events.iter().filter(|e| e.gesture == "index_pinch" && e.transition == "completed").count();
+            let feature = if t.header.intent.gesture == "palm_up_hold" {
+                let hold = self.draft.get(hand_gestures::ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
+                fit::sustained_palm_up(&t, hold).0.map(|v| format!("held palm-up {v:.2}")).unwrap_or_else(|| "palm-up unknown".into())
+            } else {
+                g.min_gap_m.map(|m| format!("min gap {:.1} mm", m * 1e3)).unwrap_or_else(|| "min gap unknown".into())
+            };
+            let completions = t.live_events.iter().filter(|e| e.gesture == t.header.intent.gesture.replace("none", "index_pinch") && e.transition == "completed").count();
             rows.push(format!(
-                "{}  {} [{}] {}  min gap {}  live pinch completions {}",
+                "{}  {} [{}] {}  {}  live completions {}",
                 id.split('-').take(2).collect::<Vec<_>>().join("-"),
                 t.header.intent.description.split(' ').take(3).collect::<Vec<_>>().join(" "),
                 part,
                 label,
-                g.min_gap_m.map(|m| format!("{:.1} mm", m * 1e3)).unwrap_or_else(|| "unknown".into()),
+                feature,
                 completions
             ));
         }
@@ -341,7 +354,11 @@ impl CalibrationSession {
                 return;
             }
         };
-        let out = fit::fit_pinch(&ds, &baseline, &FitPolicy::default(), &self.loader());
+        let out = if self.target == "palm_up_hold" {
+            fit::fit_palm_up(&ds, &baseline, &FitPolicy::default(), &self.loader())
+        } else {
+            fit::fit_pinch(&ds, &baseline, &FitPolicy::default(), &self.loader())
+        };
         match out {
             Ok(o) => {
                 match &o {
@@ -350,7 +367,10 @@ impl CalibrationSession {
                         self.revalidate_draft();
                         let _ = self.store.save_draft(&self.draft);
                         self.last_validation = None;
-                        let c: Vec<String> = changed.iter().map(|(k, a, b)| format!("{} {:.1}→{:.1} mm", k.rsplit('.').next().unwrap_or(k), a * 1e3, b * 1e3)).collect();
+                        let c: Vec<String> = changed
+                            .iter()
+                            .map(|(k, a, b)| if k.ends_with("_m") { format!("{} {:.1}→{:.1} mm", k.rsplit('.').next().unwrap_or(k), a * 1e3, b * 1e3) } else { format!("{} {a:.2}→{b:.2}", k.trim_start_matches("pose.")) })
+                            .collect();
                         self.say(format!("fit candidate → draft: {}", c.join(", ")));
                     }
                     FitOutcome::InsufficientEvidence { reasons, .. } => self.say(format!("insufficient evidence: {}", reasons.join("; "))),
@@ -380,7 +400,18 @@ impl CalibrationSession {
             }
         };
         let viewed = self.viewed_takes();
-        let res = validate::validate(&candidate, &ds, &self.source, &AcceptancePolicy::default(), &viewed, &self.loader());
+        let (head, head_rev) = self.store.load_head_profile().unwrap_or_else(|_| (Profile::starter(), 0));
+        let (mut required, blocked) = validate::changed_gestures(&candidate, &head);
+        if head_rev == 0 && required.is_empty() && blocked.is_empty() {
+            // nothing committed yet: the starter itself has never been validated for this person;
+            // validate every gesture that has held-out positive takes
+            required = validate::VALIDATABLE
+                .iter()
+                .filter(|g| ds.entries(Partition::SealedValidation).any(|e| matches!(&e.intended, IntendedClass::Gesture { gesture, .. } if gesture == *g)))
+                .map(|g| g.to_string())
+                .collect();
+        }
+        let res = validate::validate(&candidate, &required, &blocked, &ds, &self.source, &AcceptancePolicy::default(), &viewed, &self.loader());
         match res {
             Ok((report, validated)) => {
                 let bytes = serde_json::to_vec_pretty(&report).unwrap_or_default();
@@ -389,8 +420,8 @@ impl CalibrationSession {
                 let _ = std::fs::write(self.data.join("reports").join(format!("validation-{rid}.json")), &bytes);
                 match &report.verdict {
                     Verdict::Passed => self.say(format!(
-                        "validation PASSED: {}/{} held-out pinches, {} false in {:.1}s negatives",
-                        report.recalled, report.positive_takes, report.false_events, report.negative_valid_ms / 1e3
+                        "validation PASSED for {}: {}/{} held-out positives, {} false in {:.1}s negatives",
+                        report.required_gestures.join(" + "), report.recalled, report.positive_takes, report.false_events, report.negative_valid_ms / 1e3
                     )),
                     Verdict::Failed(r) => {
                         // Viewed failures stop being sealed: move them to Development.
@@ -463,6 +494,15 @@ impl CalibrationSession {
         let heldout = self.recording.as_ref().is_some_and(|r| matches!(r.kind.intent().1, Partition::SealedValidation));
         !heldout && self.ghost().is_some() && self.guidance.opacity() > 0.0
     }
+    /// Switch the gesture that Fit, the ghost and the "most limiting" hint focus on.
+    pub fn cycle_target(&mut self) {
+        self.target = if self.target == "index_pinch" { "palm_up_hold".into() } else { "index_pinch".into() };
+        self.guidance.off();
+        self.personal_ghost = None;
+        self.say(format!("target gesture: {} (ghost guidance reset)", self.target));
+        self.log("target", json!({"target": self.target}));
+    }
+
     /// Off → personal → generic → off. A personal ghost needs a confirmed natural take first.
     pub fn cycle_guidance(&mut self) {
         self.guidance.cycle();

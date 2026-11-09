@@ -134,7 +134,7 @@ fn full_lifecycle_capture_confirm_fit_validate_commit_undo_reload() {
 
     // Second accepted revision via advanced dial. The sealed takes were already viewed when
     // validating revision 1's candidate, so they no longer count: fresh held-out takes needed.
-    s2.set_param(ids::PALM_UP_HOLD_MS, 450.0);
+    s2.set_param(ids::PINCH_GAP_ENTER, ((enter + 0.002) * 1e4).round() / 1e4);
     s2.validate();
     let r = s2.last_validation().unwrap();
     assert!(matches!(r.verdict, Verdict::InsufficientEvidence(_)), "{r:#?}");
@@ -483,4 +483,93 @@ fn assisted_takes_record_their_cue_and_heldout_takes_never_show_one() {
     let Some(FitOutcome::Candidate { explanation, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
     assert!(explanation[0].contains("1 natural, 3 ghost-assisted"), "{}", explanation[0]);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------- palm-up fitting + per-gesture validation ----------------
+
+#[test]
+fn sustained_palm_up_is_the_level_held_for_the_whole_hold_window() {
+    let dir = tmp("sustained");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPalmUp, "palm-up-hold");
+    f.take(&mut s, TakeKind::FitNegative, "palm-up-brief");
+    f.take(&mut s, TakeKind::FitNegative, "palm-tilt");
+    let ids_ = take::list_takes(&dir);
+    let v = |i: usize| gesture_lab::fit::sustained_palm_up(&take::load_take(&dir, &ids_[i]).unwrap(), 300.0).0.unwrap();
+    assert!(v(0) > 0.95, "held palm-up {}", v(0));
+    assert!(v(1) < 0.9, "a 150 ms flash is not held for 300 ms: {}", v(1));
+    assert!((v(2) - 0.55).abs() < 0.03, "tilt held at ~0.55: {}", v(2));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn palm_up_fit_then_validation_requires_held_out_palm_up_data() {
+    let dir = tmp("palmfit");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPalmUp, "palm-up-hold");
+    f.take(&mut s, TakeKind::FitPalmUp, "palm-up-hold");
+    f.take(&mut s, TakeKind::FitNegative, "palm-tilt");
+    f.take(&mut s, TakeKind::FitNegative, "palm-up-brief");
+    f.take(&mut s, TakeKind::FitPinch, "pinch"); // another gesture = negative for palm-up
+    s.confirm_labels();
+    s.cycle_target();
+    assert_eq!(s.target(), "palm_up_hold");
+    s.fit();
+    let Some(FitOutcome::Candidate { changed, explanation, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
+    assert_eq!(changed[0].0, ids::PALM_UP_ENTER);
+    let enter = changed[0].2;
+    assert!((0.6..0.95).contains(&enter), "fitted palm-up enter {enter}; {explanation:?}");
+    assert!(s.draft_values()[ids::PALM_UP_EXIT] <= enter - 0.02);
+    // only palm-up changed vs HEAD: palm-up held-out data is required, pinch data is not enough
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
+    f.take(&mut s, TakeKind::HeldOutNegative, "near-miss");
+    s.confirm_labels();
+    s.validate();
+    let r = s.last_validation().unwrap().clone();
+    assert_eq!(r.required_gestures, vec!["palm_up_hold".to_string()]);
+    assert!(matches!(&r.verdict, Verdict::InsufficientEvidence(v) if v.iter().any(|x| x.contains("held-out palm_up_hold"))), "{:?}", r.verdict);
+    f.take(&mut s, TakeKind::HeldOutPalmUp, "palm-up-hold");
+    f.take(&mut s, TakeKind::HeldOutPalmUp, "palm-up-hold");
+    f.take(&mut s, TakeKind::HeldOutNegative, "palm-tilt");
+    s.confirm_labels();
+    s.validate();
+    let r = s.last_validation().unwrap().clone();
+    // the earlier held-out takes were viewed by this same candidate: still usable
+    assert_eq!(r.verdict, Verdict::Passed, "{r:#?}");
+    let g = &r.per_gesture["palm_up_hold"];
+    assert_eq!((g.positive_takes, g.recalled, g.false_events), (2, 2, 0));
+    assert!(g.negative_takes >= 3, "pinch, near-miss and tilt takes are palm-up negatives");
+    s.commit();
+    assert_eq!(s.store().head().unwrap(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn conflicting_palm_up_examples_are_reported_not_fitted() {
+    let dir = tmp("palmconflict");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPalmUp, "palm-up-hold");
+    f.take(&mut s, TakeKind::FitPalmUp, "palm-tilt"); // "intended" palm-up held only at 0.55
+    f.take(&mut s, TakeKind::FitNegative, "palm-tilt");
+    s.confirm_labels();
+    s.cycle_target();
+    s.fit();
+    assert!(matches!(s.last_fit(), Some(FitOutcome::ConflictingIntents { .. })), "{:?}", s.last_fit());
+    assert_eq!(s.draft_values()[ids::PALM_UP_ENTER], 0.80, "draft untouched");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn changed_parameters_without_a_recipe_block_validation() {
+    let head = Profile::starter();
+    let mut d = head.edit();
+    d.set(&ParameterId::new(ids::OPEN_SPREAD_ENTER), 0.09).unwrap();
+    d.set(&ParameterId::new(ids::MAX_GAP_MS), 200.0).unwrap();
+    let cand = d.validate().unwrap();
+    let (g, blocked) = gesture_lab::validate::changed_gestures(&cand, &head);
+    assert!(g.is_empty());
+    assert_eq!(blocked, vec![ids::MAX_GAP_MS.to_string(), ids::OPEN_SPREAD_ENTER.to_string()]);
 }

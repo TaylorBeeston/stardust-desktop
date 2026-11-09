@@ -60,6 +60,7 @@ enum Cmd {
     Undo,
     Activate,
     Guidance,
+    Target,
 }
 
 const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
@@ -76,6 +77,9 @@ const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
     ("Commit", Cmd::Commit, -0.02, -0.285),
     ("Undo", Cmd::Undo, 0.125, -0.285),
     ("Activate (all apps)", Cmd::Activate, 0.27, -0.285),
+    ("Rec fit palm-up", Cmd::Rec(TakeKind::FitPalmUp), 0.125, -0.355),
+    ("Rec held-out palm-up", Cmd::Rec(TakeKind::HeldOutPalmUp), 0.27, -0.355),
+    ("Target gesture", Cmd::Target, 0.415, -0.355),
 ];
 const DIAL_PINCH: (f32, f32) = (-0.50, -0.40);
 const DIAL_HOLD: (f32, f32) = (-0.12, -0.40);
@@ -126,6 +130,7 @@ impl Lab {
                 Cmd::Undo => s.undo(),
                 Cmd::Activate => s.activate_head(),
                 Cmd::Guidance => s.cycle_guidance(),
+                Cmd::Target => s.cycle_target(),
             }
             rt.session_shown = session_text(rt);
             rt.evidence_shown = evidence_text(rt);
@@ -304,9 +309,11 @@ fn session_text(rt: &Runtime) -> String {
     let active = s.store().active().map(|a| format!("rev {}", a.revision)).unwrap_or("none".into());
     let d = s.draft_values();
     out.push_str(&format!(
-        "\nPROFILE  HEAD rev {head}  | ACTIVE (machine-wide): {active}\nDRAFT pinch enter {} exit {} | palm hold {:.0} ms {}\n",
+        "\nPROFILE  HEAD rev {head}  | ACTIVE (machine-wide): {active}\nDRAFT pinch enter {} exit {} | palm-up enter {:.2} exit {:.2} hold {:.0} ms {}\n",
         mm(d[ids::PINCH_GAP_ENTER]),
         mm(d[ids::PINCH_GAP_EXIT]),
+        d[ids::PALM_UP_ENTER],
+        d[ids::PALM_UP_EXIT],
         d[ids::PALM_UP_HOLD_MS],
         s.draft_problem().map(|p| format!("INVALID: {p}")).unwrap_or_else(|| "valid".into())
     ));
@@ -328,10 +335,13 @@ fn session_text(rt: &Runtime) -> String {
             Verdict::Failed(x) => format!("FAILED: {}", x.join("; ")),
             Verdict::InsufficientEvidence(x) => format!("INSUFFICIENT: {}", x.join("; ")),
         };
-        out.push_str(&format!(
-            "VALIDATION {v}\n  held-out pinches {}/{} | false {} in {:.1}s negatives | dup {}\n",
-            r.recalled, r.positive_takes, r.false_events, r.negative_valid_ms / 1e3, r.duplicate_completions
-        ));
+        out.push_str(&format!("VALIDATION {v}\n"));
+        for (g, x) in &r.per_gesture {
+            out.push_str(&format!(
+                "  {g}: held-out {}/{} recalled | false {} in {:.1}s negatives | dup {}\n",
+                x.recalled, x.positive_takes, x.false_events, x.negative_valid_ms / 1e3, x.duplicate_completions
+            ));
+        }
     }
     out.push_str("\n");
     for m in s.messages.iter().rev().take(3) {
