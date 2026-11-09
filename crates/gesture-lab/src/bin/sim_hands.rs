@@ -6,7 +6,7 @@
 //! native metrics, and only routes to handlers whose field is within 3 cm of the palm.
 //!
 //! Commands arrive one per line on the FIFO named by `GESTURE_SIM_FIFO`:
-//!   play <script>   (see gesture_lab::script::NAMES)    hide | show    side left|right
+//!   play `<script>` (see `gesture_lab::script::NAMES`)    hide | show    side left|right
 //! Each finished command logs `SCRIPT_DONE <command> frames=<n>`.
 
 #![allow(

@@ -29,7 +29,7 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: 
 - One implementation in the add-on, used by the lab's store and every reader:
   - `profile::write_atomic`: a unique temp file per writer (pid + counter + nanos), fsync, rename, fsync the dir. Readers see the old or the new file, never a mix; last writer wins.
   - `profile::write_new_atomic`: an immutable revision appears complete via a no-clobber hard link. Creating revision N **is** the compare-and-swap, so concurrent commits have exactly one winner. `HEAD` is now a hint, rolled forward over a revision whose writer stopped before updating it (before this change, such an orphan blocked every later commit).
-- **Versioned schema.** `check_schema` accepts `<name>-vN` up to `SUPPORTED_FORMAT_VERSION` (1). Newer files are refused with "written by a newer format (vN); this build understands up to v1". Non-essential fields default when missing (user, parent, timestamps, versions, scope); a missing essential field is named ("missing field `definition_hash`").
+- **Versioned schema.** `check_schema` accepts `<name>-vN` up to the version in that schema's own constant (both 1 today; each format can move independently). Newer files are refused with "written by a newer format (vN); this build understands up to v1". Non-essential fields default when missing (user, parent, timestamps, versions, scope); a missing essential field is named ("missing field `definition_hash`").
 - **Readers keep the last good profile** and log `WARN shared gesture profile unusable: <reason>; keeping the last good profile (rev N)` once per distinct failure. A failed read is re-checked each poll even if the bytes are unchanged, so an ACTIVE written before its revision recovers by itself. The status no longer nests "keeping error: … keeping …".
 - **Tests:** add-on 16 (8 new: truncated, newer format, sparse/missing fields, out-of-order write, 4 concurrent writers vs a polling reader, no-clobber race, and cross-process (the test binary re-executes itself as a separate writer process while a running recognizer hot-reloads)); lab 25 (concurrent commits + interrupted writer). `core-verify.sh` passes, live unchanged: `.verify-evidence/gesture-core/20261108-233338-1971377/`.
 - **Negative control:** with the concurrent test's writers switched to `std::fs::write`, the reader saw an empty ACTIVE on its first read. The test detects the failure it guards against.
@@ -103,7 +103,7 @@ Behaviour is unchanged: completions are identical (104 / 208).
 - **`cargo fmt`:** the three crates of this work (`stardust-desktop-hand-gestures`, `stardust-gestures`, `gesture-lab`) were reformatted; `cargo fmt --check` is clean for them. There is no `rustfmt.toml`. Other crates were left alone (e.g. palm-reach still has 12 diffs); they aren't part of this work.
 - **`cargo clippy --all-targets -- -D warnings`** is clean for the three crates. Fixes: 10 collapsible `if`s and small rewrites (`clippy --fix`), type aliases for callback types, `?` in `UpTracker::poll`, and `SharedUpdate::Activated` boxed (rare, large). `clippy::mutable_key_type` is allowed with a stated reason: `InputMethod` hashes by its stable ref identity, as molecules' own `InputQueue` map does.
 - **Dead code removed:** `CalibrationSession::dial_released` and `audition` (an A/B helper never wired into the UI). Kept deliberately: `Profile::pose_name` (pairs with `gesture_name`) and `GestureObserver::take_dirty` (documented API mirroring `InputQueue::handle_events`).
-- **Every verify skill, end to end, on the final code:**
+- **Verify skills on the final code:** every gesture skill end to end. Of verify-stardust-desktop, only the safe subset ran (see below; whether the rest may run is a decision for Taylor).
   - **verify-gesture-core:** `core-verify.sh` passes, live unchanged (`.verify-evidence/gesture-core/20261109-000845-2137492/`).
   - **verify-gesture-lab:** journey 26/26, ghost 11/11, palm-up 8/8, ranges 9/9, gravity 10/10 (stage + assumed), robustness 7/7.
   - **verify-stardust-gestures:**
@@ -141,7 +141,9 @@ Behaviour is unchanged: completions are identical (104 / 208).
 - The command lines were checked against this build. The replay line format and the `STARDUST_INSTANCE` requirement were Measured; the live instance name `stardust-0` is a default to check.
 
 ### Milestone 4 commits
-`d76899f` (1) · `a372bda` (2) · `f835f04` (3) · `79bfefd` (4) · `afca8e0` (5) · `5a3f96e` (6) · `de61dc9` (7) · `05acc6a` (8) · item 9 and these notes in the final commit. All local; nothing pushed, installed or restarted.
+`d76899f` (1) · `a372bda` (2) · `f835f04` (3) · `79bfefd` (4) · `afca8e0` (5) · `5a3f96e` (6) · `de61dc9` (7) · `05acc6a` (8) · `24bd248` (9)
+- After those, there are review follow-ups: final perf ranges; per-schema format versions; rustdoc `-D warnings` clean on all three crates (it had been checked on the add-on only); the headset capture-step fix. See `git log` on this branch for the last hash.
+- All local; nothing pushed, installed or restarted.
 
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 

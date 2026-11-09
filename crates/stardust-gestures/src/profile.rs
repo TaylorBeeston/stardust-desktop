@@ -31,13 +31,13 @@ pub const DEFAULT_USER: &str = "local-user";
 pub const PROFILE_SCHEMA: &str = "gesture-lab-profile-revision-v1";
 /// Schema tag of the `ACTIVE` file.
 pub const ACTIVATION_SCHEMA: &str = "stardust-gestures-activation-v1";
-/// Newest on-disk format version this build understands (the `-vN` suffix of the schemas).
-pub const SUPPORTED_FORMAT_VERSION: u32 = 1;
-
-/// Accept `<prefix>-vN` with N ≤ supported; explain anything else.
+/// Accept `<prefix>-vN` when N is at most the version in `expected` (each schema constant
+/// carries its own newest supported version, so the two formats can move independently);
+/// explain anything else.
 pub fn check_schema(found: &str, expected: &str) -> Result<(), String> {
-    let (prefix, _) = expected
+    let (prefix, supported) = expected
         .rsplit_once("-v")
+        .and_then(|(p, v)| Some((p, v.parse::<u32>().ok()?)))
         .expect("schema constants end in -vN");
     let Some((p, v)) = found.rsplit_once("-v") else {
         return Err(format!("unrecognised schema '{found}'"));
@@ -48,9 +48,9 @@ pub fn check_schema(found: &str, expected: &str) -> Result<(), String> {
         ));
     }
     match v.parse::<u32>() {
-        Ok(n) if n <= SUPPORTED_FORMAT_VERSION => Ok(()),
+        Ok(n) if n <= supported => Ok(()),
         Ok(n) => Err(format!(
-            "written by a newer format (v{n}); this build understands up to v{SUPPORTED_FORMAT_VERSION}"
+            "written by a newer format (v{n}); this build understands up to v{supported}"
         )),
         Err(_) => Err(format!("unrecognised schema version in '{found}'")),
     }

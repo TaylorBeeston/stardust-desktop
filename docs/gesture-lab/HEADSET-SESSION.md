@@ -103,7 +103,10 @@ Work top to bottom. Each block has a time box, steps, and **what to record**. A 
 
 1. Look at the demo text. `scope:` says **GLOBAL** if your hand's input method honours observe-only, otherwise **app-local** with a reason.
 2. If GLOBAL: pinch **outside** the demo's zone (anywhere near you). The demo's count should still go up.
-3. Hold `select` on the demo's **capture pad** with the *pointer* (or any UI that captures your hand), and pinch with the other hand. Does the demo still count it?
+3. **Pinch during someone else's capture.** The demo's capture pad captures **pointers only**; it ignores hands.
+   - **With a controller or other pointer:** hold `select` on the capture pad, and pinch with your free hand. Does the demo still count it?
+   - **With bare hands:** the pad can't capture. Use something that captures your hand instead, if you know one (grabbing and dragging a panel probably does; Inferred). Hold that capture with one hand and pinch with the other.
+   - If neither is possible, write **"capture step not done: nothing captured the hand"**. An empty result here must not count as a pass: this is the step that tests the privacy question.
 4. Open any ordinary app panel and use it normally. Does anything behave differently (hover highlights, buttons) while the demo is running? It shouldn't.
 
 **Record:**

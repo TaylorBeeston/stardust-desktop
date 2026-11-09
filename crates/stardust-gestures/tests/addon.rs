@@ -740,3 +740,21 @@ fn gesture_name_constants_match_the_profile_and_typos_are_named() {
         "{e}"
     );
 }
+
+#[test]
+fn each_schema_supports_its_own_version() {
+    // a hypothetical v2 of one format must not make the reader accept v2 of the other
+    assert!(
+        check_schema(
+            "gesture-lab-profile-revision-v2",
+            "gesture-lab-profile-revision-v2"
+        )
+        .is_ok()
+    );
+    assert!(
+        check_schema("stardust-gestures-activation-v2", ACTIVATION_SCHEMA)
+            .unwrap_err()
+            .contains("up to v1")
+    );
+    assert!(check_schema("stardust-gestures-activation-v1", ACTIVATION_SCHEMA).is_ok());
+}

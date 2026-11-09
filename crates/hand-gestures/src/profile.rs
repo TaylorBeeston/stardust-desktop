@@ -385,7 +385,7 @@ impl ProfileDraft {
     pub fn get(&self, id: &str) -> Option<f64> {
         self.values.get(&ParameterId::new(id)).copied()
     }
-    /// Range-checked set. Cross-parameter constraints are checked in [`validate`], and are
+    /// Range-checked set. Cross-parameter constraints are checked in [`Self::validate`], and are
     /// reported, never silently "fixed".
     pub fn set(&mut self, id: &ParameterId, value: f64) -> Result<(), Error> {
         let def = DEFS
