@@ -18,7 +18,9 @@
 #   click <x> <y>           left click (server MousePointer `select`) on the private display
 #   drag <x> <y> <x2> <y2> [steps]   press, move in steps, release (dial turns)
 #   circle <cx> <cy> <r> <deg_from> <deg_to> [steps]  press at angle, sweep arc, release
-#   hands <script>          tell the sim-hand client to play a script (see sim-hands.md)
+#   press "<button>"        click a lab button by its label (UI_TARGET from the lab log); waits for UI_PRESSED
+#   turn "<dial>" <deg> [start_deg]  press dial centre, drag to 3x radius, sweep <deg> (+ = ccw)
+#   hands <command>         sim-hand client: play <script> | hide | show | side left|right
 #   lab <args...>           run the lab CLI (inspect/replay) against this run's data dir
 #   down                    stop owned processes, verify none survive, compare live baseline
 #   evidence                print the evidence dir of the current run
@@ -184,6 +186,7 @@ cmd_up() {
     launch lab "$run/logs/lab.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
       GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=gesture_lab=info \
       "$run/prefix/bin/gesture-lab" ui
+    mkfifo -m 600 "$run/hands.fifo"
     launch hands "$run/logs/hands.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
       GESTURE_SIM_FIFO="$run/hands.fifo" RUST_LOG=gesture_sim_hands=info \
       "$run/prefix/bin/gesture-sim-hands"
@@ -257,25 +260,26 @@ PY
   echo "$dest"
 }
 
+# Pointer actions use XTEST (no --window): winit ignores XSendEvent-synthesised events.
 xd() { local run; run=$(run_dir); DISPLAY=":$(cat "$run/display")" XAUTHORITY=/dev/null xdotool "$@"; }
 win() { xd search --name 'Stardust' 2>/dev/null | head -1; }
 
 cmd_click() {
   local w; w=$(win); [[ -n "$w" ]] || die "no Stardust window on private display"
-  xd mousemove --window "$w" "$1" "$2"; sleep 0.15
-  xd mousedown --window "$w" 1; sleep 0.25; xd mouseup --window "$w" 1; sleep 0.3
+  xd mousemove "$1" "$2"; sleep 0.15
+  xd mousedown 1; sleep 0.25; xd mouseup 1; sleep 0.3
   echo "$(date -Iseconds) click $1 $2" >> "$(evid_dir)/actions.log"; echo "click $1 $2"
 }
 
 cmd_drag() {
   local w; w=$(win); [[ -n "$w" ]] || die "no Stardust window"
   local x="$1" y="$2" x2="$3" y2="$4" steps="${5:-12}"
-  xd mousemove --window "$w" "$x" "$y"; sleep 0.15; xd mousedown --window "$w" 1; sleep 0.2
+  xd mousemove "$x" "$y"; sleep 0.15; xd mousedown 1; sleep 0.2
   local i
   for i in $(seq 1 "$steps"); do
-    xd mousemove --window "$w" $(( x + (x2-x)*i/steps )) $(( y + (y2-y)*i/steps )); sleep 0.06
+    xd mousemove $(( x + (x2-x)*i/steps )) $(( y + (y2-y)*i/steps )); sleep 0.06
   done
-  sleep 0.15; xd mouseup --window "$w" 1; sleep 0.3
+  sleep 0.15; xd mouseup 1; sleep 0.3
   echo "$(date -Iseconds) drag $x $y -> $x2 $y2 steps=$steps" >> "$(evid_dir)/actions.log"; echo "drag $x,$y -> $x2,$y2"
 }
 
@@ -287,11 +291,48 @@ import math,sys
 cx,cy,r,a0,a1,n=map(float,sys.argv[1:]); n=int(n)
 for i in range(n+1):
     a=math.radians(a0+(a1-a0)*i/n); print(round(cx+r*math.cos(a)), round(cy-r*math.sin(a)))' "$cx" "$cy" "$r" "$a0" "$a1" "$steps")
-  xd mousemove --window "$w" "$cx" "$cy"; sleep 0.15; xd mousedown --window "$w" 1; sleep 0.25
-  while read -r px py; do xd mousemove --window "$w" "$px" "$py"; sleep 0.05; done <<< "$pts"
-  sleep 0.2; xd mouseup --window "$w" 1; sleep 0.3
+  xd mousemove "$cx" "$cy"; sleep 0.15; xd mousedown 1; sleep 0.25
+  while read -r px py; do xd mousemove "$px" "$py"; sleep 0.05; done <<< "$pts"
+  sleep 0.2; xd mouseup 1; sleep 0.3
   echo "$(date -Iseconds) circle c=$cx,$cy r=$r $a0->$a1 deg steps=$steps (pressed at centre)" >> "$(evid_dir)/actions.log"
   echo "circle $cx,$cy r=$r $a0->$a1"
+}
+
+target_of() {  # kind name -> "x y [r=..]" from the lab's own UI_TARGET log lines
+  local run; run=$(run_dir)
+  grep -o "UI_TARGET $1 \"$2\" .*" "$run/logs/lab.log" | tail -1 | sed -E "s/^UI_TARGET $1 \"[^\"]*\" //"
+}
+
+cmd_press() {
+  local t; t=$(target_of button "$1"); [[ -n "$t" ]] || die "no UI_TARGET for button \"$1\""
+  local x y; read -r x y <<< "$t"
+  local n0; n0=$(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true)
+  cmd_click "$x" "$y" >/dev/null
+  for _ in $(seq 1 30); do [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] && break; sleep 0.1; done
+  [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] || die "press \"$1\" at $x,$y produced no UI_PRESSED"
+  local got; got=$(grep 'UI_PRESSED' "$(run_dir)/logs/lab.log" | tail -1 | sed 's/.*UI_PRESSED //' || true)
+  echo "$(date -Iseconds) press \"$1\" at $x,$y -> $got" >> "$(evid_dir)/actions.log"
+  echo "pressed \"$1\" -> $got"
+}
+
+cmd_turn() {  # turn <dial name> <degrees, +ccw> : press at centre, drag out to the rim, sweep
+  local t; t=$(target_of dial "$1"); [[ -n "$t" ]] || die "no UI_TARGET for dial \"$1\""
+  local x y r; read -r x y r <<< "$t"; r=${r#r=}
+  local deg="$2" start="${3:-0}"
+  local rr=$(( r * 3 ))
+  local w; w=$(win)
+  local pts; pts=$(python3 -I -c '
+import math,sys
+cx,cy,r,a0,d=map(float,sys.argv[1:]); n=max(8,int(abs(d)/6))
+for i in range(n+1):
+    a=math.radians(a0+d*i/n); print(round(cx+r*math.cos(a)), round(cy-r*math.sin(a)))' "$x" "$y" "$rr" "$start" "$deg")
+  xd mousemove "$x" "$y"; sleep 0.2; xd mousedown 1; sleep 0.3
+  local first; first=$(head -1 <<< "$pts")
+  xd mousemove $first; sleep 0.3
+  while read -r px py; do xd mousemove "$px" "$py"; sleep 0.06; done <<< "$pts"
+  sleep 0.3; xd mouseup 1; sleep 0.4
+  echo "$(date -Iseconds) turn dial \"$1\" centre=$x,$y radius_px=$rr from=${start}deg by=${deg}deg" >> "$(evid_dir)/actions.log"
+  echo "turned \"$1\" by $deg deg"
 }
 
 cmd_hands() {
@@ -369,6 +410,8 @@ case "${1:-}" in
   drag) shift; cmd_drag "$@" ;;
   circle) shift; cmd_circle "$@" ;;
   hands) shift; cmd_hands "$@" ;;
+  press) shift; cmd_press "$@" ;;
+  turn) shift; cmd_turn "$@" ;;
   lab) shift; cmd_lab "$@" ;;
   down) shift; cmd_down "$@" ;;
   evidence) evid_dir ;;

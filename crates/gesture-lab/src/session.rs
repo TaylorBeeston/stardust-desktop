@@ -68,6 +68,8 @@ pub struct CalibrationSession {
     last_validation: Option<(ValidationReport, Option<ValidatedCandidate>)>,
     pub messages: Vec<String>,
     preview_events: Vec<GestureEvent>,
+    /// Review rows are derived from disk; rebuilt only after take/label/split changes.
+    review_cache: std::cell::RefCell<Option<Vec<String>>>,
 }
 
 fn values_of(p: &Profile) -> BTreeMap<String, f64> {
@@ -99,6 +101,7 @@ impl CalibrationSession {
             last_validation: None,
             messages: Vec::new(),
             preview_events: Vec::new(),
+            review_cache: std::cell::RefCell::new(None),
         };
         s.revalidate_draft();
         s.log("session_open", json!({"head": head_rev, "data_dir": data, "takes": take_seq}));
@@ -159,8 +162,11 @@ impl CalibrationSession {
                 match rec.engine.push(i.clone()) {
                     Ok(f) => {
                         rec.completions += f.gestures.iter().filter(|e| e.gesture_name == "index_pinch" && e.transition == hand_gestures::GestureTransition::Completed).count() as u32;
-                        if let Err(e) = rec.writer.push(i, &f.gestures) {
-                            tracing::warn!("take write failed: {e}");
+                        // exact duplicates changed nothing in the engine; don't record them
+                        if !f.duplicate {
+                            if let Err(e) = rec.writer.push(i, &f.gestures) {
+                                tracing::warn!("take write failed: {e}");
+                            }
                         }
                     }
                     Err(e) => tracing::debug!("take engine rejected input: {e}"),
@@ -223,6 +229,7 @@ impl CalibrationSession {
     }
 
     pub fn end_take(&mut self) {
+        self.invalidate();
         let Some(rec) = self.recording.take() else {
             self.say("not recording");
             return;
@@ -251,6 +258,17 @@ impl CalibrationSession {
 
     /// Per-take review rows: id, kind, latest label state, observed gap minimum.
     pub fn review(&self) -> Vec<String> {
+        if let Some(r) = self.review_cache.borrow().as_ref() {
+            return r.clone();
+        }
+        let rows = self.review_uncached();
+        *self.review_cache.borrow_mut() = Some(rows.clone());
+        rows
+    }
+    fn invalidate(&self) {
+        *self.review_cache.borrow_mut() = None;
+    }
+    fn review_uncached(&self) -> Vec<String> {
         let mut rows = Vec::new();
         for id in take::list_takes(&self.data).iter().rev().take(8) {
             let Ok(t) = take::load_take(&self.data, id) else { continue };
@@ -280,6 +298,7 @@ impl CalibrationSession {
 
     /// Explicit human confirmation of every prompt-suggested label currently shown.
     pub fn confirm_labels(&mut self) {
+        self.invalidate();
         let mut n = 0;
         for id in take::list_takes(&self.data) {
             if let Some(a) = dataset::latest_annotation(&self.data, &id) {
@@ -294,6 +313,7 @@ impl CalibrationSession {
     }
 
     pub fn exclude_last(&mut self, reason: &str) {
+        self.invalidate();
         let Some(id) = take::list_takes(&self.data).pop() else { return };
         let prompt = dataset::latest_annotation(&self.data, &id).map(|a| a.prompt).unwrap_or(PromptCondition::NaturalNoCue);
         let _ = dataset::add_annotation(&self.data, &id, IntendedClass::Exclude { reason: reason.into() }, AnnotationOrigin::UserConfirmed { annotator: self.user.clone() }, prompt, reason);
@@ -343,6 +363,7 @@ impl CalibrationSession {
     }
 
     pub fn validate(&mut self) {
+        self.invalidate();
         let Some(candidate) = self.draft_profile() else {
             self.say("draft invalid; cannot validate");
             return;

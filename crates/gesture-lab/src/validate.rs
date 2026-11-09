@@ -106,7 +106,10 @@ pub fn validate(
 ) -> Result<(ValidationReport, Option<ValidatedCandidate>), String> {
     let mut per_take = Vec::new();
     let mut excluded = Vec::new();
-    let mut notes = vec!["pilot acceptance gates only; not an always-on false-activation guarantee".to_string()];
+    let mut notes = vec![
+        "pilot acceptance gates only; not an always-on false-activation guarantee".to_string(),
+        "scope: validates index_pinch only; palm_up_hold and open_hand parameters are NOT covered by held-out data in v1".to_string(),
+    ];
     let mut compat = "exact".to_string();
     let (mut pos, mut rec, mut miss, mut dup, mut negs, mut fals, mut neg_ms) = (0, 0, 0, 0u32, 0, 0u32, 0.0);
     for e in dataset.entries(Partition::SealedValidation) {

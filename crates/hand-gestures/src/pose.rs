@@ -24,7 +24,7 @@ impl Feature {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Feature::IndexThumbGap => "thumb–index gap",
+            Feature::IndexThumbGap => "thumb-index gap",
             Feature::PalmUpAlignment => "palm-up alignment",
             Feature::FingertipSpread => "fingertip spread",
             Feature::NativePinch => "native pinch strength",

@@ -1,1 +1,541 @@
-fn main() {}
+//! gesture-lab — io.github.TaylorBeeston.GestureLab
+//!
+//!   gesture-lab ui                 Stardust calibration/tuning lab (asteroids client)
+//!   gesture-lab inspect            read-only dump of takes, labels, splits, profiles (JSON)
+//!   gesture-lab replay [--take ID] replay takes with the same Engine; compare to live logs
+//!   gesture-lab version
+//!
+//! The lab has no action sink, never captures input and never changes other clients.
+
+mod adapter;
+
+use gesture_lab::dataset::{self, AnnotationOrigin, IntendedClass};
+use gesture_lab::fit::FitOutcome;
+use gesture_lab::session::{CalibrationSession, TakeKind};
+use gesture_lab::take::{self, Metadata, SourceFingerprint};
+use gesture_lab::validate::Verdict;
+use gesture_lab::{replay, APP_ID};
+use glam::Quat;
+use hand_gestures::*;
+use serde::{Deserialize, Serialize};
+use stardust_xr_asteroids::{
+    elements::{Button, Dial, Lines as LinesEl, Spatial as SpatialEl, Text},
+    ClientState, Component, ComponentCreateInfo, Context, CustomElement as _, Element, Entity, Inners, Migrate, Reify, Tasker, Transformable as _,
+};
+use stardust_xr_fusion::{
+    client::FrameInfo,
+    drawable::{Line, LinePoint},
+    fields::Shape,
+    types::{rgba_linear, Color},
+};
+use stardust_xr_molecules::input_action::InputQueue;
+use std::sync::Mutex;
+
+const GIT_REV: &str = match option_env!("GESTURE_LAB_GIT_REV") {
+    Some(v) => v,
+    None => "unknown",
+};
+
+// ---------- layout (client-root metres; flatscreen camera at origin looking −Z) ----------
+const PANEL_Z: f32 = -0.45;
+const OBSERVE_CENTER: [f32; 3] = [0.66, 0.05, -0.42];
+const OBSERVE_RADIUS: f32 = 0.15;
+const BTN_W: f32 = 0.135;
+const BTN_H: f32 = 0.045;
+const FOV_Y_DEG: f32 = 100.0;
+const SCREEN: (f32, f32) = (1280.0, 720.0);
+
+fn screen_of(p: [f32; 3]) -> (i32, i32) {
+    let f = (SCREEN.1 / 2.0) / (FOV_Y_DEG.to_radians() / 2.0).tan();
+    ((SCREEN.0 / 2.0 + p[0] / -p[2] * f).round() as i32, (SCREEN.1 / 2.0 - p[1] / -p[2] * f).round() as i32)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cmd {
+    Rec(TakeKind),
+    Stop,
+    Confirm,
+    Exclude,
+    Fit,
+    Validate,
+    Commit,
+    Undo,
+    Activate,
+}
+
+const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
+    ("Rec fit pinch", Cmd::Rec(TakeKind::FitPinch), -0.60, -0.215),
+    ("Rec fit negative", Cmd::Rec(TakeKind::FitNegative), -0.455, -0.215),
+    ("Rec held-out pinch", Cmd::Rec(TakeKind::HeldOutPinch), -0.31, -0.215),
+    ("Rec held-out negative", Cmd::Rec(TakeKind::HeldOutNegative), -0.165, -0.215),
+    ("Stop take", Cmd::Stop, -0.02, -0.215),
+    ("Confirm labels", Cmd::Confirm, -0.60, -0.285),
+    ("Exclude last", Cmd::Exclude, -0.455, -0.285),
+    ("Fit", Cmd::Fit, -0.31, -0.285),
+    ("Validate", Cmd::Validate, -0.165, -0.285),
+    ("Commit", Cmd::Commit, -0.02, -0.285),
+    ("Undo", Cmd::Undo, 0.125, -0.285),
+    ("Activate", Cmd::Activate, 0.27, -0.285),
+];
+const DIAL_PINCH: (f32, f32) = (-0.50, -0.40);
+const DIAL_HOLD: (f32, f32) = (-0.12, -0.40);
+const DIAL_RADIUS: f32 = 0.035;
+
+struct Runtime {
+    session: CalibrationSession,
+    adapter: adapter::SuisAdapter,
+    last: Option<RecognitionFrame>,
+    hands: Vec<Vec<[f32; 3]>>,
+    frames: u64,
+    last_tick: Option<SampleTime>,
+    /// Throttled copy of the evidence text (the server re-meshes text on every change).
+    evidence_shown: String,
+    session_shown: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Lab {
+    #[serde(skip)]
+    rt: Option<Mutex<Runtime>>,
+}
+impl Migrate for Lab {
+    type Old = Self;
+}
+
+fn source_fingerprint() -> SourceFingerprint {
+    SourceFingerprint {
+        source_family: adapter::FAMILY.into(),
+        hardware_model: Metadata::Unavailable,
+        tracker_runtime: Metadata::Unavailable,
+        firmware: Metadata::Unavailable,
+        adapter_build: format!("gesture-lab {} {}", env!("CARGO_PKG_VERSION"), GIT_REV),
+        joint_schema: "suis-0.53-hand (26 joints, no validity flags)".into(),
+        metric_semantics: vec![adapter::METRIC_SEMANTICS.into()],
+        coordinate_convention: "lab client root, metres, +Y assumed up".into(),
+        time_semantics: "input-method declared Timestamp (acquisition unknown)".into(),
+        mount_alignment: Metadata::Unavailable,
+    }
+}
+
+impl Lab {
+    fn with<R>(&self, f: impl FnOnce(&Runtime) -> R) -> Option<R> {
+        self.rt.as_ref().map(|m| f(&m.lock().unwrap()))
+    }
+    fn with_mut<R>(&mut self, f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
+        self.rt.as_mut().map(|m| f(m.get_mut().unwrap()))
+    }
+    fn run(&mut self, cmd: Cmd) {
+        tracing::info!(target: "gesture_lab", "UI_PRESSED {:?}", cmd);
+        self.with_mut(|rt| {
+            let s = &mut rt.session;
+            match cmd {
+                Cmd::Rec(k) => s.begin_take(k),
+                Cmd::Stop => s.end_take(),
+                Cmd::Confirm => s.confirm_labels(),
+                Cmd::Exclude => s.exclude_last("excluded in review"),
+                Cmd::Fit => s.fit(),
+                Cmd::Validate => s.validate(),
+                Cmd::Commit => s.commit(),
+                Cmd::Undo => s.undo(),
+                Cmd::Activate => {
+                    let at = rt.last_tick.unwrap_or(SampleTime(0));
+                    s.activate_head(at)
+                }
+            }
+            rt.session_shown = session_text(rt);
+            rt.evidence_shown = evidence_text(rt);
+        });
+    }
+    fn observe(&mut self, queue: &InputQueue, info: &FrameInfo) {
+        self.with_mut(|rt| {
+            let snaps: Vec<_> = queue.input().iter().map(|(m, s)| (m.clone(), s.clone())).collect();
+            rt.hands = snaps
+                .iter()
+                .filter_map(|(_, s)| match s.input() {
+                    stardust_xr_fusion::suis::InputDataType::Hand { data: h } => {
+                        let p = |j: &stardust_xr_fusion::suis::Joint| [j.pose.position.x, j.pose.position.y, j.pose.position.z];
+                        let mut pts = vec![p(&h.wrist), p(&h.palm)];
+                        pts.extend([p(&h.thumb.metacarpal), p(&h.thumb.proximal), p(&h.thumb.distal), p(&h.thumb.tip)]);
+                        for f in [&h.index, &h.middle, &h.ring, &h.little] {
+                            pts.extend([p(&f.metacarpal), p(&f.proximal), p(&f.intermediate), p(&f.distal), p(&f.tip)]);
+                        }
+                        Some(pts)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let inputs = rt.adapter.frame(snaps.iter().map(|(m, s)| (m, s.as_ref())), info.predicted_display_time);
+            for i in &inputs {
+                if let EngineInput::Tick(t) = i {
+                    rt.last_tick = Some(*t);
+                }
+            }
+            let frames = rt.session.ingest(&inputs);
+            if let Some(f) = frames.into_iter().rev().find(|f| !f.poses.is_empty()) {
+                rt.last = Some(f);
+            } else if rt.hands.is_empty() {
+                rt.last = None;
+            }
+            rt.frames += 1;
+            if rt.frames % 20 == 1 {
+                rt.evidence_shown = evidence_text(rt);
+                rt.session_shown = session_text(rt);
+            }
+        });
+    }
+}
+
+/// Noncapturing observer: an InputQueue on the observation field. It sees only hands that
+/// input methods route to this field; it never requests capture.
+#[derive(Debug, Clone, Copy)]
+struct HandObserver;
+impl Component<Lab> for HandObserver {
+    type Inner = InputQueue;
+    type Error = stardust_xr_fusion::Error;
+    async fn create_inner(&self, context: &Context, info: ComponentCreateInfo<'_>) -> Result<InputQueue, Self::Error> {
+        InputQueue::new(&context.stardust_client, info.spatial.clone(), info.field.clone(), info.parent_space.clone()).await
+    }
+    fn diff(&self, _: &Self, _: &Context, _: ComponentCreateInfo<'_>, _: &mut Inners<'_, Lab, Self>) {}
+    fn frame(&self, _context: &Context, info: &FrameInfo, state: &mut Lab, inners: &mut Inners<'_, Lab, Self>) {
+        let q = inners.self_inner();
+        q.handle_events();
+        state.observe(q, info);
+    }
+}
+
+fn mm(v: f64) -> String {
+    format!("{:.1} mm", v * 1e3)
+}
+fn avail(a: &Availability<f32>, f: impl Fn(f32) -> String) -> String {
+    match a {
+        Availability::Known(v) => f(*v),
+        Availability::Unknown(r) => format!("unknown({})", gesture_lab::codec::reason_name(*r)),
+    }
+}
+
+fn evidence_text(rt: &Runtime) -> String {
+    let mut out = String::new();
+    let profile = rt.session.preview_profile();
+    out.push_str(&format!(
+        "PREVIEW ENGINE  profile rev {} ({})  epoch {}\n",
+        profile.revision(),
+        if rt.session.store().active().is_some() { "activated" } else { "starter; nothing activated" },
+        rt.session.preview_events().last().map(|e| e.recognition_epoch.0).unwrap_or(1)
+    ));
+    out.push_str(&format!("source {} | clock: method-declared | up: +Y assumed\nhands routed to this lab's field: {}  (no global feed)\n", adapter::FAMILY, rt.hands.len()));
+    let Some(f) = &rt.last else {
+        out.push_str("\nNo hand routed to the observation zone.\n");
+        return out;
+    };
+    for pf in &f.poses {
+        out.push_str(&format!("\ntrack s{}/e{}/h{}  t={:.0} ms\n", pf.track.stream.0, pf.track.epoch.0, pf.track.hand.0, pf.at.millis_f64()));
+        for ev in &pf.evidence {
+            let latch = f.latches.iter().find(|l| l.track == pf.track && l.pose == ev.pose).map(|l| format!("{:?}", l.latch)).unwrap_or("-".into());
+            for g in &ev.gates {
+                let unit = g.feature.unit();
+                let show = |v: f32| unit.display(v as f64);
+                let cmp = match g.direction { Direction::AtMost => "<=", Direction::AtLeast => ">=" };
+                out.push_str(&format!(
+                    "{:<11} {} = {}  enter {}{} / exit {}  margin {}  fit {} [{}]\n",
+                    ev.name,
+                    g.feature.label(),
+                    avail(&g.observed.value, &show),
+                    cmp,
+                    show(g.enter),
+                    show(g.exit),
+                    avail(&g.margin_to_enter, |m| format!("{:+.1}", if unit == Unit::Metres { m * 1e3 } else { m })),
+                    avail(&ev.membership, |m| format!("{m:.2}")),
+                    latch
+                ));
+            }
+        }
+        for w in f.why.iter().filter(|w| w.track == pf.track) {
+            let name = profile.gesture_name(w.gesture);
+            let detail = match w.blocker {
+                Some(TemporalBlocker::NeedsRelease { released_ms, required_ms }) => format!("await neutral: released {released_ms:.0}/{required_ms:.0} ms"),
+                Some(TemporalBlocker::Missing(r)) => format!("blocked: {} (unknown is not neutral)", gesture_lab::codec::reason_name(r)),
+                Some(TemporalBlocker::PoseNotPresent) => "armed".into(),
+                Some(TemporalBlocker::HoldIncomplete { held_ms, required_ms }) => format!("holding {held_ms:.0}/{required_ms:.0} ms"),
+                None => "held (completed)".into(),
+            };
+            out.push_str(&format!("gesture {name:<13} {detail}\n"));
+        }
+    }
+    let counts = |g: &str, t: &str| rt.session.preview_events().iter().filter(|e| e.gesture_name == g && gesture_lab::codec::transition_name(e.transition) == t).count();
+    out.push_str(&format!("\npreview events: pinch completed {} | palm-up completed {}\n", counts("index_pinch", "completed"), counts("palm_up_hold", "completed")));
+    out
+}
+
+fn session_text(rt: &Runtime) -> String {
+    let s = &rt.session;
+    let mut out = String::new();
+    match s.recording() {
+        Some((k, n, c)) => out.push_str(&format!("● RECORDING {} — {n} obs, {c} live pinch completions\n", k.label())),
+        None => out.push_str("○ not recording (explicit local takes only; no camera, no upload)\n"),
+    }
+    out.push_str("\nTAKES (newest first)\n");
+    for r in s.review().iter().take(6) {
+        out.push_str(&format!("{r}\n"));
+    }
+    let head = s.store().head().unwrap_or(0);
+    let active = s.store().active().map(|a| format!("rev {}", a.revision)).unwrap_or("none".into());
+    let d = s.draft_values();
+    out.push_str(&format!(
+        "\nPROFILE  HEAD rev {head}  | active (lab preview): {active}\nDRAFT pinch enter {} exit {} | palm hold {:.0} ms {}\n",
+        mm(d[ids::PINCH_GAP_ENTER]),
+        mm(d[ids::PINCH_GAP_EXIT]),
+        d[ids::PALM_UP_HOLD_MS],
+        s.draft_problem().map(|p| format!("INVALID: {p}")).unwrap_or_else(|| "valid".into())
+    ));
+    match s.last_fit() {
+        Some(FitOutcome::Candidate { explanation, .. }) => {
+            out.push_str("FIT candidate:\n");
+            for e in explanation.iter().take(3) {
+                out.push_str(&format!("  {e}\n"));
+            }
+        }
+        Some(FitOutcome::InsufficientEvidence { reasons, .. }) => out.push_str(&format!("FIT insufficient evidence: {}\n", reasons.join("; "))),
+        Some(FitOutcome::ConflictingIntents { detail, .. }) => out.push_str(&format!("FIT conflicting intents: {detail}\n")),
+        Some(FitOutcome::Unobservable { takes }) => out.push_str(&format!("FIT unobservable: {}\n", takes.join(","))),
+        None => {}
+    }
+    if let Some(r) = s.last_validation() {
+        let v = match &r.verdict {
+            Verdict::Passed => "PASSED".to_string(),
+            Verdict::Failed(x) => format!("FAILED: {}", x.join("; ")),
+            Verdict::InsufficientEvidence(x) => format!("INSUFFICIENT: {}", x.join("; ")),
+        };
+        out.push_str(&format!(
+            "VALIDATION {v}\n  held-out pinches {}/{} | false {} in {:.1}s negatives | dup {}\n",
+            r.recalled, r.positive_takes, r.false_events, r.negative_valid_ms / 1e3, r.duplicate_completions
+        ));
+    }
+    out.push_str("\n");
+    for m in s.messages.iter().rev().take(3) {
+        out.push_str(&format!("» {m}\n"));
+    }
+    out
+}
+
+fn hand_lines(hands: &[Vec<[f32; 3]>], color: Color) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let lp = |p: [f32; 3]| LinePoint { point: p.into(), thickness: 0.003, color };
+    for pts in hands {
+        // wrist→palm, then each chain from the palm
+        lines.push(Line { points: vec![lp(pts[0]), lp(pts[1])], cyclic: false });
+        let mut chains: Vec<Vec<[f32; 3]>> = vec![std::iter::once(pts[1]).chain(pts[2..6].iter().copied()).collect()];
+        for k in 0..4 {
+            let s = 6 + k * 5;
+            chains.push(std::iter::once(pts[1]).chain(pts[s..s + 5].iter().copied()).collect());
+        }
+        for c in chains {
+            lines.push(Line { points: c.into_iter().map(lp).collect(), cyclic: false });
+        }
+    }
+    lines
+}
+
+fn zone_lines() -> Vec<Line> {
+    let c = rgba_linear!(0.3, 0.5, 0.8, 0.6);
+    let n = 48;
+    let ring = (0..n)
+        .map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            LinePoint { point: [OBSERVE_CENTER[0] + OBSERVE_RADIUS * a.cos(), OBSERVE_CENTER[1] + OBSERVE_RADIUS * a.sin(), OBSERVE_CENTER[2]].into(), thickness: 0.0015, color: c }
+        })
+        .collect();
+    vec![Line { points: ring, cyclic: true }]
+}
+
+impl Reify for Lab {
+    fn reify(&self, _context: &Context, _tasks: impl Tasker<Self>, _props: ()) -> impl Element<Self> {
+        let (evidence, session, hands, pinch_latched, draft) = self
+            .with(|rt| {
+                let latched = rt.last.as_ref().is_some_and(|f| f.latches.iter().any(|l| l.pose == ids::INDEX_PINCH && l.latch == PoseLatch::Active));
+                (rt.evidence_shown.clone(), rt.session_shown.clone(), rt.hands.clone(), latched, rt.session.draft_values().clone())
+            })
+            .unwrap_or_default();
+        let white = rgba_linear!(0.92, 0.95, 1.0, 1.0);
+        let hand_color = if pinch_latched { rgba_linear!(0.2, 1.0, 0.5, 1.0) } else { rgba_linear!(1.0, 0.85, 0.3, 1.0) };
+        let title = format!("Gesture Lab — {APP_ID}   local calibration/tuning lab: NO actions, NO capture, NO upload   build {}", &GIT_REV[..GIT_REV.len().min(10)]);
+        let root = SpatialEl::default()
+            .build()
+            .child(Text::new(title).character_height(0.018).color(white).pos([-0.85, 0.43, PANEL_Z]).build())
+            .child(Text::new(evidence).character_height(0.0125).color(white).pos([-0.85, 0.385, PANEL_Z]).build())
+            .child(Text::new(session).character_height(0.0125).color(white).pos([0.0, 0.385, PANEL_Z]).build())
+            .child(Text::new("observation zone (field-routed hands only)").character_height(0.011).color(white).pos([OBSERVE_CENTER[0] - 0.13, OBSERVE_CENTER[1] - OBSERVE_RADIUS - 0.01, OBSERVE_CENTER[2]]).build())
+            .child(LinesEl::new(zone_lines()).build())
+            .child(LinesEl::new(hand_lines(&hands, hand_color)).build())
+            .child(
+                Entity::new(Shape::Sphere { radius: OBSERVE_RADIUS })
+                    .pos(OBSERVE_CENTER)
+                    .component(HandObserver)
+                    .build(),
+            );
+        let root = root.children(BUTTONS.iter().copied().map(|(label, cmd, x, y)| {
+            Button::new(move |s: &mut Lab| s.run(cmd))
+                .size([BTN_W, BTN_H])
+                .pos([x + BTN_W / 2.0, y, PANEL_Z])
+                .build()
+                .child(Text::new(label).character_height(0.0125).color(white).pos([-BTN_W / 2.0 + 0.006, 0.008, 0.004]).build())
+        }));
+        let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
+        let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
+        root.child(
+            Dial::create(enter_mm as f32, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| rt.session.set_param(ids::PINCH_GAP_ENTER, (v as f64 / 1e3 * 1e4).round() / 1e4));
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_mm\":{v:.2}}}", ids::PINCH_GAP_ENTER);
+            })
+            .radius(DIAL_RADIUS)
+            .thickness(0.01)
+            .turn_unit_amount(10.0)
+            .range(5.0..80.0)
+            .rot(Quat::IDENTITY)
+            .pos([DIAL_PINCH.0, DIAL_PINCH.1, PANEL_Z])
+            .build(),
+        )
+        .child(Text::new(format!("Pinch enter (dial)\n{enter_mm:.1} mm  — 10 mm/turn")).character_height(0.0125).color(white).pos([DIAL_PINCH.0 + DIAL_RADIUS + 0.01, DIAL_PINCH.1 + 0.015, PANEL_Z]).build())
+        .child(
+            Dial::create(hold_ms as f32, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| rt.session.set_param(ids::PALM_UP_HOLD_MS, v.round() as f64));
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_ms\":{v:.1}}}", ids::PALM_UP_HOLD_MS);
+            })
+            .radius(DIAL_RADIUS)
+            .thickness(0.01)
+            .turn_unit_amount(500.0)
+            .range(50.0..3000.0)
+            .pos([DIAL_HOLD.0, DIAL_HOLD.1, PANEL_Z])
+            .build(),
+        )
+        .child(Text::new(format!("Palm-up hold (dial)\n{hold_ms:.0} ms  — 500 ms/turn")).character_height(0.0125).color(white).pos([DIAL_HOLD.0 + DIAL_RADIUS + 0.01, DIAL_HOLD.1 + 0.015, PANEL_Z]).build())
+    }
+}
+
+impl ClientState for Lab {
+    const APP_ID: &'static str = APP_ID;
+    fn initial_state_update(&mut self) {
+        let data = gesture_lab::data_dir();
+        std::fs::create_dir_all(&data).expect("create data dir");
+        let session_id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+        let session = CalibrationSession::open(&data, "local-user", &session_id, source_fingerprint()).expect("open calibration session");
+        tracing::info!(target: "gesture_lab", "data_dir={}", data.display());
+        tracing::info!(target: "gesture_lab", "gesture_lab_build version={} git={GIT_REV} feature={FEATURE_ALGORITHM_VERSION} engine={ENGINE_VERSION}", env!("CARGO_PKG_VERSION"));
+        for (label, _, x, y) in BUTTONS {
+            let (sx, sy) = screen_of([x + BTN_W / 2.0, *y, PANEL_Z]);
+            tracing::info!(target: "gesture_lab", "UI_TARGET button \"{label}\" {sx} {sy}");
+        }
+        for (name, (x, y)) in [("Pinch enter", DIAL_PINCH), ("Palm-up hold", DIAL_HOLD)] {
+            let (sx, sy) = screen_of([x, y, PANEL_Z]);
+            let (ex, _) = screen_of([x + DIAL_RADIUS, y, PANEL_Z]);
+            tracing::info!(target: "gesture_lab", "UI_TARGET dial \"{name}\" {sx} {sy} r={}", ex - sx);
+        }
+        self.rt = Some(Mutex::new(Runtime { session, adapter: adapter::SuisAdapter::new(), last: None, hands: vec![], frames: 0, last_tick: None, evidence_shown: String::new(), session_shown: String::new() }));
+    }
+    fn on_frame(&mut self, _context: &Context, _info: &FrameInfo) {
+        if let Some(n) = self.with(|rt| rt.frames) {
+            if n == 30 {
+                tracing::info!(target: "gesture_lab", "GESTURE_LAB_READY frames={n}");
+            }
+        }
+    }
+}
+
+// ------------------------------- CLI (read-only) -------------------------------
+
+fn inspect() -> i32 {
+    let data = gesture_lab::data_dir();
+    let mut takes = Vec::new();
+    for id in take::list_takes(&data) {
+        match take::load_take(&data, &id) {
+            Ok(t) => {
+                let ann = dataset::latest_annotation(&data, &id);
+                takes.push(serde_json::json!({
+                    "take": id,
+                    "intent": t.header.intent,
+                    "prompt": t.header.prompt,
+                    "partition": dataset::latest_assignment(&data, &id).map(|a| a.partition),
+                    "label": ann.as_ref().map(|a| &a.intended),
+                    "label_origin": ann.as_ref().map(|a| match &a.origin { AnnotationOrigin::UserConfirmed { .. } => "user_confirmed", AnnotationOrigin::PromptSuggested => "prompt_suggested", AnnotationOrigin::ModelSuggested { .. } => "model_suggested" }),
+                    "label_revisions": dataset::annotations(&data, &id).len(),
+                    "seal": t.seal,
+                    "live_events": t.live_events.len(),
+                    "profile_definition_hash": t.header.profile_definition_hash,
+                    "source_family": t.header.source.source_family,
+                }));
+            }
+            Err(e) => takes.push(serde_json::json!({"take": id, "error": e})),
+        }
+    }
+    let store = gesture_lab::store::ProfileStore::open(&data, "local-user").expect("store");
+    let starter = Profile::starter();
+    let history: Vec<_> = store
+        .history()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| {
+            let changed: serde_json::Map<String, serde_json::Value> = r.values.iter().filter(|(k, v)| (starter.value(k) - **v).abs() > 1e-12).map(|(k, v)| (k.clone(), serde_json::json!(v))).collect();
+            serde_json::json!({"revision": r.revision, "parent": r.parent, "kind": r.kind, "definition_hash": r.definition_hash, "changed_from_starter": changed, "feature_version": r.feature_version, "engine_version": r.engine_version})
+        })
+        .collect();
+    let excluded: Vec<_> = take::list_takes(&data).iter().filter(|id| matches!(dataset::latest_annotation(&data, id).map(|a| a.intended), Some(IntendedClass::Exclude { .. }))).cloned().collect();
+    let doc = serde_json::json!({
+        "app_id": APP_ID,
+        "data_dir": data,
+        "takes": takes,
+        "excluded": excluded,
+        "profile": {"head": store.head().ok(), "history": history, "draft": store.load_draft(), "active": store.active()},
+    });
+    println!("{}", serde_json::to_string_pretty(&doc).unwrap());
+    0
+}
+
+fn replay_cmd(args: &[String]) -> i32 {
+    let data = gesture_lab::data_dir();
+    let ids: Vec<String> = match args.iter().position(|a| a == "--take") {
+        Some(i) => vec![args.get(i + 1).cloned().unwrap_or_default()],
+        None => take::list_takes(&data),
+    };
+    let mut rc = 0;
+    for id in ids {
+        match take::load_take(&data, &id).and_then(|t| replay::compare_with_live(&t)) {
+            Ok(c) => {
+                if !c.equal {
+                    rc = 1;
+                }
+                println!("{}", serde_json::to_string(&c).unwrap());
+            }
+            Err(e) => {
+                rc = 1;
+                println!("{}", serde_json::json!({"take": id, "error": e}));
+            }
+        }
+    }
+    rc
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("inspect") => std::process::exit(inspect()),
+        Some("replay") => std::process::exit(replay_cmd(&args[1..])),
+        Some("version") => {
+            println!("gesture-lab {} git={GIT_REV} {FEATURE_ALGORITHM_VERSION} {ENGINE_VERSION}", env!("CARGO_PKG_VERSION"));
+        }
+        Some("ui") => {
+            tracing_subscriber::fmt()
+                .compact()
+                .with_env_filter(tracing_subscriber::EnvFilter::from_default_env().add_directive("gesture_lab=info".parse().unwrap()))
+                .init();
+            if std::env::var_os("STARDUST_INSTANCE").is_none() {
+                eprintln!("refusing to guess a Stardust server: set STARDUST_INSTANCE");
+                std::process::exit(2);
+            }
+            stardust_xr_asteroids::client::run::<Lab>(&[]).await.expect("gesture lab client");
+        }
+        _ => {
+            eprintln!("usage: gesture-lab ui | inspect | replay [--take ID] | version");
+            std::process::exit(2);
+        }
+    }
+}

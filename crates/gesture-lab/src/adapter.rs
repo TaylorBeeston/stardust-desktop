@@ -1,0 +1,124 @@
+//! Private SUIS adapter: turns routed `InputSnapshot`s into source-neutral `EngineInput`s.
+//!
+//! Measured limits (molecules/fusion 0.53): the lab only sees hands routed to its own field
+//! (no global feed); SUIS publishes no per-joint validity or tracking quality; the snapshot
+//! time is whatever the input method declared (acquisition semantics unknown); native metrics
+//! exist only if the source puts them in the datamap. All of that is recorded, not invented.
+
+use hand_gestures::*;
+use stardust_xr_fusion::suis::{Chirality, DatamapData, InputDataType, InputMethod};
+use stardust_xr_fusion::types::Timestamp;
+use stardust_xr_molecules::input_action::InputSnapshot;
+use std::collections::{BTreeSet, HashMap};
+
+pub const FAMILY: &str = "suis-hand-via-inputqueue";
+pub const METRIC_SEMANTICS: &str = "SUIS 0.53 joints (no per-joint validity); datamap pinch_strength/grab_strength only if published";
+
+pub struct SuisAdapter {
+    stream: StreamId,
+    epochs: HashMap<InputMethod, u64>,
+    next_epoch: u64,
+    origin_ns: Option<i128>,
+    seen: BTreeSet<TrackKey>,
+    last_at: HashMap<TrackKey, SampleTime>,
+    space: SpaceEpoch,
+    pub rejected: u64,
+}
+
+fn ns(t: Timestamp) -> i128 {
+    t.seconds as i128 * 1_000_000_000 + t.nanoseconds as i128
+}
+
+fn native(datamap: &HashMap<String, DatamapData>, key: &str) -> Availability<f32> {
+    match datamap.get(key) {
+        Some(DatamapData::Float { value }) if value.is_finite() && (0.0..=1.0).contains(value) => Availability::Known(*value),
+        Some(_) => Availability::Unknown(MissingReason::InvalidGeometry),
+        None => Availability::Unknown(MissingReason::NotPublished),
+    }
+}
+
+impl SuisAdapter {
+    pub fn new() -> Self {
+        SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0 }
+    }
+    fn time(&mut self, t: Timestamp) -> SampleTime {
+        let n = ns(t);
+        let o = *self.origin_ns.get_or_insert(n);
+        SampleTime((n - o).max(0) as u64)
+    }
+
+    /// One frame's worth of routed snapshots → inputs (sorted by track for determinism).
+    pub fn frame<'a>(&mut self, snaps: impl Iterator<Item = (&'a InputMethod, &'a InputSnapshot)>, frame_time: Timestamp) -> Vec<EngineInput> {
+        let mut observed = Vec::new();
+        let mut present = BTreeSet::new();
+        for (method, snap) in snaps {
+            let InputDataType::Hand { data: h } = snap.input() else { continue };
+            let epoch = *self.epochs.entry(method.clone()).or_insert_with(|| {
+                let e = self.next_epoch;
+                self.next_epoch += 1;
+                e
+            });
+            let side = if h.chirality == Chirality::Left { Side::Left } else { Side::Right };
+            let key = TrackKey { stream: self.stream, epoch: SourceEpoch(epoch), hand: HandId(side as u64) };
+            let at = self.time(snap.time);
+            let prov = Provenance {
+                source: SourceDescriptor { family: FAMILY.into(), adapter_version: env!("CARGO_PKG_VERSION").into(), metric_semantics: METRIC_SEMANTICS.into() },
+                clock: ClockBasis::SourceDeclared,
+                timing_uncertainty_ns: Availability::Unknown(MissingReason::UnknownClock),
+            };
+            let conv = |joint: &stardust_xr_fusion::suis::Joint| {
+                let p = joint.pose.position;
+                let o = joint.pose.orientation;
+                match (Point3::new([p.x, p.y, p.z]), Rotation::new([o.v.x, o.v.y, o.v.z, o.s])) {
+                    (Ok(position), Ok(orientation)) => Availability::Known(Joint { position, orientation, radius: joint.radius.max(0.0) }),
+                    _ => Availability::Unknown(MissingReason::InvalidGeometry),
+                }
+            };
+            let mut joints = vec![
+                (JointId::Palm, conv(&h.palm)),
+                (JointId::Wrist, conv(&h.wrist)),
+                (JointId::Metacarpal(Finger::Thumb), conv(&h.thumb.metacarpal)),
+                (JointId::Proximal(Finger::Thumb), conv(&h.thumb.proximal)),
+                (JointId::Distal(Finger::Thumb), conv(&h.thumb.distal)),
+                (JointId::Tip(Finger::Thumb), conv(&h.thumb.tip)),
+            ];
+            if let Some(e) = &h.elbow {
+                joints.push((JointId::Elbow, conv(e)));
+            }
+            for (f, fd) in [(Finger::Index, &h.index), (Finger::Middle, &h.middle), (Finger::Ring, &h.ring), (Finger::Little, &h.little)] {
+                joints.push((JointId::Metacarpal(f), conv(&fd.metacarpal)));
+                joints.push((JointId::Proximal(f), conv(&fd.proximal)));
+                joints.push((JointId::Intermediate(f), conv(&fd.intermediate)));
+                joints.push((JointId::Distal(f), conv(&fd.distal)));
+                joints.push((JointId::Tip(f), conv(&fd.tip)));
+            }
+            let b = joints.into_iter().fold(HandSample::builder(key, side, ObservationId(at.0), at, self.space, prov), |b, (id, v)| b.joint(id, v));
+            let dm = &snap.semantic.datamap;
+            let b = b
+                .native(NativeMetric::PinchStrength, native(dm, "pinch_strength"))
+                .native(NativeMetric::GrabStrength, native(dm, "grab_strength"))
+                .native(NativeMetric::TrackingQuality, Availability::Unknown(MissingReason::NotPublished))
+                .up(Availability::Known((UnitVector([0.0, 1.0, 0.0]), UpSource::AssumedSpaceConvention)));
+            match b.build() {
+                Ok(s) => {
+                    present.insert(key);
+                    self.last_at.insert(key, at);
+                    observed.push(s);
+                }
+                Err(_) => self.rejected += 1,
+            }
+        }
+        observed.sort_by_key(|s| s.track());
+        let mut out: Vec<EngineInput> = Vec::new();
+        let tick = self.time(frame_time);
+        for gone in self.seen.difference(&present).copied().collect::<Vec<_>>() {
+            // never before the track's last observation (lab and source clocks may differ)
+            let at = self.last_at.get(&gone).copied().map_or(tick, |l| l.max(tick));
+            out.push(EngineInput::Missing { track: gone, at, reason: MissingReason::NotTracked });
+        }
+        out.extend(observed.into_iter().map(EngineInput::Observed));
+        out.push(EngineInput::Tick(tick));
+        self.seen = present;
+        out
+    }
+}
