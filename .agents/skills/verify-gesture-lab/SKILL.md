@@ -1,0 +1,123 @@
+---
+name: verify-gesture-lab
+description: Verify the Gesture Lab (io.github.TaylorBeeston.GestureLab, crates/gesture-lab) the way a user drives it — a real Stardust flatscreen server, the lab's buttons and Asteroids dials clicked through the server's pointer, simulated hands routed through SUIS — in a fully private, isolated instance. Use when changing gesture-lab UI/session/fit/validation/profile code, the hand-gestures engine as seen by the lab, or the gesture verify harness. Never touches the live Stardust session.
+---
+
+# Verify the Gesture Lab
+
+Read cold, mid-task. The feature map in `features/` is the maintained list of user paths.
+Core engine/domain behaviour without a renderer has its own skill: `verify-gesture-core`.
+
+## Surface
+
+| Surface | What a person touches | Driven here by |
+|---|---|---|
+| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate`; dials `Pinch enter`, `Palm-up hold`; live evidence text; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
+| Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing, no captures, no native metrics) |
+| `gesture-lab inspect` / `replay` CLI | Read-only JSON of takes, labels, splits, revisions, draft, activation; replay equality | `lab-harness.sh lab …` |
+
+Isolation: every run gets its own `/tmp/glr.XXXXXX` (mode 700) with private `HOME`, `XDG_*`,
+D-Bus session bus, X display (first free of :141–199), Stardust instance socket and a
+hash-checked *copy* of the verify server. Processes are launched with `env -i` + allowlist.
+Parallel runs are fine (each picks its own display and run dir) but `current-run` is one
+pointer per checkout: run one journey per worktree at a time.
+
+**Never** run `scripts/verify/headless-vr.sh`, `scripts/verify.sh`, `side-harness.sh`,
+`cyl-headset-*` or `hand-pose-recorder` for this: they install into `~/.local`, copy into
+tracked docs, read command lines, or default to the live `stardust-0`.
+
+## Launch
+
+1. Build privately (no install, offline, private target dir):
+   ```bash
+   export CARGO_TARGET_DIR="$PWD/target/gesture-verify"
+   GESTURE_LAB_GIT_REV=$(git rev-parse HEAD) cargo build --offline --release -p gesture-lab
+   ```
+2. Start an empty, isolated instance (Xvfb + private dbus + private server + lab + sim hands):
+   ```bash
+   scripts/verify/gesture/lab-harness.sh up
+   ```
+   It snapshots the live baseline first, copies binaries into the run, starts everything, and
+   waits for usable readiness: server instance socket in the private XDG dir, startup script
+   ran, lab logged `GESTURE_LAB_READY` (30 rendered frames, session opened on an empty data
+   dir), sim hands logged `SIM_HANDS_READY`. Prints `UP run=… evidence=… display=… vk=…`.
+
+Renderer: `GESTURE_VK=lavapipe` (default; measured to render text/lines/dials while the live
+NVIDIA session runs) or `GESTURE_VK=nvidia`. Requires `~/.local/bin/stardust-xr-server-verify`
+(in-engine screenshots; read-only use, copied, never executed in place), `Xvfb`, `xdotool`,
+`dbus-daemon`, `python3` + Pillow, and `$STARDUST_BOOTSTRAP/prefix/usr/share` resources.
+
+## Doctor
+
+```bash
+scripts/verify/gesture/lab-harness.sh doctor
+```
+Read-only. Requires 0 BAD: private run dir, XDG not under `/run/user`, instance socket in the
+private dir, each owned pid alive with its recorded start ticks, server exe is the private
+copy, lab ready, lab data dir private, sim hands ready, lab build revision logged.
+`scripts/verify/gesture/lab-harness.sh status` lists owned processes.
+
+## Drive
+
+All UI actions are real pointer input on the private display. Buttons are addressed by label
+through the lab's own `UI_TARGET` log lines (projected from its layout), never coordinates you
+guess.
+
+| Goal | Command | Observable result |
+|---|---|---|
+| Press a button | `lab-harness.sh press "Fit"` | waits for `UI_PRESSED Fit` in the lab log, logs to `actions.log` |
+| Turn a dial | `lab-harness.sh turn "Pinch enter" -90` | press at centre, drag to 3× radius, sweep; clockwise (negative) increases. `LAB_EVENT {"event":"dial",…}` |
+| Play a hand script | `lab-harness.sh hands play pinch` | waits for `SCRIPT_DONE play pinch`; scripts: `pinch`, `near-miss`, `deep-near-miss`, `rest`, `palm-up-hold`, `pinch-dropout` |
+| Tracking loss | `lab-harness.sh hands hide` / `show` | hand stops being published (`Missing`) |
+| Screenshot | `lab-harness.sh shot <label>` | `evidence/NN-<label>.png` + `.meta.json` (fails on blank frames) |
+| Read state | `lab-harness.sh lab inspect` | JSON: takes, labels, partitions, seals, revisions, draft, active |
+| Replay equality | `lab-harness.sh lab replay` | one JSON line per take, exit 1 on any mismatch |
+
+Full journey (the canonical proof; every step above, with assertions):
+```bash
+scripts/verify/gesture/drive-calibration-journey.sh
+```
+
+## Evidence
+
+Per run: `.verify-evidence/gesture-lab/<run-id>/` (gitignored, survives cleanup) holding
+`NN-*.png` before/after frames, `actions.log` (every press/turn/hands command with
+coordinates), `journey.log`, `doctor.txt`, `inspect-before.json`, `inspect-after-commit.json`,
+`inspect-final.json`, `replay.jsonl`, `journey-summary.json`, `final-data/` (copy of the
+run's takes/labels/splits/profiles), `logs/` (server, lab, hands, xvfb, dbus),
+`owned-processes.log`, `live-before.json`, `live-after.json`, `live-invariance.json`, `run.txt`.
+
+Proof standard: a screenshot alone proves nothing. Pair each pointer action with the lab's
+`UI_PRESSED`/`LAB_EVENT` line, the frame after it, and the persisted side effect read back by
+`inspect` (revision files, HEAD, ACTIVE, labels) plus `replay` equality. Do not use internal
+setters, direct file edits or the domain test API as UI proof. The sim hand is SYNTHETIC:
+it proves the pipeline, not human recognition quality or live-headset observation.
+
+## Cleanup
+
+```bash
+scripts/verify/gesture/lab-harness.sh down
+```
+Stops only recorded pids whose start ticks still match (signalling their own process group),
+lists any survivors in owned groups (must be `[]`), copies logs and data into evidence, takes
+the live after-snapshot and compares (`live unchanged: yes`), then deletes the `/tmp/glr.*`
+run dir. Evidence stays. Run it after every failed attempt too. Never `pkill`, never kill by
+name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
+
+## Helpers
+
+| Helper | Invocation |
+|---|---|
+| `scripts/verify/gesture/lab-harness.sh` | `up`, `doctor`, `status`, `press "<label>"`, `turn "<dial>" <deg> [start_deg]`, `hands <cmd>`, `shot <label>`, `click <x> <y>`, `drag <x> <y> <x2> <y2> [steps]`, `lab inspect`, `lab replay [--take ID]`, `evidence`, `down` |
+| `scripts/verify/gesture/drive-calibration-journey.sh` | no args; exit 0 only if all journey checks pass and live state is unchanged |
+| `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |
+
+## Unverified here (needs Taylor + headset)
+
+Real hand-tracking precision and latency, natural-gesture false activations, embodiment and
+comfort, physical dial feel with a pinching hand, and whether live headset hands are routed to
+the lab's field at all alongside other clients (no global observation feed exists). Ghost
+guidance conditions are recorded as enum values but not implemented.
+
+Maintenance: after behaviour changes update `features/*.md` and rerun the journey; use
+`/maintain-verification-skill` for honesty passes.
