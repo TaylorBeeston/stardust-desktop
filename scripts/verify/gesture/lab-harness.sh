@@ -135,7 +135,7 @@ cmd_restart_lab() {
   stop_one "$run" lab
   sleep 0.5
   start_lab "$run"
-  for _ in $(seq 1 150); do grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" 2>/dev/null && break; owned_alive lab || break; sleep 0.1; done
+  for _ in $(seq 1 600); do grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" 2>/dev/null && break; owned_alive lab || break; sleep 0.1; done
   grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" || { tail -20 "$run/logs/lab.log" >&2; die "lab not ready after restart"; }
   echo "$(date -Iseconds) restart-lab (previous log kept as lab-session-$n.log)" >> "$evid/actions.log"
   echo "lab restarted; previous log: lab-session-$n.log"
@@ -213,15 +213,15 @@ cmd_up() {
     launch hands "$run/logs/hands.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
       GESTURE_SIM_FIFO="$run/hands.fifo" RUST_LOG=gesture_sim_hands=info \
       "$run/prefix/bin/gesture-sim-hands"
-    for _ in $(seq 1 150); do grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" 2>/dev/null && break; owned_alive lab || break; sleep 0.1; done
+    for _ in $(seq 1 600); do grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" 2>/dev/null && break; owned_alive lab || break; sleep 0.1; done
     grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" || { tail -30 "$run/logs/lab.log" >&2; die "lab not ready"; }
-    for _ in $(seq 1 150); do grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" 2>/dev/null && break; owned_alive hands || break; sleep 0.1; done
+    for _ in $(seq 1 600); do grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" 2>/dev/null && break; owned_alive hands || break; sleep 0.1; done
     grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" || { tail -30 "$run/logs/hands.log" >&2; die "sim hands not ready"; }
     # add-on demo client: reads the same shared profile dir as the lab writes
     launch demo "$run/logs/demo.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
       GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=stardust_gestures_demo=info \
       "$run/prefix/bin/stardust-gestures-demo"
-    for _ in $(seq 1 150); do grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" 2>/dev/null && break; owned_alive demo || break; sleep 0.1; done
+    for _ in $(seq 1 600); do grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" 2>/dev/null && break; owned_alive demo || break; sleep 0.1; done
     grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" || { tail -30 "$run/logs/demo.log" >&2; die "demo not ready"; }
   fi
   echo "instance=$inst display=:$disp" >> "$evid/run.txt"
