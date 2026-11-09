@@ -34,4 +34,5 @@ Each file: H1 title, one paragraph, then exactly `Sub-features`, `How to get to 
 | Replay with missing-data/time/source boundaries | [replay-boundaries.md](./replay-boundaries.md) | equality + dropout DRIVEN via UI; recenter/source change core-tested only (no UI trigger) |
 | Inspect gate explanations, adjust physical-unit dials | [explain-and-dial.md](./explain-and-dial.md) | pinch dial DRIVEN; palm-up dial driven ad hoc, not in journey |
 | Validate on whole held-out, no-cue takes | [held-out-validation.md](./held-out-validation.md) | pass + viewed-take refusal DRIVEN; failure/retire path core-tested only |
+| Ghost-hand guidance (personal/generic, fade, held-out no cue, provenance) | [ghost-guidance.md](./ghost-guidance.md) | DRIVEN (`drive-ghost-guidance.sh`) |
 | Commit / undo / reload / activate with neutral rearm | [commit-undo-activate.md](./commit-undo-activate.md) | commit, refused commit, undo, activate + rearm, restart + reload DRIVEN; held-pinch activation core-tested only |

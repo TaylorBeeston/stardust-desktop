@@ -74,6 +74,7 @@ pub fn gap_summary(take: &Take, class: &str) -> TakeGapSummary {
 pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy, load: &dyn Fn(&str) -> Result<Take, String>) -> Result<FitOutcome, String> {
     let mut pos = Vec::new();
     let mut neg = Vec::new();
+    let mut assisted_pos = 0usize;
     let mut unobservable = Vec::new();
     for e in dataset.entries(Partition::Fit) {
         let take = load(&e.take_id)?;
@@ -86,6 +87,9 @@ pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy
         if s.min_gap_m.is_none() {
             unobservable.push(e.take_id.clone());
             continue;
+        }
+        if is_pos && e.prompt.is_assisted() {
+            assisted_pos += 1;
         }
         if is_pos { pos.push(s) } else { neg.push(s) }
     }
@@ -142,7 +146,7 @@ pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy
     let width = (exit_d.current - base_enter).max(0.002);
     let exit = (enter + width).clamp(enter + 0.002, exit_d.max);
     let mut explanation = vec![
-        format!("{} pinch takes: worst (largest) minimum gap {:.1} mm", pos.len(), p_worst * 1e3),
+        format!("{} pinch takes ({} natural, {} ghost-assisted): worst (largest) minimum gap {:.1} mm", pos.len(), pos.len() - assisted_pos, assisted_pos, p_worst * 1e3),
         format!("{} negative takes: closest approach {:.1} mm", neg.len(), n_closest * 1e3),
         format!("enter {:.1} mm leaves {:.1} mm clearance to both; exit keeps the baseline hysteresis width {:.1} mm", enter * 1e3, best.0 * 1e3, width * 1e3),
     ];

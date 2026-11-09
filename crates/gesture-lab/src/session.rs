@@ -8,6 +8,7 @@
 
 use crate::dataset::{self, AnnotationOrigin, IntendedClass};
 use crate::fit::{self, FitOutcome, FitPolicy};
+use crate::guidance::{self, CueRecord, Ghost, Guidance, GuidanceMode};
 use crate::hash::content_hash;
 use crate::replay;
 use crate::store::{CommitRequest, ProfileStore};
@@ -51,6 +52,7 @@ struct Recording {
     engine: Engine,
     kind: TakeKind,
     completions: u32,
+    assisted: bool,
 }
 
 pub struct CalibrationSession {
@@ -66,6 +68,11 @@ pub struct CalibrationSession {
     last_fit: Option<FitOutcome>,
     last_validation: Option<(ValidationReport, Option<ValidatedCandidate>)>,
     pub messages: Vec<String>,
+    guidance: Guidance,
+    personal_ghost: Option<Ghost>,
+    live_hand_size: Option<f32>,
+    /// gesture the ghost, fit and validation focus on
+    target: String,
     /// Review rows are derived from disk; rebuilt only after take/label/split changes.
     review_cache: std::cell::RefCell<Option<Vec<String>>>,
 }
@@ -93,6 +100,10 @@ impl CalibrationSession {
             last_fit: None,
             last_validation: None,
             messages: Vec::new(),
+            guidance: Guidance::default(),
+            personal_ghost: None,
+            live_hand_size: None,
+            target: "index_pinch".into(),
             review_cache: std::cell::RefCell::new(None),
         };
         s.revalidate_draft();
@@ -172,7 +183,21 @@ impl CalibrationSession {
         };
         self.take_seq += 1;
         let take_id = format!("take-{:04}-{}", self.take_seq, self.session_id);
-        let (intent, partition, prompt) = kind.intent();
+        let (intent, partition, base_prompt) = kind.intent();
+        // held-out takes are ALWAYS cue-free; fit takes carry the current guidance condition
+        let heldout = partition == Partition::SealedValidation;
+        let (prompt, cue) = if heldout || self.guidance.mode == GuidanceMode::Off {
+            (base_prompt, None)
+        } else {
+            match self.ghost() {
+                Some(g) => (
+                    self.guidance.prompt(),
+                    Some(CueRecord { mode: self.guidance.mode, source: g.source, opacity: self.guidance.opacity(), placement: guidance::PLACEMENT.into() }),
+                ),
+                None => (base_prompt, None),
+            }
+        };
+        let assisted = cue.is_some();
         let header = TakeHeader {
             schema: take::TAKE_SCHEMA.into(),
             take_id: take_id.clone(),
@@ -181,7 +206,7 @@ impl CalibrationSession {
             created_unix_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
             intent,
             requested_partition: partition,
-            prompt,
+            prompt: prompt.clone(),
             consent: Consent { purpose: "local gesture calibration".into(), retention: "until deleted by the user".into(), camera_images: false, upload: false },
             source: self.source.clone(),
             profile_values: values_of(&profile),
@@ -191,12 +216,13 @@ impl CalibrationSession {
             engine_version: ENGINE_VERSION.into(),
             lineage_root: take_id.clone(),
             parent: None,
+            cue,
         };
         match TakeWriter::create(&self.data, header) {
             Ok(writer) => {
-                self.recording = Some(Recording { writer, engine: Engine::new(profile), kind, completions: 0 });
-                self.say(format!("recording {take_id} ({})", kind.label()));
-                self.log("take_begin", json!({"take": take_id, "kind": kind.label()}));
+                self.recording = Some(Recording { writer, engine: Engine::new(profile), kind, completions: 0, assisted });
+                self.say(format!("recording {take_id} ({}{})", kind.label(), if assisted { ", ghost-assisted" } else { ", no cue" }));
+                self.log("take_begin", json!({"take": take_id, "kind": kind.label(), "prompt": prompt, "assisted": assisted}));
             }
             Err(e) => self.say(format!("could not start take: {e}")),
         }
@@ -210,6 +236,10 @@ impl CalibrationSession {
         };
         let header = rec.writer.header().clone();
         let completions = rec.completions;
+        if rec.assisted {
+            self.guidance.after_assisted_take();
+            self.log("guidance", json!({"mode": self.guidance.mode, "opacity": self.guidance.opacity(), "after": "assisted take"}));
+        }
         match rec.writer.seal() {
             Ok(seal) => {
                 let intended = if header.intent.expected_count > 0 {
@@ -409,6 +439,52 @@ impl CalibrationSession {
     }
     pub fn source(&self) -> &SourceFingerprint {
         &self.source
+    }
+
+    pub fn guidance(&self) -> &Guidance {
+        &self.guidance
+    }
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+    pub fn set_live_hand_size(&mut self, size: Option<f32>) {
+        self.live_hand_size = size;
+    }
+    /// The ghost to show now (None = off or unavailable). Generic is scaled to the live hand.
+    pub fn ghost(&self) -> Option<Ghost> {
+        match self.guidance.mode {
+            GuidanceMode::Off => None,
+            GuidanceMode::Personal => self.personal_ghost.clone(),
+            GuidanceMode::Generic => Some(guidance::generic_ghost(&self.target, self.live_hand_size)),
+        }
+    }
+    /// Shown only while guidance is on and NOT during a held-out (no-cue) take.
+    pub fn ghost_visible(&self) -> bool {
+        let heldout = self.recording.as_ref().is_some_and(|r| matches!(r.kind.intent().1, Partition::SealedValidation));
+        !heldout && self.ghost().is_some() && self.guidance.opacity() > 0.0
+    }
+    /// Off → personal → generic → off. A personal ghost needs a confirmed natural take first.
+    pub fn cycle_guidance(&mut self) {
+        self.guidance.cycle();
+        if self.guidance.mode == GuidanceMode::Personal {
+            match guidance::personal_ghost(&self.data, &self.target) {
+                Ok(g) => {
+                    self.say(format!("ghost guidance: {} (optional; shown beside your hand, fades over takes)", g.source.describe()));
+                    self.personal_ghost = Some(g);
+                }
+                Err(e) => {
+                    self.personal_ghost = None;
+                    self.guidance.cycle(); // skip to generic
+                    self.say(format!("personal ghost unavailable ({e}); showing a GENERIC exemplar instead"));
+                }
+            }
+        } else if self.guidance.mode == GuidanceMode::Generic {
+            self.say("ghost guidance: GENERIC exemplar (not your hand; scaled to it). Natural takes remain the reference.");
+        } else {
+            self.say("ghost guidance off");
+        }
+        let src = self.ghost().map(|g| g.source);
+        self.log("guidance", json!({"mode": self.guidance.mode, "opacity": self.guidance.opacity(), "source": src}));
     }
 
     /// Commit requires a passing validation of exactly the current draft.

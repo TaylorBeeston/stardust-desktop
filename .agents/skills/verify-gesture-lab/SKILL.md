@@ -12,7 +12,7 @@ Core engine/domain behaviour without a renderer has its own skill: `verify-gestu
 
 | Surface | What a person touches | Driven here by |
 |---|---|---|
-| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate (all apps)`; dials `Pinch enter`, `Palm-up hold`; live evidence text; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
+| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate (all apps)`, `Ghost guidance`; dials `Pinch enter`, `Palm-up hold`; live evidence text; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
 | Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing, no captures, no native metrics) |
 | `gesture-lab inspect` / `replay` CLI | Read-only JSON of takes, labels, splits, revisions, draft, activation; replay equality | `lab-harness.sh lab …` |
 
@@ -117,6 +117,7 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 |---|---|
 | `scripts/verify/gesture/lab-harness.sh` | `up`, `doctor`, `status`, `restart-lab`, `press "<label>"`, `turn "<dial>" <deg> [start_deg]`, `hands <cmd>`, `shot <label>`, `click <x> <y>`, `drag <x> <y> <x2> <y2> [steps]`, `lab inspect`, `lab replay [--take ID]`, `evidence`, `down` |
 | `scripts/verify/gesture/drive-calibration-journey.sh` | no args; exit 0 only if all journey checks pass and live state is unchanged |
+| `scripts/verify/gesture/drive-ghost-guidance.sh` | no args; ghost guidance drive with pixel-count + provenance checks |
 | `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |
 
 ## Stand-in differences (what this proof does that the real target will not)
@@ -136,9 +137,8 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 ## Unverified here (needs Taylor + headset)
 
 Real hand-tracking precision and latency, natural-gesture false activations, embodiment and
-comfort, physical dial feel with a pinching hand, and whether live headset hands are routed to
-the lab's field at all alongside other clients (no global observation feed exists). Ghost
-guidance conditions are recorded as enum values but not implemented.
+comfort, physical dial feel with a pinching hand, whether live headset hands are routed to
+the lab's field at all, and whether ghost guidance actually helps a real person.
 
 Maintenance: after behaviour changes update `features/*.md` and rerun the journey; use
 `/maintain-verification-skill` for honesty passes.

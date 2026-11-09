@@ -374,3 +374,113 @@ fn synthetic_declared_source_is_never_compatible_with_another_source() {
     assert!(r.excluded.iter().all(|(_, why)| why.starts_with("unsupported") && why.contains("declared_source")), "{:?}", r.excluded);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---------------- ghost guidance ----------------
+use gesture_lab::guidance::{self, GhostSource, Guidance, GuidanceMode};
+use gesture_lab::take::PromptCondition;
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[test]
+fn guidance_fades_and_switches_itself_off() {
+    let mut g = Guidance::default();
+    assert_eq!((g.mode, g.prompt()), (GuidanceMode::Off, PromptCondition::NaturalNoCue));
+    g.cycle();
+    assert_eq!((g.prompt(), g.opacity()), (PromptCondition::PersonalGhost, 1.0));
+    g.after_assisted_take();
+    assert_eq!((g.prompt(), g.opacity()), (PromptCondition::FadedGhost, 0.6));
+    g.after_assisted_take();
+    assert_eq!(g.opacity(), 0.3);
+    g.after_assisted_take();
+    assert_eq!((g.mode, g.prompt()), (GuidanceMode::Off, PromptCondition::NaturalNoCue));
+    g.cycle();
+    g.cycle();
+    assert_eq!((g.mode, g.prompt()), (GuidanceMode::Generic, PromptCondition::GenericGhost));
+}
+
+#[test]
+fn personal_ghost_needs_a_confirmed_natural_take_and_is_the_persons_own_unwarped_hand() {
+    let dir = tmp("ghost");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    assert!(guidance::personal_ghost(&dir, "index_pinch").is_err(), "nothing recorded yet");
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    assert!(guidance::personal_ghost(&dir, "index_pinch").is_err(), "unconfirmed labels are not enough");
+    s.confirm_labels();
+    let g = guidance::personal_ghost(&dir, "index_pinch").unwrap();
+    let GhostSource::Personal { take_id, observation, value, .. } = &g.source else { panic!() };
+    assert!(*value < 0.0101, "apex is the tightest pinch: {value}");
+    // joints equal the recorded sample's joints relative to its palm (no warping)
+    let t = take::load_take(&dir, take_id).unwrap();
+    let sample = t.inputs.iter().find_map(|i| match i { EngineInput::Observed(s) if s.observation().0 == *observation => Some(s.clone()), _ => None }).unwrap();
+    let palm = sample.joint(JointId::Palm).known().unwrap().position.0;
+    for (k, id) in guidance::DRAW_ORDER.iter().enumerate() {
+        let j = sample.joint(*id).known().unwrap().position.0;
+        assert_eq!(g.joints_rel_palm[k], [j[0] - palm[0], j[1] - palm[1], j[2] - palm[2]]);
+    }
+    // placement is a rigid translation beside the live hand: all pairwise distances kept
+    let live = [0.3, -0.1, -0.4];
+    let placed = guidance::place(&g, live);
+    assert!(dist(placed[1], live) > 0.12, "beside, not on top of, the live hand");
+    for a in 0..26 {
+        for b in 0..26 {
+            let r = dist(g.joints_rel_palm[a], g.joints_rel_palm[b]);
+            assert!((dist(placed[a], placed[b]) - r).abs() < 1e-5);
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn generic_ghost_is_labelled_and_scaled_to_the_live_hand() {
+    let g = guidance::generic_ghost("index_pinch", None);
+    let base = guidance::hand_size(&g.joints_rel_palm);
+    assert!(matches!(&g.source, GhostSource::Generic { exemplar, scale } if exemplar.contains("synthetic") && *scale == 1.0));
+    let g2 = guidance::generic_ghost("index_pinch", Some(base * 1.2));
+    assert!((guidance::hand_size(&g2.joints_rel_palm) / base - 1.2).abs() < 1e-3);
+    assert!(g2.source.describe().contains("GENERIC"));
+}
+
+#[test]
+fn assisted_takes_record_their_cue_and_heldout_takes_never_show_one() {
+    let dir = tmp("cue");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    s.confirm_labels();
+    s.cycle_guidance();
+    assert_eq!(s.guidance().mode, GuidanceMode::Personal);
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    // held-out while guidance is on: cue-free, ghost hidden during the take
+    s.begin_take(TakeKind::HeldOutPinch);
+    assert!(!s.ghost_visible(), "no ghost during a held-out take");
+    f.play(&mut s, "pinch");
+    s.end_take();
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    f.take(&mut s, TakeKind::FitPinch, "pinch");
+    let ids_: Vec<String> = take::list_takes(&dir);
+    let h: Vec<_> = ids_.iter().map(|i| take::load_take(&dir, i).unwrap().header).collect();
+    let prompts: Vec<_> = h.iter().map(|x| x.prompt.clone()).collect();
+    assert_eq!(prompts, vec![
+        PromptCondition::NaturalNoCue,
+        PromptCondition::PersonalGhost,
+        PromptCondition::ValidationNoCue,
+        PromptCondition::FadedGhost,
+        PromptCondition::FadedGhost,
+    ]);
+    assert!(h[2].cue.is_none());
+    let c = h[1].cue.as_ref().unwrap();
+    assert!(matches!(&c.source, GhostSource::Personal { take_id, .. } if *take_id == ids_[0]));
+    assert_eq!((h[1].cue.as_ref().unwrap().opacity, h[3].cue.as_ref().unwrap().opacity, h[4].cue.as_ref().unwrap().opacity), (1.0, 0.6, 0.3));
+    assert_eq!(s.guidance().mode, GuidanceMode::Off, "faded out after three assisted takes");
+    // the assisted label keeps its condition; fit reports natural vs assisted positives
+    s.confirm_labels();
+    f.take(&mut s, TakeKind::FitNegative, "near-miss");
+    s.confirm_labels();
+    s.fit();
+    let Some(FitOutcome::Candidate { explanation, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
+    assert!(explanation[0].contains("1 natural, 3 ghost-assisted"), "{}", explanation[0]);
+    std::fs::remove_dir_all(&dir).ok();
+}

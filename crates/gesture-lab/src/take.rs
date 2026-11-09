@@ -82,6 +82,9 @@ pub struct TakeHeader {
     /// Raw-take lineage root: derived takes keep their root so splits cannot leak.
     pub lineage_root: String,
     pub parent: Option<String>,
+    /// Ghost guidance shown during the take (None = no cue). Provenance, not a label.
+    #[serde(default)]
+    pub cue: Option<crate::guidance::CueRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

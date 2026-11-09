@@ -7,6 +7,7 @@
 pub mod codec;
 pub mod dataset;
 pub mod fit;
+pub mod guidance;
 pub mod hash;
 pub mod replay;
 pub mod script;

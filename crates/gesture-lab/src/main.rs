@@ -59,6 +59,7 @@ enum Cmd {
     Commit,
     Undo,
     Activate,
+    Guidance,
 }
 
 const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
@@ -67,6 +68,7 @@ const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
     ("Rec held-out pinch", Cmd::Rec(TakeKind::HeldOutPinch), -0.31, -0.215),
     ("Rec held-out negative", Cmd::Rec(TakeKind::HeldOutNegative), -0.165, -0.215),
     ("Stop take", Cmd::Stop, -0.02, -0.215),
+    ("Ghost guidance", Cmd::Guidance, 0.125, -0.215),
     ("Confirm labels", Cmd::Confirm, -0.60, -0.285),
     ("Exclude last", Cmd::Exclude, -0.455, -0.285),
     ("Fit", Cmd::Fit, -0.31, -0.285),
@@ -123,6 +125,7 @@ impl Lab {
                 Cmd::Commit => s.commit(),
                 Cmd::Undo => s.undo(),
                 Cmd::Activate => s.activate_head(),
+                Cmd::Guidance => s.cycle_guidance(),
             }
             rt.session_shown = session_text(rt);
             rt.evidence_shown = evidence_text(rt);
@@ -145,6 +148,11 @@ impl Lab {
                     _ => None,
                 })
                 .collect();
+            let size = rt.hands.first().map(|h| {
+                let d = [h[15][0] - h[1][0], h[15][1] - h[1][1], h[15][2] - h[1][2]];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            });
+            rt.session.set_live_hand_size(size);
             let upd = rt.recognizer.update(snaps.iter().map(|(m, s)| (m, s.as_ref())), info.predicted_display_time);
             rt.session.set_source(rt.recognizer.adapter().observed_fingerprint());
             rt.session.ingest(&upd.inputs);
@@ -244,6 +252,19 @@ fn evidence_text(rt: &Runtime) -> String {
                 ));
             }
         }
+        let target_pose = if rt.session.target() == "palm_up_hold" { "palm_up" } else { "index_pinch" };
+        if let Some(ev) = pf.evidence.iter().find(|e| e.name == target_pose) {
+            if let Some(g) = ev.gates.iter().filter(|g| g.margin_to_enter.known().is_some()).min_by(|a, b| a.margin_to_enter.known().unwrap().total_cmp(&b.margin_to_enter.known().unwrap())) {
+                let unit = g.feature.unit();
+                let cmp = match g.direction { Direction::AtMost => "<=", Direction::AtLeast => ">=" };
+                out.push_str(&format!(
+                    "most limiting for {target_pose}: {} = {}, needs {cmp} {}\n",
+                    g.feature.label(),
+                    avail(&g.observed.value, |v| unit.display(v as f64)),
+                    unit.display(g.enter as f64)
+                ));
+            }
+        }
         for w in f.why.iter().filter(|w| w.track == pf.track) {
             let name = profile.gesture_name(w.gesture);
             let detail = match w.blocker {
@@ -268,6 +289,13 @@ fn session_text(rt: &Runtime) -> String {
         Some((k, n, c)) => out.push_str(&format!("● RECORDING {} — {n} obs, {c} live pinch completions\n", k.label())),
         None => out.push_str("○ not recording (explicit local takes only; no camera, no upload)\n"),
     }
+    let g = s.guidance();
+    out.push_str(&format!(
+        "GUIDANCE {:?}{} | target {}\n",
+        g.mode,
+        if g.mode == gesture_lab::guidance::GuidanceMode::Off { String::new() } else { format!(" opacity {:.1} (fades per assisted take; held-out takes never show it)", g.opacity()) },
+        s.target()
+    ));
     out.push_str("\nTAKES (newest first)\n");
     for r in s.review().iter().take(6) {
         out.push_str(&format!("{r}\n"));
@@ -344,12 +372,24 @@ fn zone_lines() -> Vec<Line> {
 
 impl Reify for Lab {
     fn reify(&self, _context: &Context, _tasks: impl Tasker<Self>, _props: ()) -> impl Element<Self> {
-        let (evidence, session, hands, pinch_latched, draft) = self
+        let (evidence, session, hands, pinch_latched, draft, ghost) = self
             .with(|rt| {
                 let latched = rt.last.as_ref().is_some_and(|f| f.latches.iter().any(|l| l.pose == ids::INDEX_PINCH && l.latch == PoseLatch::Active));
-                (rt.evidence_shown.clone(), rt.session_shown.clone(), rt.hands.clone(), latched, rt.session.draft_values().clone())
+                let ghost = match (rt.session.ghost_visible(), rt.session.ghost(), rt.hands.first()) {
+                    (true, Some(g), Some(h)) => Some((gesture_lab::guidance::place(&g, h[1]), g.source.describe(), rt.session.guidance().opacity())),
+                    _ => None,
+                };
+                (rt.evidence_shown.clone(), rt.session_shown.clone(), rt.hands.clone(), latched, rt.session.draft_values().clone(), ghost)
             })
             .unwrap_or_default();
+        let (ghost_lines, ghost_label, ghost_pos) = match &ghost {
+            Some((pts, label, opacity)) => (
+                hand_lines(std::slice::from_ref(pts), rgba_linear!(0.85, 0.35, 1.0, *opacity)),
+                format!("GHOST (guidance only, not a target to match)\n{label}\nopacity {opacity:.1}"),
+                [pts[1][0] - 0.07, pts[1][1] + 0.11, pts[1][2]],
+            ),
+            None => (vec![], String::new(), [0.0, 0.0, -1.0]),
+        };
         let white = rgba_linear!(0.92, 0.95, 1.0, 1.0);
         let hand_color = if pinch_latched { rgba_linear!(0.2, 1.0, 0.5, 1.0) } else { rgba_linear!(1.0, 0.85, 0.3, 1.0) };
         let title = format!("Gesture Lab — {APP_ID}   local calibration/tuning lab: NO actions, NO capture, NO upload   build {}", &GIT_REV[..GIT_REV.len().min(10)]);
@@ -361,6 +401,8 @@ impl Reify for Lab {
             .child(Text::new("observation zone (field-routed hands only)").character_height(0.011).color(white).pos([OBSERVE_CENTER[0] - 0.13, OBSERVE_CENTER[1] - OBSERVE_RADIUS - 0.01, OBSERVE_CENTER[2]]).build())
             .child(LinesEl::new(zone_lines()).build())
             .child(LinesEl::new(hand_lines(&hands, hand_color)).build())
+            .child(LinesEl::new(ghost_lines).build())
+            .child(Text::new(ghost_label).character_height(0.009).color(rgba_linear!(0.9, 0.6, 1.0, 1.0)).pos(ghost_pos).build())
             .child(
                 Entity::new(Shape::Sphere { radius: OBSERVE_RADIUS })
                     .pos(OBSERVE_CENTER)
@@ -449,6 +491,7 @@ fn inspect() -> i32 {
                     "take": id,
                     "intent": t.header.intent,
                     "prompt": t.header.prompt,
+                    "cue": t.header.cue,
                     "partition": dataset::latest_assignment(&data, &id).map(|a| a.partition),
                     "label": ann.as_ref().map(|a| &a.intended),
                     "label_origin": ann.as_ref().map(|a| match &a.origin { AnnotationOrigin::UserConfirmed { .. } => "user_confirmed", AnnotationOrigin::PromptSuggested => "prompt_suggested", AnnotationOrigin::ModelSuggested { .. } => "model_suggested" }),
