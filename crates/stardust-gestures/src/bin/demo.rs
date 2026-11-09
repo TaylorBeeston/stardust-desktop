@@ -34,9 +34,9 @@ struct Demo {
     #[serde(skip)]
     pad_captured: bool,
     #[serde(skip)]
-    pad_order: u32,
+    pad_order: Option<u32>,
     #[serde(skip)]
-    last_stats: Option<(usize, usize, usize, usize, usize, bool)>,
+    last_stats: Option<(usize, usize, usize, usize, usize, bool, usize, usize)>,
 }
 impl Migrate for Demo {
     type Old = Self;
@@ -73,8 +73,8 @@ impl Component<Demo> for CapturePad {
                 inner.queue.release_capture(&snap);
             }
             captured |= snap.captured();
-            if snap.semantic.order != state.pad_order {
-                state.pad_order = snap.semantic.order;
+            if Some(snap.semantic.order) != state.pad_order {
+                state.pad_order = Some(snap.semantic.order);
                 log("capture_pad_order", json!({"order": snap.semantic.order, "captured": snap.captured()}));
             }
         }
@@ -116,10 +116,10 @@ impl Reify for Demo {
                         log("profile", json!({"status": s.profile, "revision": rev}));
                     })
                     .on_frame(|s: &mut Demo, f: &GestureFrame| {
-                        let k = (f.local_methods, f.global_methods, f.global_pointer_methods, f.honoured_methods, f.not_honoured_methods, f.global_live);
+                        let k = (f.local_methods, f.global_methods, f.global_pointer_methods, f.honoured_methods, f.not_honoured_methods, f.global_live, f.local_pointer_methods, f.local_hand_methods);
                         if s.last_stats != Some(k) {
                             s.last_stats = Some(k);
-                            log("stats", json!({"local_methods": k.0, "global_methods": k.1, "global_pointer_methods": k.2, "honoured_methods": k.3, "not_honoured_methods": k.4, "global_live": k.5}));
+                            log("stats", json!({"local_methods": k.0, "global_methods": k.1, "global_pointer_methods": k.2, "honoured_methods": k.3, "not_honoured_methods": k.4, "global_live": k.5, "local_pointer_methods": k.6, "local_hand_methods": k.7}));
                         }
                     })
                     .build(),
@@ -140,6 +140,15 @@ impl Reify for Demo {
 impl ClientState for Demo {
     const APP_ID: &'static str = "io.github.TaylorBeeston.GestureDemo";
     fn initial_state_update(&mut self) {
+        // projected for the verification camera (origin, −Z, 100° vertical FOV, 1280×720)
+        let screen = |p: [f32; 3]| {
+            let f = 360.0 / (50f32).to_radians().tan();
+            ((640.0 + p[0] / -p[2] * f).round() as i32, (360.0 - p[1] / -p[2] * f).round() as i32)
+        };
+        for (name, p) in [("capture pad", PAD), ("gesture zone", ZONE)] {
+            let (x, y) = screen(p);
+            tracing::info!(target: "stardust_gestures_demo", "UI_TARGET demo \"{name}\" {x} {y}");
+        }
         log("open", json!({"profile_dir": stardust_gestures::profile::profile_dir(), "observer_interface": stardust_gestures::OBSERVER_INTERFACE}));
     }
     fn on_frame(&mut self, _: &Context, _: &FrameInfo) {

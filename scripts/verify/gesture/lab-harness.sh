@@ -22,6 +22,8 @@
 #   turn "<dial>" <deg> [start_deg]  press dial centre, drag to 3x radius, sweep <deg> (+ = ccw)
 #   hands <command>         sim-hand client: play <script> | hide | show | side left|right
 #   restart-lab             stop only the lab (verified pid) and relaunch it on the same data dir
+#   mouse down|move|up [x y | "<demo target>"]  raw XTEST pointer (capture A/B)
+#   (env) GESTURE_SERVER_BIN  server binary to copy+run (default ~/.local/bin/stardust-xr-server-verify)
 #   lab <args...>           run the lab CLI (inspect/replay) against this run's data dir
 #   down                    stop owned processes, verify none survive, compare live baseline
 #   evidence                print the evidence dir of the current run
@@ -164,9 +166,10 @@ cmd_up() {
   local h1 h2; h1=$(sha256sum < "$SRC_SERVER" | cut -d' ' -f1); h2=$(sha256sum < "$run/prefix/bin/stardust-xr-server-verify" | cut -d' ' -f1)
   [[ "$h1" == "$h2" ]] || die "server copy hash mismatch"
   echo "server_sha256=$h2" >> "$evid/run.txt"
+  echo "server_source=$SRC_SERVER" >> "$evid/run.txt"
 
   # Lab binaries: built into a private target dir (see build command in SKILL.md), copied in.
-  for b in gesture-lab gesture-sim-hands; do
+  for b in gesture-lab gesture-sim-hands stardust-gestures-demo; do
     [[ "${GESTURE_SERVER_ONLY:-0}" == 1 ]] && continue
     [[ -x "$LAB_BIN_DIR/$b" ]] || die "missing $LAB_BIN_DIR/$b; build first (SKILL.md Launch step 1)"
     cp "$LAB_BIN_DIR/$b" "$run/prefix/bin/$b"
@@ -214,6 +217,12 @@ cmd_up() {
     grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" || { tail -30 "$run/logs/lab.log" >&2; die "lab not ready"; }
     for _ in $(seq 1 150); do grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" 2>/dev/null && break; owned_alive hands || break; sleep 0.1; done
     grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" || { tail -30 "$run/logs/hands.log" >&2; die "sim hands not ready"; }
+    # add-on demo client: reads the same shared profile dir as the lab writes
+    launch demo "$run/logs/demo.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
+      GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=stardust_gestures_demo=info \
+      "$run/prefix/bin/stardust-gestures-demo"
+    for _ in $(seq 1 150); do grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" 2>/dev/null && break; owned_alive demo || break; sleep 0.1; done
+    grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" || { tail -30 "$run/logs/demo.log" >&2; die "demo not ready"; }
   fi
   echo "instance=$inst display=:$disp" >> "$evid/run.txt"
   echo "UP run=$run evidence=$evid instance=$inst display=:$disp vk=$VK_MODE"
@@ -226,8 +235,8 @@ cmd_doctor() {
   chk "XDG_RUNTIME_DIR not under /run/user" "[[ '$run/xdg' != /run/user/* ]]"
   chk "instance socket is in private xdg" "[[ -S '$run/xdg/stardust-server/$(cat "$run/instance" 2>/dev/null)' ]]"
   local n
-  for n in xvfb dbus server lab hands; do
-    [[ -f "$run/pids/$n" ]] || { [[ "${GESTURE_SERVER_ONLY:-0}" == 1 && ( $n == lab || $n == hands ) ]] && continue; }
+  for n in xvfb dbus server lab hands demo; do
+    [[ -f "$run/pids/$n" ]] || { [[ "${GESTURE_SERVER_ONLY:-0}" == 1 && ( $n == lab || $n == hands || $n == demo ) ]] && continue; }
     chk "owned $n alive with recorded start ticks" "owned_alive $n"
   done
   chk "server binary is the private hash-checked copy" "[[ \$(readlink /proc/\$(cut -d' ' -f1 '$run/pids/server')/exe) == '$run/prefix/bin/stardust-xr-server-verify' ]] || [[ \$(comm_of \$(cut -d' ' -f1 '$run/pids/server')) == env ]]"
@@ -236,6 +245,7 @@ cmd_doctor() {
     chk "lab data dir is private" "grep -q 'data_dir=$run/data' '$run/logs/lab.log'"
     chk "sim hands reported SIM_HANDS_READY" "grep -q SIM_HANDS_READY '$run/logs/hands.log'"
     chk "lab build revision recorded" "grep -q 'gesture_lab_build' '$run/logs/lab.log'"
+    chk "add-on demo reported STARDUST_GESTURES_DEMO_READY" "grep -q STARDUST_GESTURES_DEMO_READY '$run/logs/demo.log'"
   fi
   [[ -S "/run/user/$(id -u)/stardust-server/stardust-0" ]] && echo "NOTE live stardust-0 exists; this run is isolated from it"
   echo "doctor: $ok ok, $bad bad"
@@ -319,9 +329,25 @@ for i in range(n+1):
   echo "circle $cx,$cy r=$r $a0->$a1"
 }
 
-target_of() {  # kind name -> "x y [r=..]" from the lab's own UI_TARGET log lines
+target_of() {  # kind name -> "x y [r=..]" from the clients' own UI_TARGET log lines
   local run; run=$(run_dir)
-  grep -o "UI_TARGET $1 \"$2\" .*" "$run/logs/lab.log" | tail -1 | sed -E "s/^UI_TARGET $1 \"[^\"]*\" //"
+  cat "$run/logs/lab.log" "$run/logs/demo.log" 2>/dev/null | grep -o "UI_TARGET $1 \"$2\" .*" | tail -1 | sed -E "s/^UI_TARGET $1 \"[^\"]*\" //"
+}
+
+# mouse down|move|up [x y | "<demo target>"] : raw pointer for capture A/B (XTEST)
+cmd_mouse() {
+  local op="$1"; shift
+  local x="${1:-}" y="${2:-}"
+  if [[ -n "$x" && -z "$y" ]]; then read -r x y <<< "$(target_of demo "$x")"; [[ -n "$x" ]] || die "no demo target"; fi
+  [[ -n "$x" ]] && { xd mousemove "$x" "$y"; sleep 0.2; }
+  case "$op" in
+    down) xd mousedown 1 ;;
+    up) xd mouseup 1 ;;
+    move) : ;;
+    *) die "mouse down|move|up" ;;
+  esac
+  sleep 0.4
+  echo "$(date -Iseconds) mouse $op ${x:-} ${y:-}" >> "$(evid_dir)/actions.log"; echo "mouse $op ${x:-} ${y:-}"
 }
 
 cmd_press() {
@@ -393,7 +419,7 @@ stop_one() {
 cmd_down() {
   local run; run=$(run_dir); local evid; evid=$(evid_dir)
   local n
-  for n in hands lab server dbus xvfb; do stop_one "$run" "$n"; done
+  for n in demo hands lab server dbus xvfb; do stop_one "$run" "$n"; done
   sleep 0.5
   # Survivors: any process whose process group is one of our recorded leaders.
   local leaders; leaders=$(for f in "$run"/pids/*; do cut -d' ' -f1 "$f"; done | tr '\n' ' ')
@@ -433,6 +459,7 @@ case "${1:-}" in
   hands) shift; cmd_hands "$@" ;;
   press) shift; cmd_press "$@" ;;
   restart-lab) shift; cmd_restart_lab "$@" ;;
+  mouse) shift; cmd_mouse "$@" ;;
   turn) shift; cmd_turn "$@" ;;
   lab) shift; cmd_lab "$@" ;;
   down) shift; cmd_down "$@" ;;

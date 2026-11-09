@@ -29,6 +29,9 @@ type EventFn<S> = FnWrapper<dyn Fn(&mut S, &GestureEvent) + Send + Sync>;
 pub struct GestureFrame {
     pub frames: Vec<RecognitionFrame>,
     pub local_methods: usize,
+    /// of which pointers (e.g. a mouse beam) / hands
+    pub local_pointer_methods: usize,
+    pub local_hand_methods: usize,
     pub global_methods: usize,
     /// input methods (of any kind) currently delivering to the global field
     pub global_pointer_methods: usize,
@@ -178,7 +181,12 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
 
     fn frame(&self, context: &Context, info: &FrameInfo, state: &mut State, inner: &mut GestureInner) {
         let local = inner.local.input();
-        let mut stats = GestureFrame { local_methods: local.len(), ..Default::default() };
+        let mut stats = GestureFrame {
+            local_methods: local.len(),
+            local_pointer_methods: local.values().filter(|s| matches!(s.input(), InputDataType::Pointer { .. })).count(),
+            local_hand_methods: local.values().filter(|s| matches!(s.input(), InputDataType::Hand { .. })).count(),
+            ..Default::default()
+        };
         for (m, s) in &local {
             if inner.scope.local_delivery(method_key(m), s.semantic.order) == GlobalAction::Create {
                 *inner.global.lock().unwrap() = GlobalSlot::Pending;

@@ -52,7 +52,7 @@ rc=0
   run "$H" press "Confirm labels" || rc=1
   step "validate + commit rev2";    run "$H" press "Validate" || rc=1; run "$H" press "Commit" || rc=1
   step "undo";                      run "$H" press "Undo" || rc=1
-  step "activate HEAD in lab preview"; run "$H" press "Activate" || rc=1
+  step "activate HEAD machine-wide (shared ACTIVE record)"; run "$H" press "Activate (all apps)" || rc=1
   step "pinch under the activated profile"; run "$H" hands play rest || rc=1; run "$H" hands play pinch || rc=1
   sleep 1;                          run "$H" shot after-activate >/dev/null
   step "restart the lab process on the same data dir (reload from disk)"
@@ -63,7 +63,9 @@ rc=0
                                     run "$H" lab inspect > "$E/inspect-final.json"
   "$H" lab replay > "$E/replay.jsonl"; echo "replay_exit=$?" > "$E/replay-exit.txt"
 }
-cp "$("$H" status | sed -n 's/^run=\([^ ]*\).*/\1/p')/logs/lab.log" "$E/lab-before-down.log" 2>/dev/null || true
+RUNDIR=$("$H" status | sed -n 's/^run=\([^ ]*\).*/\1/p')
+cp "$RUNDIR/logs/lab.log" "$E/lab-before-down.log" 2>/dev/null || true
+cp "$RUNDIR/logs/demo.log" "$E/demo-before-down.log" 2>/dev/null || true
 
 python3 -I - "$E" <<'PY' || rc=1
 import json, re, sys
@@ -116,7 +118,17 @@ check("pinch completes after activation under rev3/epoch2", any(d.get("gesture")
 second = per_session[-1]
 opens = [e["detail"] for e in second if e.get("event") == "session_open"]
 rev3 = hist[2]["definition_hash"] if len(hist) > 2 else None
-check("reload after lab restart: HEAD 3, active 3, preview rebuilt from disk", len(per_session) == 2 and opens and opens[0]["head"] == 3 and opens[0]["active"] == 3 and opens[0]["preview_revision"] == 3 and opens[0]["preview_hash"] == rev3 and opens[0]["draft_hash"] == rev3, json.dumps(opens))
+stats2 = [e["detail"] for e in second if e.get("event") == "profile_status"]
+check("reload after lab restart: HEAD 3, ACTIVE 3, draft = rev3", len(per_session) == 2 and opens and opens[0]["head"] == 3 and opens[0]["active"] == 3 and opens[0]["draft_hash"] == rev3, json.dumps(opens))
+check("restarted lab's add-on recognizer reloaded rev3 from the shared file", any(d.get("revision") == 3 and d.get("definition_hash") == rev3 and d.get("engine_hash") == rev3 for d in stats2), json.dumps(stats2))
+demo_log = (E / "demo-before-down.log").read_text(errors="replace")
+demo = [json.loads(m) for m in re.findall(r"DEMO_EVENT (\{.*\})", demo_log)]
+dprof = [d["detail"] for d in demo if d["event"] == "profile"]
+check("separate demo app hot-reloaded rev3 (cross-process shared profile)", any(d.get("revision") == 3 for d in dprof), json.dumps(dprof))
+dg = [d["detail"] for d in demo if d["event"] == "gesture" and d["detail"].get("transition") == "completed"]
+check("demo Gesture element completed a pinch under rev3", any(g.get("gesture") == "index_pinch" and g.get("revision") == 3 for g in dg), json.dumps(dg[-3:]))
+dscope = [d["detail"] for d in demo if d["event"] == "scope"]
+check("demo stays app-local on this server/method (no global field)", dscope and not any(d.get("global") for d in dscope), json.dumps(dscope))
 check("reloaded profile recognises a fresh pinch", any(e.get("event") == "preview_gesture" and e["detail"]["transition"] == "completed" and e["detail"]["profile_revision"] == 3 and e["detail"]["definition_hash"] == rev3 for e in second), "")
 check("replay equals live for every take", len(replay) == 9 and all(r.get("equal") for r in replay), json.dumps([(r.get("take_id"), r.get("equal"), r.get("live_events")) for r in replay]))
 check("replay exit 0", (E / "replay-exit.txt").read_text().strip() == "replay_exit=0")

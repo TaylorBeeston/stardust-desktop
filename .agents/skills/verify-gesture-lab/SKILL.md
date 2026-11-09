@@ -12,9 +12,13 @@ Core engine/domain behaviour without a renderer has its own skill: `verify-gestu
 
 | Surface | What a person touches | Driven here by |
 |---|---|---|
-| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate`; dials `Pinch enter`, `Palm-up hold`; live evidence text; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
+| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate (all apps)`; dials `Pinch enter`, `Palm-up hold`; live evidence text; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
 | Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing, no captures, no native metrics) |
 | `gesture-lab inspect` / `replay` CLI | Read-only JSON of takes, labels, splits, revisions, draft, activation; replay equality | `lab-harness.sh lab …` |
+
+The lab's live preview is the stardust-gestures add-on recognizer reading the shared profile
+(`<data>/profiles/local-user/ACTIVE`); `Activate (all apps)` writes that record for every
+add-on consumer on the machine, not just the lab.
 
 Isolation: every run gets its own `/tmp/glr.XXXXXX` (mode 700) with private `HOME`, `XDG_*`,
 D-Bus session bus, X display (first free of :141–199), Stardust instance socket and a
@@ -37,7 +41,8 @@ tracked docs, read command lines, or default to the live `stardust-0`.
    ```bash
    scripts/verify/gesture/lab-harness.sh up
    ```
-   It snapshots the live baseline first, copies binaries into the run, starts everything, and
+   It snapshots the live baseline first, copies binaries into the run, starts everything
+   (including the stardust-gestures demo client, see `verify-stardust-gestures`), and
    waits for usable readiness: server instance socket in the private XDG dir, startup script
    ran, lab logged `GESTURE_LAB_READY` (30 rendered frames, session opened on an empty data
    dir), sim hands logged `SIM_HANDS_READY`. Prints `UP run=… evidence=… display=… vk=…`.
