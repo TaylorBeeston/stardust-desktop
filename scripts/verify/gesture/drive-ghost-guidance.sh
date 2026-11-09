@@ -16,6 +16,9 @@ rc=0
 {
   "$H" doctor > "$E/doctor.txt" || rc=1
   shot() { "$H" hands hide >/dev/null; sleep 0.8; "$H" shot "$1" >/dev/null; "$H" hands show >/dev/null; }
+  # milestone 7: the lab opens on Pick, where the demo ghost (also ice) loops in the stage;
+  # Try never shows it, so the ice-pixel counts below see only the line-up ghost
+  "$H" press "Step: Try"
   shot before
   "$H" press "Rec fit pinch"; "$H" hands play pinch; "$H" press "Stop take"
   "$H" press "Confirm labels"

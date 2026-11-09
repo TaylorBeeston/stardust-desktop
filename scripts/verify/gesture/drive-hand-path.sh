@@ -58,11 +58,13 @@ def events(ls, kind=None):
     return out
 def all_presses(ls):
     return [re.sub(r".*UI_PRESSED ", "", l) for l in ls if "UI_PRESSED" in l]
+NAV = lambda p: p.startswith("Goto(") or p == "Inspector"
 def presses(ls):
-    # actions only: step-chip navigation (Goto) is how a hidden control is revealed
-    return [p for p in all_presses(ls) if not p.startswith("Goto(")]
+    # actions only: step-chip navigation (Goto) and the Inspector toggle are how a hidden
+    # control is revealed (milestone 7: the expert pipeline lives in the Inspector)
+    return [p for p in all_presses(ls) if not NAV(p)]
 def navs(ls):
-    return [p for p in all_presses(ls) if p.startswith("Goto(")]
+    return [p for p in all_presses(ls) if NAV(p)]
 def dial_last(ls, key):
     v = [d for d in events(ls, "dial") if key in d]
     return (v[-1][key], {d["id"] for d in v}) if v else (None, set())
@@ -84,7 +86,7 @@ checks = {
     "no button pressed while turning dials": presses(window("turn1", "target")) == [] and presses(window("turn3", "back")) == [],
     "poke chose the palm-up target exactly once": presses(window("target", "turn3")) == ['SetTarget("palm_up_hold")'],
     "poke chose the pinch target again exactly once": presses(window("back", "zone")) == ['SetTarget("index_pinch")'],
-    "hidden controls were revealed by poking their step chip": all(n in ("Goto(Choose)", "Goto(Record)", "Goto(Review)", "Goto(Fit)") for n in navs(window("rec", "end"))) and "Goto(Fit)" in navs(window("turn1", "turn2")),
+    "hidden controls were revealed by poking their step chip or the Inspector": all(n in ("Goto(Pick)", "Goto(Teach)", "Goto(Try)", "Inspector") for n in navs(window("rec", "end"))) and "Goto(Try)" in navs(window("turn1", "turn2")) and "Inspector" in navs(window("rec", "pinch")),
     "every capture the hand granted was released": grants >= 8 and grants == releases,
     "back in the zone, the hand's pinch is still recognised": len(zone) == 1,
 }
