@@ -670,3 +670,35 @@ fn fit_uses_range_segments_and_time_outside_them() {
     assert!(per_take.iter().any(|p| p.take_id.contains("#outside") && p.class == "negative"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn every_suggested_range_can_be_trimmed_and_ranges_never_overlap() {
+    let dir = tmp("trimall");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch-x3");
+    s.suggest_ranges();
+    let sug = s.pending_ranges().unwrap().suggested.clone();
+    s.set_range_trim(true, 50.0); // range 1 start +50
+    s.select_next_range();
+    s.set_range_trim(false, -120.0); // range 2 end -120
+    s.select_next_range();
+    s.set_range_trim(true, 80.0); // range 3 start +80
+    s.set_range_trim(false, -40.0); // range 3 end -40
+    s.select_next_range();
+    assert_eq!(s.pending_ranges().unwrap().selected, 0, "wraps around");
+    s.confirm_labels();
+    let id = take::list_takes(&dir).pop().unwrap();
+    let got = dataset::latest_annotation(&dir, &id).unwrap().intervals;
+    let ms = 1_000_000u64;
+    assert_eq!(got[0].start_ns, sug[0].start_ns + 50 * ms);
+    assert_eq!(got[0].end_ns, sug[0].end_ns);
+    assert_eq!(got[1].end_ns, sug[1].end_ns - 120 * ms);
+    assert_eq!((got[2].start_ns, got[2].end_ns), (sug[2].start_ns + 80 * ms, sug[2].end_ns - 40 * ms));
+    // a trim that would overlap the previous range is clamped to its end
+    let span = (sug[0].start_ns, sug[2].end_ns);
+    let clamped = ranges::trim(&sug, &[(0.0, 0.0), (-5000.0, 0.0)], span);
+    assert_eq!(clamped[1].start_ns, clamped[0].end_ns);
+    assert!(clamped.windows(2).all(|w| w[0].end_ns <= w[1].start_ns));
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -4,6 +4,15 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 4 (2026-11-08 overnight): polish
+
+Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: Measured / Inferred / Guess. Baseline `.verify-evidence/gesture-baseline/live-m4-start.json`; it was unchanged since the end of milestone 3 (Measured). One commit per item.
+
+### 1. Every suggested range is trimmable (Measured)
+- `Next range` selects which pending range the `Range start/end` dials edit; each range keeps its own trim. Trimmed ranges stay inside the take, ordered and non-overlapping: a start is clamped to the previous end, and a trim that would empty a range is ignored.
+- Test: `every_suggested_range_can_be_trimmed_and_ranges_never_overlap` (lab tests 24/24).
+- Real renderer, `drive-time-ranges.sh` 9/9: range 1 start +100 ms and range 2 end −100 ms, both via the real dials; the confirmed revision matches each dial value exactly. Evidence: `.verify-evidence/gesture-lab/20261108-232355-1935729/`.
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.

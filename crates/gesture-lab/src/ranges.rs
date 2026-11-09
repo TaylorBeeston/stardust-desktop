@@ -63,15 +63,25 @@ pub fn suggest(take: &Take, gesture: &str) -> Vec<IntervalLabel> {
     merged.into_iter().map(|(a, b)| IntervalLabel { start_ns: a, end_ns: b, gesture: gesture.into() }).collect()
 }
 
-/// Apply a person's trim (ms offsets) to the first range, keeping it valid and inside the take.
-pub fn trim(ranges: &[IntervalLabel], start_ms: f64, end_ms: f64, take_span: (u64, u64)) -> Vec<IntervalLabel> {
-    let mut out = ranges.to_vec();
-    if let Some(r) = out.first_mut() {
-        let s = (r.start_ns as i64 + (start_ms * 1e6) as i64).max(take_span.0 as i64) as u64;
-        let e = (r.end_ns as i64 + (end_ms * 1e6) as i64).min(take_span.1 as i64) as u64;
+/// Apply a person's per-range trims (`(start_ms, end_ms)` offsets, one per range; missing =
+/// no trim). Each result stays inside the take, ranges stay in order and never overlap (a
+/// start is clamped to the previous end), and a trim that would empty a range is ignored.
+pub fn trim(ranges: &[IntervalLabel], trims: &[(f64, f64)], take_span: (u64, u64)) -> Vec<IntervalLabel> {
+    let mut out: Vec<IntervalLabel> = Vec::with_capacity(ranges.len());
+    for (k, r) in ranges.iter().enumerate() {
+        let (ds, de) = trims.get(k).copied().unwrap_or((0.0, 0.0));
+        let floor = out.last().map_or(take_span.0, |p| p.end_ns).max(take_span.0) as i64;
+        let s = (r.start_ns as i64 + (ds * 1e6) as i64).max(floor) as u64;
+        let e = (r.end_ns as i64 + (de * 1e6) as i64).min(take_span.1 as i64) as u64;
+        let mut t = r.clone();
         if e > s {
-            r.start_ns = s;
-            r.end_ns = e;
+            t.start_ns = s;
+            t.end_ns = e;
+        } else {
+            t.start_ns = r.start_ns.max(floor as u64);
+        }
+        if t.end_ns > t.start_ns {
+            out.push(t);
         }
     }
     out

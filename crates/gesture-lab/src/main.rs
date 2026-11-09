@@ -62,6 +62,7 @@ enum Cmd {
     Guidance,
     Target,
     SuggestRanges,
+    NextRange,
 }
 
 const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
@@ -82,6 +83,7 @@ const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
     ("Rec held-out palm-up", Cmd::Rec(TakeKind::HeldOutPalmUp), 0.27, -0.355),
     ("Target gesture", Cmd::Target, 0.415, -0.355),
     ("Suggest ranges", Cmd::SuggestRanges, -0.02, -0.355),
+    ("Next range", Cmd::NextRange, -0.31, -0.355),
 ];
 const DIAL_PINCH: (f32, f32) = (-0.50, -0.40);
 const DIAL_HOLD: (f32, f32) = (-0.12, -0.40);
@@ -136,6 +138,7 @@ impl Lab {
                 Cmd::Guidance => s.cycle_guidance(),
                 Cmd::Target => s.cycle_target(),
                 Cmd::SuggestRanges => s.suggest_ranges(),
+                Cmd::NextRange => s.select_next_range(),
             }
             rt.session_shown = session_text(rt);
             rt.evidence_shown = evidence_text(rt);
@@ -307,7 +310,8 @@ fn session_text(rt: &Runtime) -> String {
         s.target()
     ));
     if let Some(p) = s.pending_ranges() {
-        out.push_str(&format!("RANGES SUGGESTED for {}: {} (trim start {:+.0} ms, end {:+.0} ms) - Confirm labels to accept\n", p.take_id, p.describe(), p.start_ms, p.end_ms));
+        let (ts, te) = p.selected_trim();
+        out.push_str(&format!("RANGES SUGGESTED for {}: {} (editing range {}: start {ts:+.0} ms, end {te:+.0} ms) - Confirm labels to accept\n", p.take_id, p.describe(), p.selected + 1));
     }
     out.push_str("\nTAKES (newest first)\n");
     for r in s.review().iter().take(6) {
@@ -434,7 +438,7 @@ impl Reify for Lab {
                 .build()
                 .child(Text::new(label).character_height(0.0125).color(white).pos([-BTN_W / 2.0 + 0.006, 0.008, 0.004]).build())
         }));
-        let (trim_start, trim_end) = self.with(|rt| rt.session.pending_ranges().map(|p| (p.start_ms, p.end_ms)).unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+        let (trim_start, trim_end) = self.with(|rt| rt.session.pending_ranges().map(|p| p.selected_trim()).unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
         let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
         let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
         root.child(

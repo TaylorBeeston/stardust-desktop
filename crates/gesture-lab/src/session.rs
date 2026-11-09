@@ -61,16 +61,29 @@ impl TakeKind {
 pub struct PendingRanges {
     pub take_id: String,
     pub suggested: Vec<IntervalLabel>,
-    pub start_ms: f64,
-    pub end_ms: f64,
+    /// per-range (start_ms, end_ms) trims
+    pub trims: Vec<(f64, f64)>,
+    /// the range the Range dials edit
+    pub selected: usize,
     span: (u64, u64),
 }
 impl PendingRanges {
     pub fn trimmed(&self) -> Vec<IntervalLabel> {
-        ranges::trim(&self.suggested, self.start_ms, self.end_ms, self.span)
+        ranges::trim(&self.suggested, &self.trims, self.span)
+    }
+    pub fn selected_trim(&self) -> (f64, f64) {
+        self.trims.get(self.selected).copied().unwrap_or((0.0, 0.0))
     }
     pub fn describe(&self) -> String {
-        self.trimmed().iter().map(|r| format!("{:.2}-{:.2}s", (r.start_ns - self.span.0) as f64 / 1e9, (r.end_ns - self.span.0) as f64 / 1e9)).collect::<Vec<_>>().join(", ")
+        self.trimmed()
+            .iter()
+            .enumerate()
+            .map(|(k, r)| {
+                let txt = format!("{:.2}-{:.2}s", (r.start_ns - self.span.0) as f64 / 1e9, (r.end_ns - self.span.0) as f64 / 1e9);
+                if k == self.selected { format!("[{}] {txt}", k + 1) } else { format!("{} {txt}", k + 1) }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -404,7 +417,7 @@ impl CalibrationSession {
             suggested.clone(),
         );
         let span = (t.seal.first_at_ns.unwrap_or(0), t.seal.last_at_ns.unwrap_or(0) + 1);
-        let p = PendingRanges { take_id: id.clone(), suggested, start_ms: 0.0, end_ms: 0.0, span };
+        let p = PendingRanges { take_id: id.clone(), trims: vec![(0.0, 0.0); suggested.len()], suggested, selected: 0, span };
         self.say(format!("suggested {} range(s) for {id}: {} — trim with the Range dials, then Confirm labels", p.suggested.len(), p.describe()));
         self.log("ranges_suggested", json!({"take": id, "ranges": p.suggested, "suggester": ranges::SUGGESTER}));
         self.pending_ranges = Some(p);
@@ -412,10 +425,25 @@ impl CalibrationSession {
     pub fn pending_ranges(&self) -> Option<&PendingRanges> {
         self.pending_ranges.as_ref()
     }
-    /// Trim the first pending range: `start` edge or end edge, offset in ms.
+    /// Trim the selected pending range: `start` edge or end edge, offset in ms.
     pub fn set_range_trim(&mut self, start: bool, ms: f64) {
         if let Some(p) = &mut self.pending_ranges {
-            if start { p.start_ms = ms } else { p.end_ms = ms }
+            let k = p.selected;
+            if let Some(t) = p.trims.get_mut(k) {
+                if start { t.0 = ms } else { t.1 = ms }
+            }
+        }
+    }
+    /// Select the next pending range for the Range dials (wraps around).
+    pub fn select_next_range(&mut self) {
+        if let Some(p) = &mut self.pending_ranges {
+            p.selected = (p.selected + 1) % p.suggested.len().max(1);
+            let msg = format!("editing range {} of {}: {}", p.selected + 1, p.suggested.len(), p.describe());
+            let sel = p.selected;
+            self.say(msg);
+            self.log("range_selected", json!({"selected": sel}));
+        } else {
+            self.say("no suggested ranges to edit");
         }
     }
 
