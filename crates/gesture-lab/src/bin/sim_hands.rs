@@ -12,8 +12,9 @@
 //! Commands arrive one per line on the FIFO named by `GESTURE_SIM_FIFO`:
 //!   play `<script>` (see `gesture_lab::script::NAMES`)    hide | show    side left|right
 //!   route `<metres>`    home (back to the observation zone)
-//!   poke `<x> <y> <z>`  index tip pokes a +Z-facing TouchPlane (button) at that point
-//!   pinch-turn `<x> <y> <z> <radius> <deg>`  pinch inside a dial, pull back, sweep, release
+//!   poke `<x> <y> <z> [yaw°]`  index tip pokes a TouchPlane (button) at that point; the plane
+//!                       faces +Z turned by `yaw` about +Y (the lab's curved panels)
+//!   pinch-turn `<x> <y> <z> <radius> <deg> [yaw°]`  pinch inside a dial, pull back, sweep, release
 //! Positions are client-root metres (all clients share the root in flatscreen).
 //! Each finished command logs `SCRIPT_DONE <command> frames=<n>`.
 
@@ -47,10 +48,11 @@ use std::time::Instant;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{info, warn};
 
-/// Palm position in the client root frame (below/right of the lab panel, in view).
-pub const PALM: [f32; 3] = [0.66, 0.05, -0.42];
-/// Display yaw about +Y so fingers point left across the view (palm-up alignment is yaw-invariant).
-const YAW_RAD: f32 = std::f32::consts::FRAC_PI_2;
+/// Palm position in the client root frame: the lab's capture stage.
+pub const PALM: [f32; 3] = gesture_lab::STAGE_PALM;
+/// Display yaw about +Y: fingers point forward-left, like a right hand held out in front of
+/// you over the lab's stage (palm-up alignment and pinch gaps are yaw-invariant).
+const YAW_RAD: f32 = std::f32::consts::FRAC_PI_4;
 
 struct SimState {
     side: Side,
@@ -294,8 +296,14 @@ fn command(state: &Mutex<SimState>, line: &str) {
                 .collect();
             let path = match (cmd, nums.as_deref()) {
                 ("poke", Some(&[x, y, z])) => Some(HandPath::poke([x, y, z])),
+                ("poke", Some(&[x, y, z, yaw])) => {
+                    Some(HandPath::poke([x, y, z]).facing([x, y, z], yaw))
+                }
                 ("pinch-turn", Some(&[x, y, z, r, deg])) => {
                     Some(HandPath::pinch_turn([x, y, z], r, deg))
+                }
+                ("pinch-turn", Some(&[x, y, z, r, deg, yaw])) => {
+                    Some(HandPath::pinch_turn([x, y, z], r, deg).facing([x, y, z], yaw))
                 }
                 _ => None,
             };

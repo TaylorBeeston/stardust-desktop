@@ -116,6 +116,40 @@ impl TakeKind {
     }
 }
 
+/// How a take is labelled right now (latest annotation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelState {
+    Unlabelled,
+    Unconfirmed,
+    Suggested,
+    Confirmed,
+    Excluded,
+}
+
+/// One take as the UI shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TakeCard {
+    /// short id, e.g. `take-0003`
+    pub id: String,
+    /// intended gesture; `none` for negatives
+    pub gesture: String,
+    pub held_out: bool,
+    pub label: LabelState,
+    pub ranges: usize,
+    /// the take's evidence for its own gesture: min thumb–index gap (m), sustained palm-up
+    /// alignment, or peak fingertip spread (m)
+    pub value: Option<f64>,
+    pub completions: usize,
+}
+impl TakeCard {
+    pub fn negative(&self) -> bool {
+        self.gesture == "none"
+    }
+    pub fn counts(&self) -> bool {
+        self.label != LabelState::Excluded
+    }
+}
+
 /// Suggested ranges awaiting the person's review/trim (applied by `confirm_labels`).
 #[derive(Clone, Debug)]
 pub struct PendingRanges {
@@ -183,7 +217,7 @@ pub struct CalibrationSession {
     target: String,
     pending_ranges: Option<PendingRanges>,
     /// Review rows are derived from disk; rebuilt only after take/label/split changes.
-    review_cache: std::cell::RefCell<Option<Vec<String>>>,
+    review_cache: std::cell::RefCell<Option<(Vec<String>, Vec<TakeCard>)>>,
 }
 
 fn values_of(p: &Profile) -> BTreeMap<String, f64> {
@@ -442,31 +476,87 @@ impl CalibrationSession {
 
     /// Per-take review rows: id, kind, latest label state, observed gap minimum.
     pub fn review(&self) -> Vec<String> {
+        self.cached_review().0
+    }
+    /// Every take, newest first, as structured data for the UI (same source as `review`).
+    pub fn take_cards(&self) -> Vec<TakeCard> {
+        self.cached_review().1
+    }
+    fn cached_review(&self) -> (Vec<String>, Vec<TakeCard>) {
         if let Some(r) = self.review_cache.borrow().as_ref() {
             return r.clone();
         }
-        let rows = self.review_uncached();
-        *self.review_cache.borrow_mut() = Some(rows.clone());
-        rows
+        let r = self.review_uncached();
+        *self.review_cache.borrow_mut() = Some(r.clone());
+        r
     }
     fn invalidate(&self) {
         *self.review_cache.borrow_mut() = None;
     }
-    fn review_uncached(&self) -> Vec<String> {
+    fn review_uncached(&self) -> (Vec<String>, Vec<TakeCard>) {
         let mut rows = Vec::new();
-        for id in take::list_takes(&self.data).iter().rev().take(8) {
+        let mut cards = Vec::new();
+        for id in take::list_takes(&self.data).iter().rev() {
             let Ok(t) = take::load_take(&self.data, id) else {
                 continue;
             };
             let first = t.seal.first_at_ns.unwrap_or(0);
-            let label = match dataset::latest_annotation(&self.data, id) {
+            let ann = dataset::latest_annotation(&self.data, id);
+            let label_state = match &ann {
+                Some(a) => match (&a.origin, &a.intended) {
+                    (_, IntendedClass::Exclude { .. }) => LabelState::Excluded,
+                    (AnnotationOrigin::UserConfirmed { .. }, _) => LabelState::Confirmed,
+                    (AnnotationOrigin::ModelSuggested { .. }, _) => LabelState::Suggested,
+                    _ => LabelState::Unconfirmed,
+                },
+                None => LabelState::Unlabelled,
+            };
+            let assignment = dataset::latest_assignment(&self.data, id);
+            let g = fit::gap_summary(&t, "");
+            let value = if t.header.intent.gesture == "palm_up_hold" {
+                let hold = self
+                    .draft
+                    .get(hand_gestures::ids::PALM_UP_HOLD_MS)
+                    .copied()
+                    .unwrap_or(300.0);
+                fit::sustained_palm_up(&t, hold).0
+            } else if t.header.intent.gesture == fit::OPEN_HAND {
+                fit::peak_spread_of(&crate::ranges::observed(&t)).0
+            } else {
+                g.min_gap_m
+            };
+            let completions = t
+                .live_events
+                .iter()
+                .filter(|e| {
+                    e.gesture == t.header.intent.gesture.replace("none", "index_pinch")
+                        && e.transition == "completed"
+                })
+                .count();
+            let short_id = id.split('-').take(2).collect::<Vec<_>>().join("-");
+            cards.push(TakeCard {
+                id: short_id.clone(),
+                gesture: t.header.intent.gesture.clone(),
+                held_out: assignment
+                    .as_ref()
+                    .is_some_and(|a| a.partition == Partition::SealedValidation),
+                label: label_state,
+                ranges: ann.as_ref().map(|a| a.intervals.len()).unwrap_or(0),
+                value,
+                completions,
+            });
+            if rows.len() >= 8 {
+                continue;
+            }
+            let label = match ann {
                 Some(a) => {
-                    let state = match (&a.origin, &a.intended) {
-                        (_, IntendedClass::Exclude { .. }) => "EXCLUDED".to_string(),
-                        (AnnotationOrigin::UserConfirmed { .. }, _) => "confirmed".to_string(),
-                        (AnnotationOrigin::ModelSuggested { .. }, _) => "SUGGESTED".to_string(),
-                        _ => "UNCONFIRMED".to_string(),
-                    };
+                    let state = match label_state {
+                        LabelState::Excluded => "EXCLUDED",
+                        LabelState::Confirmed => "confirmed",
+                        LabelState::Suggested => "SUGGESTED",
+                        _ => "UNCONFIRMED",
+                    }
+                    .to_string();
                     if a.intervals.is_empty() {
                         state
                     } else {
@@ -486,41 +576,25 @@ impl CalibrationSession {
                 }
                 None => "unlabelled".into(),
             };
-            let part = dataset::latest_assignment(&self.data, id)
+            let part = assignment
                 .map(|a| format!("{:?}", a.partition))
                 .unwrap_or_default();
-            let g = fit::gap_summary(&t, "");
             let feature = if t.header.intent.gesture == "palm_up_hold" {
-                let hold = self
-                    .draft
-                    .get(hand_gestures::ids::PALM_UP_HOLD_MS)
-                    .copied()
-                    .unwrap_or(300.0);
-                fit::sustained_palm_up(&t, hold)
-                    .0
+                value
                     .map(|v| format!("held palm-up {v:.2}"))
                     .unwrap_or_else(|| "palm-up unknown".into())
             } else if t.header.intent.gesture == fit::OPEN_HAND {
-                fit::peak_spread_of(&crate::ranges::observed(&t))
-                    .0
+                value
                     .map(|v| format!("peak spread {:.1} mm", v * 1e3))
                     .unwrap_or_else(|| "spread unknown".into())
             } else {
-                g.min_gap_m
+                value
                     .map(|m| format!("min gap {:.1} mm", m * 1e3))
                     .unwrap_or_else(|| "min gap unknown".into())
             };
-            let completions = t
-                .live_events
-                .iter()
-                .filter(|e| {
-                    e.gesture == t.header.intent.gesture.replace("none", "index_pinch")
-                        && e.transition == "completed"
-                })
-                .count();
             rows.push(format!(
                 "{}  {} [{}] {}  {}  {}",
-                id.split('-').take(2).collect::<Vec<_>>().join("-"),
+                short_id,
                 t.header
                     .intent
                     .description
@@ -538,7 +612,7 @@ impl CalibrationSession {
                 }
             ));
         }
-        rows
+        (rows, cards)
     }
 
     /// Explicit human confirmation of every prompt-suggested label currently shown.
@@ -1008,11 +1082,21 @@ impl CalibrationSession {
     }
     /// Switch the gesture that Fit, the ghost and the "most limiting" hint focus on.
     pub fn cycle_target(&mut self) {
-        self.target = match self.target.as_str() {
-            "index_pinch" => "palm_up_hold".into(),
-            "palm_up_hold" => fit::OPEN_HAND.into(),
-            _ => "index_pinch".into(),
+        let next = match self.target.as_str() {
+            "index_pinch" => "palm_up_hold",
+            "palm_up_hold" => fit::OPEN_HAND,
+            _ => "index_pinch",
         };
+        self.set_target(next);
+    }
+    /// Choose the target directly. Choosing the current target changes nothing (the ghost
+    /// stays); a different one resets guidance exactly like cycling does.
+    pub fn set_target(&mut self, target: &str) {
+        if self.target == target {
+            self.log("target", json!({"target": self.target, "unchanged": true}));
+            return;
+        }
+        self.target = target.into();
         self.guidance.off();
         self.personal_ghost = None;
         self.say(format!(

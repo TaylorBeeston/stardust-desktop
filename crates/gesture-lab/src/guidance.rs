@@ -106,9 +106,11 @@ pub const DRAW_ORDER: [JointId; 26] = {
     ]
 };
 
-/// Ghost placement: beside the live hand, never overlapping it (metres, sample space).
-pub const PLACEMENT_OFFSET: [f32; 3] = [-0.16, 0.0, 0.0];
-pub const PLACEMENT: &str = "beside the live hand (16 cm left), translation only, no snapping";
+/// Ghost placement: pinned with its palm on the capture stage's palm point, so it reads as
+/// "put your hand here, shaped like this" and you can actually line up with it. It does not
+/// follow the live hand (milestone 6; before that it floated 16 cm beside the moving hand).
+pub const PLACEMENT: &str =
+    "pinned at the capture stage (palm on the stage palm point), translation only, no snapping";
 
 /// Fade schedule: opacity after each completed assisted take; 0 = guidance switches off.
 pub const FADE: [f32; 4] = [1.0, 0.6, 0.3, 0.0];
@@ -291,16 +293,11 @@ pub fn generic_ghost(gesture: &str, live_size: Option<f32>) -> Ghost {
     }
 }
 
-/// World positions of the ghost beside the live palm: rigid translation, nothing else.
-pub fn place(ghost: &Ghost, live_palm: [f32; 3]) -> Vec<[f32; 3]> {
-    let o = [
-        live_palm[0] + PLACEMENT_OFFSET[0],
-        live_palm[1] + PLACEMENT_OFFSET[1],
-        live_palm[2] + PLACEMENT_OFFSET[2],
-    ];
+/// World positions of the ghost with its palm at `anchor`: rigid translation, nothing else.
+pub fn place(ghost: &Ghost, anchor: [f32; 3]) -> Vec<[f32; 3]> {
     ghost
         .joints_rel_palm
         .iter()
-        .map(|p| [o[0] + p[0], o[1] + p[1], o[2] + p[2]])
+        .map(|p| [anchor[0] + p[0], anchor[1] + p[1], anchor[2] + p[2]])
         .collect()
 }

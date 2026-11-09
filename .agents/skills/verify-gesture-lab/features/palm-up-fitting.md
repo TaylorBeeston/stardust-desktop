@@ -4,7 +4,7 @@ The lab fits the palm-up hold's alignment thresholds from natural palm-up takes 
 
 ## Sub-features
 
-- `target`: `Target gesture` switches Fit, the ghost and the "most limiting" hint between `index_pinch` and `palm_up_hold`.
+- `target`: the step-1 tiles (`Target: pinch` / `Target: palm-up` / `Target: open hand`) switch Fit, the ghost, the live meter and the record buttons between targets.
 - `sustained-feature`: per take, the highest alignment held continuously for the hold time (unknown samples break a window).
 - `bounded-fit`: enter between the strongest negative and the weakest positive, within ±0.25 of baseline; exit keeps the baseline width; hold time is NOT fitted (dial).
 - `conflict`: overlapping positives/negatives → `ConflictingIntents`, draft untouched.
@@ -12,7 +12,7 @@ The lab fits the palm-up hold's alignment thresholds from natural palm-up takes 
 
 ## How to get to it (user POV)
 
-- Press `Target gesture` (session panel shows `target palm_up_hold`), then `Rec fit palm-up` / `Rec held-out palm-up` / the negative buttons, `Confirm labels`, `Fit`, `Validate`, `Commit`, `Activate (all apps)`.
+- Step 1 → `Palm up`, then step 2 `Record a palm-up` (`Rec fit palm-up`), step 3 `Test a palm-up` (`Rec held-out palm-up`), the near-miss buttons, `Confirm labels`, `Fit`, `Validate`, `Commit`, `Activate (all apps)`.
 
 ## Driving it with lab-harness.sh
 
@@ -20,7 +20,7 @@ Preconditions:
 
 - Baseline run.
 
-- **Target.** `lab-harness.sh press "Target gesture"` → `LAB_EVENT target {"target":"palm_up_hold"}`.
+- **Target.** `lab-harness.sh press "Target: palm-up"` → `LAB_EVENT target {"target":"palm_up_hold"}`.
 - **Fit data.** For each of `palm-up-hold` ×2 (button `Rec fit palm-up`) and `palm-tilt`, `palm-up-brief` (button `Rec fit negative`): `press "<button>"`, `hands play <script>`, `press "Stop take"`; then `press "Confirm labels"`.
 - **Fit.** `press "Fit"` → `LAB_EVENT fit` candidate `pose.palm_up.alignment.enter 0.80→0.76`, exit `0.65→0.61`, explanation `weakest held alignment 0.97 over 300 ms … strongest held alignment 0.55`.
 - **Validate.** Same four scripts with the held-out buttons; `Confirm labels`; `press "Validate"` → `palm_up_hold: held-out 2/2 recalled | false 0`.

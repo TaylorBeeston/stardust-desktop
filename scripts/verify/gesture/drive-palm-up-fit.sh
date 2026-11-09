@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Palm-up fitting through the real lab UI (private instance), SYNTHETIC sim hand:
-#   Target gesture -> palm-up; 2 natural palm-up holds + tilt + brief-flash confusers (Fit);
+#   Target: palm-up; 2 natural palm-up holds + tilt + brief-flash confusers (Fit);
 #   Confirm; Fit; 2 held-out palm-up + 2 held-out confusers; Confirm; Validate; Commit;
 #   Activate (all apps); a fresh palm-up hold completes under the new revision in the lab and
 #   in the separate demo app; replay equality for every take.
@@ -15,7 +15,7 @@ rec() { "$H" press "$1"; "$H" hands play "$2"; "$H" press "Stop take"; }
 {
   "$H" doctor > "$E/doctor.txt" || rc=1
   "$H" shot before >/dev/null
-  "$H" press "Target gesture"
+  "$H" press "Target: palm-up"
   rec "Rec fit palm-up" palm-up-hold
   rec "Rec fit palm-up" palm-up-hold
   rec "Rec fit negative" palm-tilt

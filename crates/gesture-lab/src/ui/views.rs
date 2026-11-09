@@ -1,0 +1,1830 @@
+//! Everything the lab draws, as plain data (`Scene`): text, mesh placements and tube lines.
+//! `main.rs` turns a `Scene` into asteroids elements. Pure functions of a `Model` snapshot,
+//! so the look can be unit-tested and timed without a server.
+
+use super::elements::Feel;
+use super::geom::{self, lp};
+use super::layout::*;
+use super::theme::*;
+use gesture_lab::fit::FitOutcome;
+use gesture_lab::session::{LabelState, TakeCard};
+use gesture_lab::validate::{ValidationReport, Verdict};
+use glam::{Quat, Vec3};
+use stardust_xr_fusion::{
+    drawable::{Line, XAlign, YAlign},
+    spatial::Transform,
+    types::Color,
+};
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSpec {
+    pub text: String,
+    pub size: f32,
+    pub color: Color,
+    pub transform: Transform,
+    pub ax: XAlign,
+    pub ay: YAlign,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    /// lines that only change when state changes
+    pub lines: Vec<Line>,
+    /// lines that animate every frame (hover glows, needles, breathing)
+    pub live: Vec<Line>,
+    /// keyed text (the key includes the colour: text colour can't change after creation)
+    pub texts: Vec<(String, TextSpec)>,
+    /// keyed mesh placements: (key, mesh name, transform)
+    pub models: Vec<(String, &'static str, [f32; 2], Transform)>,
+}
+impl Scene {
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &mut self,
+        key: impl Into<String>,
+        s: impl Into<String>,
+        size: f32,
+        tone: Tone,
+        alpha: f32,
+        t: Transform,
+        ax: XAlign,
+        ay: YAlign,
+    ) {
+        let key = format!("{}|{:?}{:.2}", key.into(), tone.0, alpha);
+        self.texts.push((
+            key,
+            TextSpec {
+                text: s.into(),
+                size,
+                color: tone.a(alpha),
+                transform: t,
+                ax,
+                ay,
+            },
+        ));
+    }
+    pub fn model(
+        &mut self,
+        key: impl Into<String>,
+        mesh: &'static str,
+        size: [f32; 2],
+        t: Transform,
+    ) {
+        self.models.push((key.into(), mesh, size, t));
+    }
+}
+
+/// The live value of the target's most limiting gate, for meters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gate {
+    pub label: &'static str,
+    pub value: Option<f32>,
+    pub enter: f32,
+    pub exit: f32,
+    pub at_most: bool,
+    pub metres: bool,
+    pub active: bool,
+}
+
+/// Everything the scene depends on (a snapshot; no locks held while drawing).
+pub struct Model<'a> {
+    pub view: &'a View,
+    pub controls: &'a [Ctl],
+    pub dials: &'a [DialSpec],
+    pub feel: &'a HashMap<&'static str, Feel>,
+    /// eased 0..1 hover and fingertip push per control id
+    pub hover: &'a HashMap<&'static str, f32>,
+    pub push: &'a HashMap<&'static str, f32>,
+    pub now: f32,
+    pub cards: &'a [TakeCard],
+    pub gate: Option<Gate>,
+    /// eased needle position, 0..1 along the meter axis
+    pub needle: f32,
+    pub draft: &'a std::collections::BTreeMap<String, f64>,
+    pub fit: Option<&'a FitOutcome>,
+    pub validation: Option<&'a ValidationReport>,
+    pub head: u64,
+    pub active: Option<u64>,
+    pub ranges: Option<(usize, usize, f64, f64)>,
+    pub done: [bool; 7],
+    pub suggested: Option<Step>,
+    pub dial_values: HashMap<&'static str, f32>,
+    pub recording: Option<(String, u64)>,
+    pub message: Option<String>,
+    pub ghost_mode: &'a str,
+    pub celebrate: Option<(f32, bool)>,
+    pub inspector_text: Option<(&'a str, &'a str)>,
+    pub build: &'a str,
+}
+
+fn world(t: &Transform, p: Vec3) -> Vec3 {
+    let tr = Vec3::from(t.translation);
+    let r = Quat::from(t.rotation);
+    tr + r * p
+}
+fn on(s: Surface, x: f32, y: f32, lift: f32) -> Transform {
+    s.at(x, y, lift)
+}
+fn rounded_rect(t: &Transform, w: f32, h: f32, r: f32, z: f32) -> Vec<Vec3> {
+    let (cx, cy) = (w / 2.0 - r, h / 2.0 - r);
+    let mut pts = Vec::new();
+    for (k, c) in [
+        (0.0, (cx, cy)),
+        (1.0, (-cx, cy)),
+        (2.0, (-cx, -cy)),
+        (3.0, (cx, -cy)),
+    ] {
+        for i in 0..=5 {
+            let a = (k + i as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
+            pts.push(world(t, Vec3::new(c.0 + a.cos() * r, c.1 + a.sin() * r, z)));
+        }
+    }
+    pts
+}
+fn ring(pts: Vec<Vec3>, thick: f32, color: Color) -> Line {
+    Line {
+        points: pts.into_iter().map(|p| lp(p, thick, color)).collect(),
+        cyclic: true,
+    }
+}
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn breath(now: f32, hz: f32) -> f32 {
+    0.5 - 0.5 * (now * hz * std::f32::consts::TAU).cos()
+}
+
+pub const CAP_LIFT: f32 = 0.008;
+pub const PILL: [f32; 2] = [0.212, 0.024];
+
+/// Mesh name for a control's cap.
+pub fn cap_mesh(look: Look) -> &'static str {
+    match look {
+        Look::Primary => "cap.primary",
+        Look::Stop => "cap.stop",
+        Look::Tile => "cap.tile",
+        _ => "cap.slate",
+    }
+}
+
+pub fn build(m: &Model) -> Scene {
+    let mut s = Scene::default();
+    stars(&mut s);
+    plates(&mut s, m);
+    header(&mut s, m);
+    rail(&mut s, m);
+    card(&mut s, m);
+    for c in m.controls {
+        button(&mut s, m, c);
+    }
+    for d in m.dials {
+        dial(&mut s, m, d);
+    }
+    stage(&mut s, m.gate.is_some());
+    if let Some((t0, big)) = m.celebrate {
+        celebration(&mut s, m.now - t0, big);
+    }
+    if let Some((evidence, session)) = m.inspector_text {
+        wings(&mut s, m, evidence, session);
+    }
+    s
+}
+
+/// A sparse, dim planetarium sky behind the lab (2.2–2.8 m away, never in front of a panel):
+/// depth and mood without detail to read. Deterministic, so it never shimmers.
+fn stars(s: &mut Scene) {
+    let mut seed = 0x9e37_79b9u32;
+    let mut rnd = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed as f32) / (u32::MAX as f32)
+    };
+    for i in 0..140 {
+        let az = (rnd() * 2.0 - 1.0) * 1.25;
+        let el = -0.30 + rnd() * 1.0;
+        let r = 2.2 + rnd() * 0.6;
+        let d = Vec3::new(az.sin() * el.cos(), el.sin(), -az.cos() * el.cos());
+        let size = 0.0035 + rnd().powi(3) * 0.006;
+        let tone = if i % 7 == 0 {
+            AMBER.mix(BONE, 0.6)
+        } else if i % 3 == 0 {
+            ICE.mix(BONE, 0.4)
+        } else {
+            BONE
+        };
+        let a = 0.25 + rnd() * 0.45;
+        s.lines.push(geom::dot(d * r, size, -d, 0.001, tone.a(a)));
+    }
+}
+
+fn plates(s: &mut Scene, m: &Model) {
+    let mid = |y: (f32, f32)| (y.0 + y.1) / 2.0;
+    s.model(
+        "plate.main",
+        "plate.main",
+        [0.0; 2],
+        MAIN.at(0.0, mid(MAIN_Y), -0.002),
+    );
+    if m.view.inspector {
+        s.model(
+            "plate.wing.l",
+            "plate.wing.l",
+            [0.0; 2],
+            WING_L.at(0.0, mid(WING_Y), -0.002),
+        );
+        s.model(
+            "plate.wing.r",
+            "plate.wing.r",
+            [0.0; 2],
+            WING_R.at(0.0, mid(WING_Y), -0.002),
+        );
+    }
+}
+
+fn header(s: &mut Scene, m: &Model) {
+    let x0 = -MAIN_HALF_W + 0.018;
+    s.text(
+        "wordmark",
+        "Gesture Lab",
+        TITLE,
+        BONE,
+        1.0,
+        on(MAIN, x0, Y_HEADER + 0.001, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    // the safety promise as a calm chip, not a headline
+    let chip_x = -0.008;
+    let chip_w = PILL[0];
+    s.model(
+        "chip.status",
+        "pill",
+        PILL,
+        on(MAIN, chip_x, Y_HEADER, 0.001),
+    );
+    let dot = world(
+        &on(MAIN, chip_x - chip_w / 2.0 + 0.012, Y_HEADER, 0.004),
+        Vec3::ZERO,
+    );
+    s.lines.push(geom::sphere(dot, 0.0028, ICE.c(), Vec3::Z));
+    s.text(
+        "status",
+        "local · no actions · no capture · no upload",
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, chip_x - chip_w / 2.0 + 0.020, Y_HEADER, 0.004),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    let _ = m;
+}
+
+fn rail(s: &mut Scene, m: &Model) {
+    let cur = m.view.step.index();
+    let pts: Vec<Vec3> = (0..7)
+        .map(|i| MAIN.point(RAIL_X0 + RAIL_PITCH * i as f32, Y_RAIL, 0.002))
+        .collect();
+    for i in 0..6 {
+        // a segment lights once the step it leaves is done and the next is done or current
+        let done = m.done[i] && (m.done[i + 1] || i + 1 == cur);
+        let c = if done { ICE.a(0.55) } else { MIST.a(0.30) };
+        s.lines
+            .push(geom::tube(pts[i], pts[i + 1], 0.0011, 0.0011, c, c));
+    }
+    for (i, step) in Step::ALL.iter().enumerate() {
+        let p = pts[i];
+        let is_cur = i == cur;
+        let done = m.done[i];
+        let n = Quat::from(
+            MAIN.at(RAIL_X0 + RAIL_PITCH * i as f32, Y_RAIL, 0.0)
+                .rotation,
+        ) * Vec3::Z;
+        let t = MAIN.at(RAIL_X0 + RAIL_PITCH * i as f32, Y_RAIL, 0.003);
+        if is_cur {
+            s.lines.push(geom::dot(p, 0.0085, n, 0.003, AMBER.c()));
+            s.lines.push(ring(
+                rounded_rect(&t, 0.026, 0.026, 0.013, 0.0),
+                0.0009,
+                AMBER.a(0.55),
+            ));
+        } else if done {
+            s.lines
+                .push(geom::dot(p, 0.0085, n, 0.003, ICE.k(0.85).c()));
+            s.lines.push(geom::check(
+                world(&t, Vec3::new(0.0, 0.0, 0.0025)),
+                0.010,
+                0.0011,
+                VOID.c(),
+            ));
+        } else {
+            s.lines
+                .push(geom::dot(p, 0.0085, n, 0.003, SLATE.k(1.6).c()));
+            s.lines.push(ring(
+                rounded_rect(&t, 0.017, 0.017, 0.0085, 0.0),
+                0.0007,
+                MIST.a(0.6),
+            ));
+        }
+        if m.suggested == Some(*step) && !is_cur {
+            let b = breath(m.now, PULSE_HZ);
+            s.live.push(ring(
+                rounded_rect(&t, 0.030, 0.030, 0.015, 0.0),
+                0.0012,
+                AMBER.a(0.18 + 0.30 * b),
+            ));
+        }
+        let (tone, a) = if is_cur {
+            (BONE, 1.0)
+        } else if done {
+            (ICE, 1.0)
+        } else {
+            (MIST, 1.0)
+        };
+        s.text(
+            format!("rail.{i}"),
+            step.name(),
+            CAPTION,
+            tone,
+            a,
+            on(MAIN, RAIL_X0 + RAIL_PITCH * i as f32, Y_RAIL - 0.022, 0.001),
+            XAlign::Center,
+            YAlign::Center,
+        );
+    }
+}
+
+fn step_copy(step: Step, noun: &str) -> (String, String) {
+    match step {
+        Step::Choose => ("Choose a gesture".into(), "Pick what the lab should learn from your hands.\nEach gesture keeps its own takes and thresholds.".into()),
+        Step::Record => ("Record natural examples".into(), format!("Do a {noun} the way you normally would, one per take.\nThen a near-miss: close, but not a {noun}.")),
+        Step::Test => ("Record test examples".into(), "Fresh takes the fit never sees, used only to check it.\nThe ghost stays hidden while these record.".into()),
+        Step::Review => ("Review your takes".into(), "Confirm each take is what you meant.\nExclude anything you fumbled.".into()),
+        Step::Fit => ("Fit your thresholds".into(), "The lab proposes thresholds from your natural takes.\nTurn the dial to adjust them by hand.".into()),
+        Step::Validate => ("Validate on test takes".into(), "Checks the candidate against takes it has never seen.".into()),
+        Step::Activate => ("Save and activate".into(), "Commit keeps this revision. Activate makes every app\nusing stardust-gestures follow it.".into()),
+    }
+}
+
+fn card(s: &mut Scene, m: &Model) {
+    let step = m.view.step;
+    let noun = target_noun(&m.view.target);
+    let x0 = -MAIN_HALF_W + 0.018;
+    let (title, text) = step_copy(step, noun);
+    s.text(
+        "title",
+        format!("{}  {title}", step.index() + 1),
+        DISPLAY,
+        BONE,
+        1.0,
+        on(MAIN, x0, Y_TITLE, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    s.text(
+        format!("copy.{:?}", step),
+        text,
+        BODY,
+        MIST,
+        1.0,
+        on(MAIN, x0, Y_TEXT, 0.001),
+        XAlign::Left,
+        YAlign::Top,
+    );
+    // a hairline under the copy separates "what to do" from "what you see"
+    let a = MAIN.point(-MAIN_HALF_W + 0.018, Y_VISUAL + 0.040, 0.001);
+    let b = MAIN.point(MAIN_HALF_W - 0.018, Y_VISUAL + 0.040, 0.001);
+    s.lines
+        .push(geom::tube(a, b, 0.0004, 0.0004, MIST.a(0.18), MIST.a(0.18)));
+    if let Some((what, obs)) = &m.recording {
+        recording_badge(s, m, what, *obs);
+        return;
+    }
+    match step {
+        Step::Choose => {
+            for (id, t, _) in TARGETS {
+                if let Some(c) = m.controls.iter().find(|c| c.id == id) {
+                    tile_face(s, c, t);
+                }
+            }
+        }
+        Step::Record | Step::Test => {
+            progress(s, m, step == Step::Test);
+            meter(s, m, 0.020, 0.205);
+        }
+        Step::Review => match m.ranges {
+            Some(r) => ranges(s, r),
+            None => take_chips(s, m),
+        },
+        Step::Fit => fit_track(s, m),
+        Step::Validate => verdict(s, m),
+        Step::Activate => profile_state(s, m),
+    }
+}
+
+fn recording_badge(s: &mut Scene, m: &Model, what: &str, obs: u64) {
+    let b = breath(m.now, BREATH_HZ * 2.0);
+    let c = MAIN.point(-0.205, Y_VISUAL, 0.003);
+    let n = Quat::from(MAIN.at(-0.205, Y_VISUAL, 0.0).rotation) * Vec3::Z;
+    s.live
+        .push(geom::dot(c, 0.010 + 0.002 * b, n, 0.003, ROSE.c()));
+    s.live.push(ring(
+        rounded_rect(&MAIN.at(-0.205, Y_VISUAL, 0.003), 0.034, 0.034, 0.017, 0.0),
+        0.0010,
+        ROSE.a(0.25 + 0.3 * b),
+    ));
+    s.text(
+        "rec.what",
+        format!("Recording {what}"),
+        TITLE,
+        BONE,
+        1.0,
+        on(MAIN, -0.180, Y_VISUAL + 0.010, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    s.text(
+        "rec.obs",
+        format!("{obs} frames · press Stop take when done"),
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, -0.180, Y_VISUAL - 0.014, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    meter(s, m, 0.040, 0.205);
+}
+
+/// Glyph sketches for the three gestures (tile-local, metres).
+fn glyph(target: &str, t: &Transform, c: Color, s: &mut Vec<Line>) {
+    let w = |x: f32, y: f32| world(t, Vec3::new(x, y, 0.0015));
+    match target {
+        "index_pinch" => {
+            s.push(geom::poly(
+                &[w(-0.012, -0.010), w(-0.004, 0.006), w(0.002, 0.011)],
+                0.0012,
+                c,
+            ));
+            s.push(geom::poly(
+                &[w(-0.012, -0.010), w(0.004, -0.004), w(0.006, 0.008)],
+                0.0012,
+                c,
+            ));
+            s.push(geom::sphere(w(0.004, 0.010), 0.0022, c, Vec3::Z));
+        }
+        "palm_up_hold" => {
+            let pts: Vec<Vec3> = (0..=10)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 - i as f32 / 10.0);
+                    w(a.cos() * 0.013, -0.004 - a.sin() * 0.006)
+                })
+                .collect();
+            s.push(geom::poly(&pts, 0.0012, c));
+            s.push(geom::poly(&[w(0.0, -0.002), w(0.0, 0.012)], 0.0010, c));
+            s.push(geom::poly(
+                &[w(-0.004, 0.008), w(0.0, 0.013), w(0.004, 0.008)],
+                0.0010,
+                c,
+            ));
+        }
+        _ => {
+            for k in 0..5 {
+                let a = (60.0 + 15.0 * k as f32).to_radians() + if k == 0 { -0.5 } else { 0.0 };
+                s.push(geom::poly(
+                    &[
+                        w(0.0, -0.008),
+                        w(a.cos() * -0.014, -0.008 + a.sin() * 0.020),
+                    ],
+                    0.0010,
+                    c,
+                ));
+            }
+            s.push(geom::sphere(w(0.0, -0.008), 0.0030, c, Vec3::Z));
+        }
+    }
+}
+
+fn tile_face(s: &mut Scene, c: &Ctl, target: &str) {
+    let lift = CAP_LIFT + 0.0012;
+    let t = c.surface.at(c.x, c.y, lift);
+    let tone = if c.on { AMBER } else { MIST };
+    glyph(
+        target,
+        &c.surface.at(c.x, c.y + 0.016, lift),
+        tone.c(),
+        &mut s.lines,
+    );
+    let blurb = match target {
+        "index_pinch" => "thumb meets index",
+        "palm_up_hold" => "palm to the sky, hold",
+        _ => "fingers spread wide",
+    };
+    s.text(
+        format!("tile.blurb.{target}"),
+        blurb,
+        CAPTION,
+        MIST,
+        1.0,
+        c.surface.at(c.x, c.y - 0.027, lift),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    if c.on {
+        s.lines.push(ring(
+            rounded_rect(
+                &c.surface.at(c.x, c.y, CAP_LIFT + 0.0008),
+                c.size[0] - 0.002,
+                c.size[1] - 0.002,
+                0.012,
+                0.0,
+            ),
+            0.0012,
+            AMBER.a(0.9),
+        ));
+        s.lines.push(geom::check(
+            world(
+                &t,
+                Vec3::new(c.size[0] / 2.0 - 0.014, c.size[1] / 2.0 - 0.013, 0.0),
+            ),
+            0.011,
+            0.0010,
+            AMBER.c(),
+        ));
+    }
+    let _ = t;
+}
+
+fn count(cards: &[TakeCard], target: &str, held_out: bool) -> (usize, usize) {
+    let pos = cards
+        .iter()
+        .filter(|c| c.counts() && c.held_out == held_out && c.gesture == target)
+        .count();
+    let neg = cards
+        .iter()
+        .filter(|c| c.counts() && c.held_out == held_out && c.negative())
+        .count();
+    (pos, neg)
+}
+
+fn dots(s: &mut Scene, x: f32, y: f32, have: usize, need: usize, tone: Tone) {
+    for i in 0..need.max(have) {
+        let p = MAIN.point(x + 0.016 * i as f32, y, 0.002);
+        let n = Quat::from(MAIN.at(x, y, 0.0).rotation) * Vec3::Z;
+        if i < have {
+            s.lines.push(geom::dot(p, 0.0050, n, 0.002, tone.c()));
+        } else {
+            s.lines.push(ring(
+                rounded_rect(
+                    &MAIN.at(x + 0.016 * i as f32, y, 0.002),
+                    0.010,
+                    0.010,
+                    0.005,
+                    0.0,
+                ),
+                0.0006,
+                MIST.a(0.7),
+            ));
+        }
+    }
+}
+
+fn progress(s: &mut Scene, m: &Model, held_out: bool) {
+    let (p, n) = count(m.cards, &m.view.target, held_out);
+    let noun = target_noun(&m.view.target);
+    let x = -MAIN_HALF_W + 0.020;
+    s.text(
+        format!("prog.pos.{held_out}"),
+        format!("{}s", cap(noun)),
+        BODY,
+        BONE,
+        1.0,
+        on(MAIN, x, Y_VISUAL + 0.012, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    dots(s, x + 0.004, Y_VISUAL - 0.006, p, 2, AMBER);
+    s.text(
+        format!("prog.neg.{held_out}"),
+        "Near-misses",
+        BODY,
+        BONE,
+        1.0,
+        on(MAIN, x + 0.110, Y_VISUAL + 0.012, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    dots(s, x + 0.114, Y_VISUAL - 0.006, n, 1, ROSE);
+    let note = if held_out { "test takes" } else { "fit takes" };
+    s.text(
+        format!("prog.note.{held_out}"),
+        format!("{note}: {p} + {n} · aim for 2 + 1"),
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, x, Y_VISUAL - 0.028, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+}
+
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// Axis range for a gate (display units: mm for metres).
+fn axis(g: &Gate) -> (f32, f32, f32) {
+    let k = if g.metres { 1000.0 } else { 1.0 };
+    let top = g.enter.max(g.exit) * k;
+    let (lo, hi) = if !g.metres {
+        (0.0, 1.0)
+    } else if g.at_most {
+        (0.0, (top * 2.2).max(10.0))
+    } else {
+        ((g.enter.min(g.exit) * k * 0.5).max(0.0), top * 1.45)
+    };
+    (lo, hi, k)
+}
+
+pub fn needle_target(g: &Gate) -> f32 {
+    let (lo, hi, k) = axis(g);
+    g.value
+        .map(|v| ((v * k - lo) / (hi - lo)).clamp(0.0, 1.0))
+        .unwrap_or(0.0)
+}
+
+/// A horizontal track from `x0` to `x1` at `y`: the pass band (amber), the hysteresis band
+/// (hatched), tick labels, and evidence marks. Returns the axis mapping.
+#[allow(clippy::too_many_arguments)]
+fn track(
+    s: &mut Scene,
+    key: &str,
+    g: &Gate,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    live: Option<f32>,
+    marks: &[(f32, bool)],
+) {
+    let (lo, hi, k) = axis(g);
+    let px = |v: f32| x0 + (x1 - x0) * ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let p = |x: f32, dy: f32| MAIN.point(x, y + dy, 0.002);
+    // base rail
+    s.lines.push(geom::tube(
+        p(x0, 0.0),
+        p(x1, 0.0),
+        0.0016,
+        0.0016,
+        SLATE.k(2.0).c(),
+        SLATE.k(2.0).c(),
+    ));
+    let (e, x) = (g.enter * k, g.exit * k);
+    let (band0, band1) = if g.at_most { (lo, e) } else { (e, hi) };
+    s.lines.push(geom::tube(
+        p(px(band0), 0.0),
+        p(px(band1), 0.0),
+        0.0034,
+        0.0034,
+        AMBER.a(0.75),
+        AMBER.a(0.75),
+    ));
+    // hysteresis: hatched between enter and exit
+    let (h0, h1) = (px(e.min(x)), px(e.max(x)));
+    let n = (((h1 - h0) / 0.004) as usize).max(1);
+    for i in 0..=n {
+        let xx = h0 + (h1 - h0) * i as f32 / n as f32;
+        s.lines.push(geom::tube(
+            p(xx - 0.0015, -0.004),
+            p(xx + 0.0015, 0.004),
+            0.0005,
+            0.0005,
+            MIST.a(0.55),
+            MIST.a(0.55),
+        ));
+    }
+    // threshold ticks + labels
+    let fmt = |v: f32| {
+        if g.metres {
+            format!("{v:.1} mm")
+        } else {
+            format!("{v:.2}")
+        }
+    };
+    let cmp = if g.at_most { "≤" } else { "≥" };
+    s.lines.push(geom::tube(
+        p(px(e), -0.009),
+        p(px(e), 0.009),
+        0.0009,
+        0.0009,
+        AMBER.c(),
+        AMBER.c(),
+    ));
+    s.lines.push(geom::tube(
+        p(px(x), -0.007),
+        p(px(x), 0.007),
+        0.0007,
+        0.0007,
+        MIST.c(),
+        MIST.c(),
+    ));
+    s.text(
+        format!("{key}.enter"),
+        format!("enter {cmp} {}", fmt(e)),
+        CAPTION,
+        AMBER,
+        1.0,
+        on(MAIN, px(e), y + 0.018, 0.001),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    s.text(
+        format!("{key}.exit"),
+        format!("exit {}", fmt(x)),
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, px(x), y - 0.018, 0.001),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    for &(v, positive) in marks {
+        let c = p(px(v * k), 0.0);
+        let nrm = Quat::from(MAIN.at(px(v * k), y, 0.0).rotation) * Vec3::Z;
+        if positive {
+            s.lines.push(geom::dot(
+                c + nrm * 0.002,
+                0.0042,
+                nrm,
+                0.002,
+                AMBER.mix(BONE, 0.35).c(),
+            ));
+        } else {
+            s.lines.push(ring(
+                rounded_rect(&MAIN.at(px(v * k), y, 0.003), 0.009, 0.009, 0.0045, 0.0),
+                0.0009,
+                ROSE.c(),
+            ));
+        }
+    }
+    if let Some(t) = live {
+        let xx = x0 + (x1 - x0) * t;
+        let c = if g.active { AMBER } else { BONE };
+        s.live.push(geom::tube(
+            p(xx, -0.011),
+            p(xx, 0.011),
+            0.0013,
+            0.0013,
+            c.c(),
+            c.c(),
+        ));
+        s.live
+            .push(geom::sphere(p(xx, 0.012), 0.0024, c.c(), Vec3::Y));
+    }
+}
+
+fn meter(s: &mut Scene, m: &Model, x0: f32, x1: f32) {
+    let Some(g) = &m.gate else {
+        s.text(
+            "meter.none",
+            "Hold your hand over the stage below",
+            BODY,
+            MIST,
+            1.0,
+            on(MAIN, (x0 + x1) / 2.0, Y_VISUAL, 0.001),
+            XAlign::Center,
+            YAlign::Center,
+        );
+        return;
+    };
+    s.text(
+        "meter.label",
+        g.label,
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, x0, Y_VISUAL + 0.030, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    let v = g
+        .value
+        .map(|v| {
+            if g.metres {
+                format!("{:.0} mm", v * 1e3)
+            } else {
+                format!("{v:.2}")
+            }
+        })
+        .unwrap_or_else(|| "—".into());
+    let (tone, word) = if g.active {
+        (AMBER, "  ● on")
+    } else {
+        (BONE, "")
+    };
+    s.text(
+        "meter.value",
+        format!("{v}{word}"),
+        BODY,
+        tone,
+        1.0,
+        on(MAIN, x1, Y_VISUAL + 0.030, 0.001),
+        XAlign::Right,
+        YAlign::Center,
+    );
+    track(s, "meter", g, x0, x1, Y_VISUAL - 0.004, Some(m.needle), &[]);
+}
+
+fn take_chips(s: &mut Scene, m: &Model) {
+    if m.cards.is_empty() {
+        s.text(
+            "takes.none",
+            "No takes yet: record some in steps 2 and 3.",
+            BODY,
+            MIST,
+            1.0,
+            on(MAIN, 0.0, Y_VISUAL, 0.001),
+            XAlign::Center,
+            YAlign::Center,
+        );
+        return;
+    }
+    for (i, c) in m.cards.iter().take(6).enumerate() {
+        let x = -0.155 + 0.155 * (i % 3) as f32;
+        let y = Y_VISUAL + 0.018 - 0.040 * (i / 3) as f32;
+        s.model(
+            format!("takechip.{i}"),
+            "chip",
+            [0.145, 0.032],
+            on(MAIN, x, y, 0.001),
+        );
+        let (glyph_tone, word) = match c.label {
+            LabelState::Confirmed => (ICE, "confirmed"),
+            LabelState::Excluded => (MIST, "excluded"),
+            LabelState::Unconfirmed | LabelState::Suggested => (AMBER, "unconfirmed"),
+            LabelState::Unlabelled => (MIST, "unlabelled"),
+        };
+        let gx = x - 0.145 / 2.0 + 0.012;
+        let t = MAIN.at(gx, y, 0.004);
+        match c.label {
+            LabelState::Confirmed => {
+                s.lines
+                    .push(geom::check(world(&t, Vec3::ZERO), 0.011, 0.0010, ICE.c()))
+            }
+            LabelState::Excluded => {
+                s.lines
+                    .extend(geom::cross(world(&t, Vec3::ZERO), 0.011, 0.0009, MIST.c()))
+            }
+            _ => s.lines.push(ring(
+                rounded_rect(&t, 0.009, 0.009, 0.0045, 0.0),
+                0.0009,
+                AMBER.c(),
+            )),
+        }
+        let kind = if c.negative() {
+            "near-miss".to_string()
+        } else {
+            target_noun(&c.gesture).to_string()
+        };
+        let part = if c.held_out { "test" } else { "fit" };
+        let v = c
+            .value
+            .map(|v| {
+                if c.gesture == "palm_up_hold" {
+                    format!("{v:.2}")
+                } else {
+                    format!("{:.0} mm", v * 1e3)
+                }
+            })
+            .unwrap_or_default();
+        s.text(
+            format!("takechip.{i}.a.{}", c.id),
+            format!("{kind} · {part}"),
+            CAPTION,
+            BONE,
+            1.0,
+            on(MAIN, gx + 0.010, y + 0.006, 0.004),
+            XAlign::Left,
+            YAlign::Center,
+        );
+        s.text(
+            format!("takechip.{i}.b.{}", c.id),
+            format!("{word} {v}"),
+            CAPTION,
+            glyph_tone,
+            0.9,
+            on(MAIN, gx + 0.010, y - 0.007, 0.004),
+            XAlign::Left,
+            YAlign::Center,
+        );
+    }
+    if m.cards.len() > 6 {
+        s.text(
+            "takes.more",
+            format!("+{} older", m.cards.len() - 6),
+            CAPTION,
+            MIST,
+            1.0,
+            on(MAIN, MAIN_HALF_W - 0.020, Y_VISUAL + 0.045, 0.001),
+            XAlign::Right,
+            YAlign::Center,
+        );
+    }
+}
+
+fn ranges(s: &mut Scene, (sel, n, start, end): (usize, usize, f64, f64)) {
+    s.text(
+        "ranges.title",
+        format!("Range {} of {n}", sel + 1),
+        BODY,
+        BONE,
+        1.0,
+        on(MAIN, -0.205, Y_VISUAL + 0.025, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    s.text(
+        "ranges.trim",
+        format!("start {start:+.0} ms · end {end:+.0} ms"),
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, -0.205, Y_VISUAL + 0.006, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+}
+
+fn fit_track(s: &mut Scene, m: &Model) {
+    let target = m.view.target.as_str();
+    let (enter_id, exit_id, at_most, metres, label) = match target {
+        "palm_up_hold" => (
+            hand_gestures::ids::PALM_UP_ENTER,
+            hand_gestures::ids::PALM_UP_EXIT,
+            false,
+            false,
+            "palm-up alignment",
+        ),
+        "open_hand" => (
+            hand_gestures::ids::OPEN_SPREAD_ENTER,
+            hand_gestures::ids::OPEN_SPREAD_EXIT,
+            false,
+            true,
+            "fingertip spread",
+        ),
+        _ => (
+            hand_gestures::ids::PINCH_GAP_ENTER,
+            hand_gestures::ids::PINCH_GAP_EXIT,
+            true,
+            true,
+            "thumb-index gap",
+        ),
+    };
+    let (Some(enter), Some(exit)) = (m.draft.get(enter_id), m.draft.get(exit_id)) else {
+        return;
+    };
+    let g = Gate {
+        label,
+        value: None,
+        enter: *enter as f32,
+        exit: *exit as f32,
+        at_most,
+        metres,
+        active: false,
+    };
+    let marks: Vec<(f32, bool)> = m
+        .cards
+        .iter()
+        .filter(|c| c.counts() && !c.held_out && (c.gesture == target || c.negative()))
+        .filter_map(|c| c.value.map(|v| (v as f32, !c.negative())))
+        .collect();
+    let x1 = if m.dials.is_empty() {
+        MAIN_HALF_W - 0.025
+    } else {
+        0.105
+    };
+    s.text(
+        "fit.label",
+        label,
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, -0.205, Y_VISUAL + 0.030, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    track(s, "fit", &g, -0.205, x1, Y_VISUAL - 0.004, None, &marks);
+    let note = match m.fit {
+        Some(FitOutcome::Candidate { changed, .. }) if !changed.is_empty() => {
+            "● your takes   ○ near-misses   · candidate from Fit".to_string()
+        }
+        Some(FitOutcome::Candidate { .. }) => "Fit kept the current thresholds".into(),
+        Some(FitOutcome::InsufficientEvidence { reasons, .. }) => format!(
+            "Not enough evidence: {}",
+            reasons.first().cloned().unwrap_or_default()
+        ),
+        Some(FitOutcome::ConflictingIntents { .. }) => "Takes conflict: review the labels".into(),
+        Some(FitOutcome::Unobservable { .. }) => "Some takes had no usable hand data".into(),
+        None => "● your takes   ○ near-misses".into(),
+    };
+    s.text(
+        "fit.note",
+        clip(&note, 70),
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, -0.205, Y_VISUAL - 0.034, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n - 1).collect::<String>() + "…"
+    }
+}
+
+fn verdict(s: &mut Scene, m: &Model) {
+    let Some(r) = m.validation else {
+        s.text(
+            "verdict.none",
+            "Not validated yet. Press Validate.",
+            BODY,
+            MIST,
+            1.0,
+            on(MAIN, -0.205, Y_VISUAL, 0.001),
+            XAlign::Left,
+            YAlign::Center,
+        );
+        return;
+    };
+    let (tone, word) = match &r.verdict {
+        Verdict::Passed => (ICE, "Passed"),
+        Verdict::Failed(_) => (ROSE, "Failed"),
+        Verdict::InsufficientEvidence(_) => (AMBER, "Not enough evidence"),
+    };
+    let cx = -0.195;
+    let t = MAIN.at(cx, Y_VISUAL, 0.003);
+    s.lines.push(ring(
+        rounded_rect(&t, 0.046, 0.046, 0.023, 0.0),
+        0.0016,
+        tone.c(),
+    ));
+    match &r.verdict {
+        Verdict::Passed => {
+            s.lines
+                .push(geom::check(world(&t, Vec3::ZERO), 0.026, 0.0022, tone.c()))
+        }
+        Verdict::Failed(_) => {
+            s.lines
+                .extend(geom::cross(world(&t, Vec3::ZERO), 0.026, 0.0020, tone.c()))
+        }
+        Verdict::InsufficientEvidence(_) => {
+            s.lines.push(geom::poly(
+                &[
+                    world(&t, Vec3::new(0.0, 0.009, 0.0)),
+                    world(&t, Vec3::new(0.0, -0.002, 0.0)),
+                ],
+                0.0020,
+                tone.c(),
+            ));
+            s.lines.push(geom::sphere(
+                world(&t, Vec3::new(0.0, -0.009, 0.0)),
+                0.0020,
+                tone.c(),
+                Vec3::Z,
+            ));
+        }
+    }
+    s.text(
+        "verdict.word",
+        word,
+        DISPLAY,
+        tone,
+        1.0,
+        on(MAIN, cx + 0.036, Y_VISUAL + 0.012, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    let g = r
+        .per_gesture
+        .get(m.view.target.as_str())
+        .or_else(|| r.per_gesture.values().next());
+    if let Some(g) = g {
+        s.text(
+            "verdict.stats",
+            format!(
+                "{}/{} test {}s recalled · {} false in {:.1} s of near-misses · {} doubles",
+                g.recalled,
+                g.positive_takes,
+                target_noun(&m.view.target),
+                g.false_events,
+                g.negative_valid_ms / 1e3,
+                g.duplicate_completions
+            ),
+            CAPTION,
+            BONE,
+            1.0,
+            on(MAIN, cx + 0.036, Y_VISUAL - 0.016, 0.001),
+            XAlign::Left,
+            YAlign::Center,
+        );
+    }
+    let detail = match &r.verdict {
+        Verdict::Passed => "Ready to commit.".to_string(),
+        Verdict::Failed(x) | Verdict::InsufficientEvidence(x) => x.join("; "),
+    };
+    s.text(
+        "verdict.detail",
+        clip(&detail, 72),
+        CAPTION,
+        MIST,
+        1.0,
+        on(MAIN, cx + 0.036, Y_VISUAL - 0.034, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+}
+
+fn profile_state(s: &mut Scene, m: &Model) {
+    let x = -0.205;
+    let active = m
+        .active
+        .map(|a| format!("revision {a}"))
+        .unwrap_or_else(|| "none (starter)".into());
+    s.text(
+        "prof.head",
+        format!("Saved: revision {}", m.head),
+        BODY,
+        BONE,
+        1.0,
+        on(MAIN, x, Y_VISUAL + 0.022, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    let live = m.active.is_some() && m.active == Some(m.head) && m.head > 0;
+    let (tone, mark) = if live {
+        (ICE, "Active for all apps: ")
+    } else {
+        (MIST, "Active for all apps: ")
+    };
+    s.text(
+        "prof.active",
+        format!("{mark}{active}"),
+        BODY,
+        tone,
+        1.0,
+        on(MAIN, x, Y_VISUAL - 0.002, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    if let Some(msg) = &m.message {
+        s.text(
+            "prof.msg",
+            clip(msg, 72),
+            CAPTION,
+            MIST,
+            1.0,
+            on(MAIN, x, Y_VISUAL - 0.028, 0.001),
+            XAlign::Left,
+            YAlign::Center,
+        );
+    }
+}
+
+fn button(s: &mut Scene, m: &Model, c: &Ctl) {
+    let h = m.hover.get(c.id).copied().unwrap_or(0.0);
+    let push = m.push.get(c.id).copied().unwrap_or(0.0);
+    if c.look == Look::Rail {
+        if h > 0.02 {
+            let t = c.surface.at(c.x, Y_RAIL, 0.003);
+            s.live.push(ring(
+                rounded_rect(&t, 0.034, 0.034, 0.017, 0.0),
+                0.0011,
+                BONE.a(0.55 * h),
+            ));
+        }
+        return;
+    }
+    let lift = CAP_LIFT - (CAP_LIFT - 0.0015) * push;
+    s.model(
+        format!("well.{}", c.id),
+        "well",
+        [c.size[0] + 0.006, c.size[1] + 0.006],
+        c.surface.at(c.x, c.y, 0.0012),
+    );
+    s.model(
+        format!("cap.{}", c.id),
+        cap_mesh(c.look),
+        c.size,
+        c.surface.at(c.x, c.y, lift),
+    );
+    let (tone, size) = match c.look {
+        Look::Primary | Look::Stop => (
+            VOID,
+            if c.caption.chars().count() > 16 {
+                BODY
+            } else {
+                TITLE
+            },
+        ),
+        Look::Danger => (ROSE, BODY),
+        Look::Tile => (if c.on { BONE } else { BONE.k(0.85) }, TITLE),
+        _ => (BONE, BODY),
+    };
+    let label_y = if c.look == Look::Tile {
+        c.y - 0.006
+    } else {
+        c.y
+    };
+    let mut caption = c.caption.clone();
+    if c.id == "Ghost guidance" {
+        caption = format!("Ghost: {}", m.ghost_mode);
+    }
+    // label rides on the cap; keyed by id so steps never morph one label into another
+    s.text(
+        format!("label.{}", c.id),
+        caption,
+        size,
+        tone,
+        1.0,
+        c.surface.at(c.x, label_y, lift + 0.0012),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    if c.look == Look::Stop {
+        let t = c.surface.at(c.x - 0.075, c.y, lift + 0.0012);
+        s.live.push(geom::dot(
+            world(&t, Vec3::ZERO),
+            0.0055,
+            world(&t, Vec3::Z) - world(&t, Vec3::ZERO),
+            0.001,
+            VOID.c(),
+        ));
+    }
+    // hover: a rim of light around the cap, stronger as a fingertip approaches
+    if h > 0.02 {
+        let tone = if c.look == Look::Primary { BONE } else { AMBER };
+        let t = c.surface.at(c.x, c.y, lift + 0.0004);
+        s.live.push(ring(
+            rounded_rect(&t, c.size[0] + 0.004, c.size[1] + 0.004, 0.014, 0.0),
+            0.0010 + 0.0008 * h,
+            tone.a(0.25 + 0.6 * h),
+        ));
+    }
+    if c.on && c.look != Look::Tile {
+        let t = c
+            .surface
+            .at(c.x + c.size[0] / 2.0 - 0.012, c.y, lift + 0.0012);
+        s.lines.push(geom::sphere(
+            world(&t, Vec3::ZERO),
+            0.0030,
+            ICE.c(),
+            Vec3::Z,
+        ));
+    }
+}
+
+fn dial(s: &mut Scene, m: &Model, d: &DialSpec) {
+    let feel = m.feel.get(d.id).copied().unwrap_or_default();
+    let h = m.hover.get(d.id).copied().unwrap_or(0.0);
+    let v = m.dial_values.get(d.id).copied().unwrap_or(0.0);
+    let (unit, turn, lo, hi, label) = match d.id {
+        "Pinch enter" => ("mm", 10.0, 5.0, 80.0, "pinch enter"),
+        "Palm-up hold" => ("ms", 500.0, 50.0, 3000.0, "palm-up hold"),
+        "Range start" => ("ms", 500.0, -1000.0, 1000.0, "range start"),
+        _ => ("ms", 500.0, -1000.0, 1000.0, "range end"),
+    };
+    // the knob turns with the value (clockwise increases), so the knurls move under the hand
+    let angle = -(v / turn) * std::f32::consts::TAU;
+    let base = d.surface.at(d.x, d.y, 0.0);
+    let rot = Quat::from(base.rotation) * Quat::from_rotation_z(angle);
+    s.model(
+        format!("dialwell.{}", d.id),
+        "dialwell",
+        [0.0; 2],
+        d.surface.at(d.x, d.y, 0.0012),
+    );
+    s.model(
+        format!("knob.{}", d.id),
+        "knob",
+        [0.0; 2],
+        Transform::from_translation_rotation(d.surface.point(d.x, d.y, 0.010), rot),
+    );
+    // value arc: 270° track, amber fill proportional to the value in its range
+    let t = d.surface.at(d.x, d.y, 0.003);
+    let (u, w) = (
+        world(&t, Vec3::X) - world(&t, Vec3::ZERO),
+        world(&t, Vec3::Y) - world(&t, Vec3::ZERO),
+    );
+    let c0 = world(&t, Vec3::ZERO);
+    let start = 1.25 * std::f32::consts::PI;
+    let span = -1.5 * std::f32::consts::PI;
+    let frac = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    s.lines.push(geom::arc(
+        c0,
+        u,
+        w,
+        DIAL_R + 0.006,
+        start,
+        start + span,
+        0.0009,
+        MIST.a(0.45),
+        48,
+    ));
+    let glow = if feel.pressing { 1.0 } else { 0.55 + 0.35 * h };
+    s.live.push(geom::arc(
+        c0,
+        u,
+        w,
+        DIAL_R + 0.006,
+        start,
+        start + span * frac.max(0.01),
+        0.0016 + 0.0008 * h,
+        AMBER.a(glow),
+        48,
+    ));
+    // index notch on the knob face
+    let notch = Quat::from_rotation_z(angle) * Vec3::Y;
+    let nt = d.surface.at(d.x, d.y, 0.0115);
+    s.live.push(geom::tube(
+        world(&nt, notch * (DIAL_R * 0.55)),
+        world(&nt, notch * (DIAL_R * 0.78)),
+        0.0011,
+        0.0011,
+        AMBER.c(),
+        AMBER.c(),
+    ));
+    let val = if unit == "mm" {
+        format!("{v:.1}")
+    } else {
+        format!("{v:+.0}").replace('+', if d.id == "Palm-up hold" { "" } else { "+" })
+    };
+    s.text(
+        format!("dial.v.{}", d.id),
+        val,
+        BODY,
+        BONE,
+        1.0,
+        d.surface.at(d.x, d.y + 0.002, 0.0125),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    s.text(
+        format!("dial.u.{}", d.id),
+        unit,
+        CAPTION,
+        MIST,
+        1.0,
+        d.surface.at(d.x, d.y - 0.011, 0.0125),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    s.text(
+        format!("dial.l.{}", d.id),
+        label,
+        CAPTION,
+        MIST,
+        1.0,
+        d.surface.at(d.x, d.y - DIAL_R - 0.013, 0.001),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    if let Some(p) = feel.point {
+        let pp = world(&d.surface.at(d.x, d.y, 0.012), Vec3::new(p[0], p[1], 0.0));
+        s.live.push(geom::tube(
+            c0,
+            pp,
+            0.0005,
+            0.0005,
+            AMBER.a(0.0),
+            AMBER.a(0.6),
+        ));
+    }
+}
+
+/// The capture stage below the panel: a floor disc with a tick ring, a faint glass dome (two
+/// latitude rings over a soft light pool) and, when no hand is there, a label on the far rim.
+/// Static geometry: the hand, its shadow and the ghost are drawn separately, every frame.
+fn stage(s: &mut Scene, hand: bool) {
+    let palm = Vec3::from(gesture_lab::STAGE_PALM);
+    let floor = palm - Vec3::Y * STAGE_DROP;
+    s.model(
+        "stage.disc",
+        "stage.disc",
+        [0.0; 2],
+        Transform::from_translation(floor.to_array()),
+    );
+    s.model(
+        "stage.column",
+        "stage.column",
+        [0.0; 2],
+        Transform::from_translation((floor + Vec3::Y * 0.002).to_array()),
+    );
+    for i in 0..72 {
+        let a = i as f32 / 72.0 * std::f32::consts::TAU;
+        let d = Vec3::new(a.cos(), 0.0, a.sin());
+        let major = i % 9 == 0;
+        let (r0, r1) = if major {
+            (STAGE_R - 0.016, STAGE_R + 0.004)
+        } else {
+            (STAGE_R - 0.007, STAGE_R)
+        };
+        let c = if major { ICE.a(0.6) } else { MIST.a(0.35) };
+        s.lines.push(geom::tube(
+            floor + d * r0 + Vec3::Y * 0.001,
+            floor + d * r1 + Vec3::Y * 0.001,
+            0.0007,
+            0.0007,
+            c,
+            c,
+        ));
+    }
+    s.lines.push(geom::arc(
+        floor + Vec3::Y * 0.001,
+        Vec3::X,
+        Vec3::Z,
+        STAGE_R + 0.010,
+        0.0,
+        std::f32::consts::TAU,
+        0.0008,
+        ICE.a(0.35),
+        96,
+    ));
+    s.lines.push(geom::arc(
+        floor + Vec3::Y * 0.001,
+        Vec3::X,
+        Vec3::Z,
+        STAGE_R * 0.45,
+        0.0,
+        std::f32::consts::TAU,
+        0.0006,
+        ICE.a(0.22),
+        64,
+    ));
+    // the dome: two faint latitude rings say "this volume", without walls
+    for (h, k) in [(0.055, 0.86), (0.105, 0.55)] {
+        s.lines.push(geom::arc(
+            floor + Vec3::Y * h,
+            Vec3::X,
+            Vec3::Z,
+            STAGE_R * k,
+            0.0,
+            std::f32::consts::TAU,
+            0.0005,
+            ICE.a(0.16),
+            96,
+        ));
+    }
+    if !hand {
+        let far = floor + Vec3::new(0.0, 0.004, -(STAGE_R + 0.022));
+        s.text(
+            "stage.label",
+            "HAND HERE",
+            CAPTION,
+            ICE,
+            0.9,
+            Transform::from_translation_rotation(far.to_array(), Quat::from_rotation_x(-0.55)),
+            XAlign::Center,
+            YAlign::Center,
+        );
+    }
+}
+/// A soft shadow on the stage floor under the palm: smaller and darker as the hand nears it.
+pub fn shadow(palm: Vec3) -> Option<(f32, Transform)> {
+    let floor_y = gesture_lab::STAGE_PALM[1] - STAGE_DROP;
+    let flat = Vec3::new(palm.x, floor_y, palm.z)
+        - (Vec3::from(gesture_lab::STAGE_PALM) - Vec3::Y * STAGE_DROP);
+    let h = palm.y - floor_y;
+    (flat.length() < STAGE_R && (0.0..0.35).contains(&h)).then(|| {
+        let k = (0.8 + h * 4.0).clamp(0.8, 2.0);
+        (
+            k,
+            Transform::from_translation_rotation_scale(
+                [palm.x, floor_y + 0.0015, palm.z],
+                Quat::IDENTITY,
+                [k, 1.0, k * 0.8],
+            ),
+        )
+    })
+}
+pub const STAGE_R: f32 = 0.115;
+pub const STAGE_DROP: f32 = 0.10;
+
+fn celebration(s: &mut Scene, t: f32, big: bool) {
+    let dur = 1.6;
+    if !(0.0..dur).contains(&t) {
+        return;
+    }
+    let k = t / dur;
+    // eases out as it grows; holds its light for most of its life, then lets go
+    let ease = 1.0 - (1.0 - k).powi(3);
+    let fade = 1.0 - k.powi(3);
+    // around the verdict badge on the panel
+    let c = MAIN.at(-0.195, Y_VISUAL, 0.004);
+    let r = 0.026 + 0.10 * ease;
+    s.live.push(ring(
+        rounded_rect(&c, r * 2.0, r * 2.0, r, 0.0),
+        0.0012,
+        ICE.a(0.7 * fade),
+    ));
+    if big {
+        // and a ripple across the stage floor: the profile now reaches every app
+        let floor = Vec3::from(gesture_lab::STAGE_PALM) - Vec3::Y * (STAGE_DROP - 0.002);
+        s.live.push(geom::arc(
+            floor,
+            Vec3::X,
+            Vec3::Z,
+            STAGE_R * (0.2 + 0.9 * ease),
+            0.0,
+            std::f32::consts::TAU,
+            0.0012,
+            AMBER.a(0.8 * fade),
+            96,
+        ));
+    }
+    for i in 0..10 {
+        let a = i as f32 / 10.0 * std::f32::consts::TAU + 0.3;
+        let p0 = world(
+            &c,
+            Vec3::new(
+                a.cos() * (0.03 + 0.07 * ease),
+                a.sin() * (0.03 + 0.07 * ease) + 0.02 * ease,
+                0.0,
+            ),
+        );
+        let p1 = world(
+            &c,
+            Vec3::new(
+                a.cos() * (0.036 + 0.07 * ease),
+                a.sin() * (0.036 + 0.07 * ease) + 0.02 * ease,
+                0.0,
+            ),
+        );
+        let tone = if i % 2 == 0 { ICE } else { AMBER };
+        s.live.push(geom::tube(
+            p0,
+            p1,
+            0.0012 * fade,
+            0.0,
+            tone.a(fade),
+            tone.a(0.0),
+        ));
+    }
+}
+
+fn wings(s: &mut Scene, m: &Model, evidence: &str, session: &str) {
+    let x0 = -WING_HALF_W + 0.014;
+    let top = WING_Y.1 - 0.020;
+    s.text(
+        "wing.l.h",
+        "INSPECTOR · LIVE EVIDENCE",
+        CAPTION,
+        ICE,
+        1.0,
+        on(WING_L, x0, top, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    s.text(
+        "wing.l.t",
+        evidence,
+        CAPTION,
+        BONE,
+        0.92,
+        on(WING_L, x0, top - 0.016, 0.001),
+        XAlign::Left,
+        YAlign::Top,
+    );
+    s.text(
+        "wing.r.h",
+        format!("SESSION · TAKES · PROFILE   build {}", m.build),
+        CAPTION,
+        ICE,
+        1.0,
+        on(WING_R, x0, top, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    s.text(
+        "wing.r.t",
+        session,
+        CAPTION,
+        BONE,
+        0.92,
+        on(WING_R, x0, top - 0.016, 0.001),
+        XAlign::Left,
+        YAlign::Top,
+    );
+}
+
+// ------------------------------------ hands ------------------------------------
+
+/// Joint chains of the 26-point hand layout used by the lab: wrist, palm, thumb ×4, then
+/// index/middle/ring/little ×5 (metacarpal, proximal, intermediate, distal, tip).
+pub fn chains() -> [Vec<usize>; 5] {
+    let f = |s: usize| vec![s, s + 1, s + 2, s + 3, s + 4];
+    [vec![2, 3, 4, 5], f(6), f(11), f(16), f(21)]
+}
+pub const TIPS: [usize; 5] = [5, 10, 15, 20, 25];
+
+/// The live hand: tapered bones, rounded joints, a soft palm, warm fingertips that glow as
+/// they near a control (`tip_glow`) or while a pinch is latched.
+pub fn live_hand(pts: &[[f32; 3]], tip_glow: f32, pinch: bool) -> Vec<Line> {
+    let p = |i: usize| Vec3::from(pts[i]);
+    let mut out = Vec::new();
+    if pts.len() < 26 {
+        return out;
+    }
+    let bone = BONE.mix(AMBER, 0.22);
+    let knuckle = BONE.mix(AMBER, 0.55);
+    // palm: wrist to each knuckle and across the knuckles, softer than the fingers
+    for &k in &[2usize, 6, 11, 16, 21] {
+        out.push(geom::tube(
+            p(0),
+            p(k),
+            0.0050,
+            0.0046,
+            bone.a(0.45),
+            bone.a(0.6),
+        ));
+    }
+    out.push(geom::poly(
+        &[p(2), p(6), p(11), p(16), p(21)],
+        0.0044,
+        bone.a(0.6),
+    ));
+    out.push(geom::sphere(p(0), 0.0062, knuckle.a(0.8), Vec3::Y));
+    // fingers: continuous tapered bones with rounded joints in the same warm material
+    for chain in chains() {
+        let n = chain.len();
+        let r = |j: usize| 0.0056 - 0.0018 * j as f32 / (n - 1) as f32;
+        for (j, w) in chain.windows(2).enumerate() {
+            out.push(geom::tube(
+                p(w[0]),
+                p(w[1]),
+                r(j),
+                r(j + 1),
+                bone.a(0.96),
+                bone.a(0.96),
+            ));
+        }
+        for (j, &k) in chain[..n - 1].iter().enumerate() {
+            out.push(geom::sphere(p(k), r(j) + 0.0007, knuckle.c(), Vec3::Y));
+        }
+    }
+    for (i, &t) in TIPS.iter().enumerate() {
+        let lit = if (i == 0 || i == 1) && pinch {
+            1.0
+        } else if i == 1 {
+            tip_glow
+        } else {
+            0.0
+        };
+        out.push(geom::sphere(
+            p(t),
+            0.0046,
+            BONE.mix(AMBER, 0.3 + 0.6 * lit).c(),
+            Vec3::Y,
+        ));
+        if lit > 0.02 {
+            out.push(geom::sphere(
+                p(t),
+                0.010 + 0.004 * lit,
+                AMBER.a(0.22 * lit),
+                Vec3::Y,
+            ));
+        }
+    }
+    if pinch {
+        let mid = (p(5) + p(10)) * 0.5;
+        out.push(geom::sphere(mid, 0.015, AMBER.a(0.14), Vec3::Y));
+    }
+    out
+}
+
+/// The ghost: a soft, breathing ice silhouette pinned in the stage. Each ghost joint warms
+/// from ice to amber as the matching live joint comes within ~1.5 cm; pull lines run from the
+/// live fingertips to the ghost's. Returns the lines and the alignment score (0..1).
+pub fn ghost(
+    g: &[[f32; 3]],
+    live: Option<&[[f32; 3]]>,
+    opacity: f32,
+    now: f32,
+) -> (Vec<Line>, Option<f32>) {
+    let mut out = Vec::new();
+    if g.len() < 26 {
+        return (out, None);
+    }
+    let gp = |i: usize| Vec3::from(g[i]);
+    let b = breath(now, BREATH_HZ);
+    let a = opacity * (0.30 + 0.12 * b);
+    let align: Vec<f32> = (0..26)
+        .map(|i| match live {
+            Some(l) if l.len() == 26 => {
+                1.0 - smooth(0.006, 0.022, (Vec3::from(l[i]) - gp(i)).length())
+            }
+            _ => 0.0,
+        })
+        .collect();
+    let tone = |i: usize| ICE.mix(AMBER, align[i]);
+    for &k in &[6usize, 11, 16, 21, 2] {
+        out.push(geom::tube(
+            gp(0),
+            gp(k),
+            0.0075,
+            0.0070,
+            ICE.a(a * 0.45),
+            ICE.a(a * 0.55),
+        ));
+    }
+    for chain in chains() {
+        for w in chain.windows(2) {
+            out.push(geom::tube(
+                gp(w[0]),
+                gp(w[1]),
+                0.0072,
+                0.0060,
+                tone(w[0]).a(a),
+                tone(w[1]).a(a),
+            ));
+        }
+    }
+    for i in 0..26 {
+        let r = if TIPS.contains(&i) { 0.0085 } else { 0.0070 };
+        out.push(geom::sphere(
+            gp(i),
+            r,
+            tone(i).a((a * 1.6).min(0.9)),
+            Vec3::Y,
+        ));
+    }
+    let score = live.filter(|l| l.len() == 26).map(|l| {
+        // pull cue: from each live fingertip toward its ghost fingertip while still apart
+        for &t in &TIPS {
+            let (from, to) = (Vec3::from(l[t]), gp(t));
+            let d = (to - from).length();
+            if d > 0.012 {
+                let segs = ((d / 0.008) as usize).clamp(2, 24);
+                for k in (0..segs).step_by(2) {
+                    let s0 = from.lerp(to, k as f32 / segs as f32);
+                    let s1 = from.lerp(to, (k + 1) as f32 / segs as f32);
+                    out.push(geom::tube(
+                        s0,
+                        s1,
+                        0.0007,
+                        0.0007,
+                        ICE.a(0.55 * opacity),
+                        ICE.a(0.55 * opacity),
+                    ));
+                }
+            }
+        }
+        let keys = [1usize, 5, 10, 15, 20, 25];
+        keys.iter().map(|&i| align[i]).sum::<f32>() / keys.len() as f32
+    });
+    (out, score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghost_warms_as_the_live_hand_lines_up() {
+        let g: Vec<[f32; 3]> = (0..26).map(|i| [i as f32 * 0.01, 0.0, 0.0]).collect();
+        let far: Vec<[f32; 3]> = g.iter().map(|p| [p[0], p[1] + 0.05, p[2]]).collect();
+        let near: Vec<[f32; 3]> = g.iter().map(|p| [p[0], p[1] + 0.004, p[2]]).collect();
+        let (_, s_far) = ghost(&g, Some(&far), 1.0, 0.0);
+        let (_, s_near) = ghost(&g, Some(&near), 1.0, 0.0);
+        let (lines_alone, s_none) = ghost(&g, None, 1.0, 0.0);
+        assert_eq!(s_far, Some(0.0));
+        assert!(s_near.unwrap() > 0.95, "{s_near:?}");
+        assert!(s_none.is_none() && !lines_alone.is_empty());
+    }
+
+    #[test]
+    fn meter_needle_maps_value_into_the_axis() {
+        let g = Gate {
+            label: "x",
+            value: Some(0.025),
+            enter: 0.025,
+            exit: 0.035,
+            at_most: true,
+            metres: true,
+            active: false,
+        };
+        let t = needle_target(&g);
+        assert!((t - 25.0 / 77.0).abs() < 1e-3, "{t}");
+        let none = Gate { value: None, ..g };
+        assert_eq!(needle_target(&none), 0.0);
+    }
+}

@@ -28,7 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (spatial, space) = Spatial::new(
         &client,
         &root,
-        Transform::from_translation([0.66, 0.05, -0.42]),
+        Transform::from_translation([0.0, -0.24, -0.42]),
     )
     .await?;
     let (field, _) = Field::new(&client, &spatial, Shape::Sphere { radius: 0.15 }).await?;

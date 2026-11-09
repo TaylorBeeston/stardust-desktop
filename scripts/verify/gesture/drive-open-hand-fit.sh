@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Open-hand fitting through the real lab UI (private instance), SYNTHETIC sim hand. Open hand
 # is a POSE (no hold/rearm gesture): validation counts rising edges of its latch.
-#   Target gesture x2 -> open_hand; Fit: 2 open hands (~98 mm), a half-open confuser (~84 mm,
+#   Target: open hand; Fit: 2 open hands (~98 mm), a half-open confuser (~84 mm,
 #   above the starter's 80 mm enter) and a rest; Confirm. Held-out: 2 open + half-open;
 #   Confirm; Validate -> the STARTER fails (it opens on the half-open hand). Fit -> enter
 #   between 84 and 98 mm. Fresh held-out takes; Validate -> passes; Commit; replay equality.
@@ -16,7 +16,7 @@ rec() { "$H" press "$1"; "$H" hands play "$2"; "$H" press "Stop take"; }
 {
   "$H" doctor > "$E/doctor.txt" || rc=1
   "$H" shot before >/dev/null
-  "$H" press "Target gesture"; "$H" press "Target gesture"
+  "$H" press "Target: open hand"
   rec "Rec fit open hand" open-hand
   rec "Rec fit open hand" open-hand
   rec "Rec fit negative" half-open

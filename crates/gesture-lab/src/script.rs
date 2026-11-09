@@ -262,6 +262,17 @@ impl HandPath {
         }
     }
 
+    /// The same path for a control turned `yaw_deg` about +Y around `center` (a tile on a
+    /// curved panel): every waypoint is rotated rigidly about that vertical axis.
+    pub fn facing(mut self, center: [f32; 3], yaw_deg: f32) -> HandPath {
+        let q = glam::Quat::from_rotation_y(yaw_deg.to_radians());
+        let c = glam::Vec3::from(center);
+        for w in &mut self.points {
+            w.target = (c + q * (glam::Vec3::from(w.target) - c)).to_array();
+        }
+        self
+    }
+
     /// Turn a dial lying in the XY plane at `center` (radius `radius`) by `deg` (+ = counter-
     /// clockwise seen from +Z): pinch inside the dial off-centre, pull back 12 cm toward +Z so
     /// every joint leaves the dial's field (the dial only accumulates rotation then), move out

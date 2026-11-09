@@ -19,7 +19,7 @@ for variant in stage assumed; do
   echo "variant=$variant tilt=40" > "$E/gravity-variant.txt"
   {
     "$H" doctor > "$E/doctor.txt" || rc=1
-    "$H" press "Target gesture"
+    "$H" press "Target: palm-up"
     "$H" hands play rest
     "$H" press "Rec fit palm-up"; "$H" hands play palm-up-hold; "$H" press "Stop take"; sleep 1
     "$H" shot palm-up-tilted-$variant >/dev/null

@@ -619,13 +619,11 @@ fn personal_ghost_needs_a_confirmed_natural_take_and_is_the_persons_own_unwarped
             [j[0] - palm[0], j[1] - palm[1], j[2] - palm[2]]
         );
     }
-    // placement is a rigid translation beside the live hand: all pairwise distances kept
-    let live = [0.3, -0.1, -0.4];
-    let placed = guidance::place(&g, live);
-    assert!(
-        dist(placed[1], live) > 0.12,
-        "beside, not on top of, the live hand"
-    );
+    // placement pins the ghost's palm on the stage anchor (so a live hand can line up with
+    // it) and is a rigid translation: all pairwise distances kept
+    let anchor = gesture_lab::STAGE_PALM;
+    let placed = guidance::place(&g, anchor);
+    assert!(dist(placed[1], anchor) < 1e-6, "palm on the stage anchor");
     for a in 0..26 {
         for b in 0..26 {
             let r = dist(g.joints_rel_palm[a], g.joints_rel_palm[b]);
@@ -1198,10 +1196,15 @@ fn takes_can_be_excluded_deleted_when_unused_and_exported_verified() {
     s.exclude_last("mislabelled");
     s.confirm_labels();
     s.fit();
-    let Some(FitOutcome::Candidate { per_take, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
+    let Some(FitOutcome::Candidate { per_take, .. }) = s.last_fit() else {
+        panic!("{:?}", s.last_fit())
+    };
     let ids = take::list_takes(&dir);
     assert_eq!(ids.len(), 4);
-    assert!(per_take.iter().all(|t| t.take_id != ids[3]), "the excluded take never reaches the fit");
+    assert!(
+        per_take.iter().all(|t| t.take_id != ids[3]),
+        "the excluded take never reaches the fit"
+    );
     // a take the fit used cannot be deleted
     f.take(&mut s, TakeKind::FitNegative, "rest");
     s.confirm_labels();
@@ -1209,14 +1212,20 @@ fn takes_can_be_excluded_deleted_when_unused_and_exported_verified() {
     let used = take::list_takes(&dir).pop().unwrap();
     assert!(!manage::references(&dir, &used).is_empty());
     s.delete_last();
-    assert!(take::list_takes(&dir).contains(&used), "refused: a report names it");
+    assert!(
+        take::list_takes(&dir).contains(&used),
+        "refused: a report names it"
+    );
     // an unused take is really gone: raw data, labels and partition
     f.take(&mut s, TakeKind::FitNegative, "rest");
     let unused = take::list_takes(&dir).pop().unwrap();
     s.delete_last();
     assert!(!take::list_takes(&dir).contains(&unused));
     for sub in ["takes", "annotations", "assignments"] {
-        assert!(!dir.join(sub).join(&unused).exists(), "{sub}/{unused} left behind");
+        assert!(
+            !dir.join(sub).join(&unused).exists(),
+            "{sub}/{unused} left behind"
+        );
     }
     // the remaining dataset is still consistent: fit and replay still work
     s.fit();
@@ -1224,21 +1233,38 @@ fn takes_can_be_excluded_deleted_when_unused_and_exported_verified() {
     // export: every remaining take, labels included, re-verified from the copy
     let dest = manage::export_dir(&dir, "test");
     let m = manage::export_takes(&dir, &dest).unwrap();
-    assert_eq!(m.takes.iter().map(|t| t.take_id.clone()).collect::<Vec<_>>(), take::list_takes(&dir));
-    assert!(m.takes.iter().any(|t| t.latest_label.as_deref().is_some_and(|l| l.contains("Exclude"))));
+    assert_eq!(
+        m.takes
+            .iter()
+            .map(|t| t.take_id.clone())
+            .collect::<Vec<_>>(),
+        take::list_takes(&dir)
+    );
+    assert!(m.takes.iter().any(|t| {
+        t.latest_label
+            .as_deref()
+            .is_some_and(|l| l.contains("Exclude"))
+    }));
     for t in &m.takes {
         let orig = take::load_take(&dir, &t.take_id).unwrap();
         let copy = take::load_take(&dest, &t.take_id).unwrap();
         assert_eq!(orig.seal.inputs_hash, copy.seal.inputs_hash);
     }
-    assert!(manage::export_takes(&dir, &dest).is_err(), "never overwrites an export");
+    assert!(
+        manage::export_takes(&dir, &dest).is_err(),
+        "never overwrites an export"
+    );
     // a tampered export is caught by the verification step
     let dest2 = manage::export_dir(&dir, "tampered-source");
     let first = take::list_takes(&dir)[0].clone();
     let inputs = dir.join("takes").join(&first).join("inputs.jsonl");
     let orig = std::fs::read_to_string(&inputs).unwrap();
     std::fs::write(&inputs, orig.replacen("0.", "1.", 1)).unwrap();
-    assert!(manage::export_takes(&dir, &dest2).unwrap_err().contains("does not verify"));
+    assert!(
+        manage::export_takes(&dir, &dest2)
+            .unwrap_err()
+            .contains("does not verify")
+    );
     std::fs::write(&inputs, orig).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }

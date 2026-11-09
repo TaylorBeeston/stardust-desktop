@@ -14,168 +14,40 @@
 
 use gesture_lab::dataset::{self, AnnotationOrigin, IntendedClass};
 use gesture_lab::fit::FitOutcome;
-use gesture_lab::session::{CalibrationSession, TakeKind};
+use gesture_lab::session::CalibrationSession;
 use gesture_lab::take::{self, Metadata};
 use gesture_lab::validate::Verdict;
 use gesture_lab::{APP_ID, replay};
-use glam::Quat;
+use glam::{Quat, Vec3};
 use hand_gestures::*;
 use serde::{Deserialize, Serialize};
 use stardust_gestures::{GestureObserver, GestureRecognizer, ProfileStatus, UpTracker};
 use stardust_xr_asteroids::{
     ClientState, Component, ComponentCreateInfo, Context, CustomElement as _, Element, Entity,
     Inners, Migrate, Reify, Tasker, Transformable as _,
-    elements::{Button, Dial, Lines as LinesEl, Spatial as SpatialEl, Text},
+    elements::{Lines as LinesEl, Model, Spatial as SpatialEl, Text},
 };
-use stardust_xr_fusion::{
-    client::FrameInfo,
-    drawable::{Line, LinePoint},
-    fields::Shape,
-    types::{Color, rgba_linear},
-};
+use stardust_xr_fusion::{client::FrameInfo, fields::Shape, spatial::Transform};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Instant;
+
+mod ui;
+use ui::elements::{Feel, LabDial, PokeButton, follow};
+use ui::layout::{self, Cmd, Step, View};
+use ui::theme::*;
+use ui::views;
 
 const GIT_REV: &str = match option_env!("GESTURE_LAB_GIT_REV") {
     Some(v) => v,
     None => "unknown",
 };
 
-// ---------- layout (client-root metres; flatscreen camera at origin looking −Z) ----------
-const PANEL_Z: f32 = -0.45;
-const OBSERVE_CENTER: [f32; 3] = [0.66, 0.05, -0.42];
-const OBSERVE_RADIUS: f32 = 0.15;
-const BTN_W: f32 = 0.150;
-const BTN_H: f32 = 0.048;
-/// Wrap widths (characters) measured from screenshots: the left column ends where the right
-/// one starts; the right column ends before the observation zone. Line budgets keep both
-/// columns above the button grid (≈10 px per line at 1280×720).
-const EVIDENCE_WRAP: usize = 110;
-const SESSION_WRAP: usize = 72;
-const SESSION_MAX_LINES: usize = 31;
-const FOV_Y_DEG: f32 = 100.0;
-const SCREEN: (f32, f32) = (1280.0, 720.0);
-
-fn screen_of(p: [f32; 3]) -> (i32, i32) {
-    let f = (SCREEN.1 / 2.0) / (FOV_Y_DEG.to_radians() / 2.0).tan();
-    (
-        (SCREEN.0 / 2.0 + p[0] / -p[2] * f).round() as i32,
-        (SCREEN.1 / 2.0 - p[1] / -p[2] * f).round() as i32,
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Cmd {
-    Rec(TakeKind),
-    Stop,
-    Confirm,
-    Exclude,
-    Fit,
-    Validate,
-    Commit,
-    Undo,
-    Activate,
-    Guidance,
-    Target,
-    SuggestRanges,
-    NextRange,
-    DeleteLast,
-    Export,
-}
-
-/// Button grid: one row per step of the workflow, left to right in the order they're used.
-const COL: [f32; 7] = [-0.64, -0.48, -0.32, -0.16, 0.0, 0.16, 0.32];
-const ROW_FIT: f32 = -0.150;
-const ROW_HELDOUT: f32 = -0.205;
-const ROW_REVIEW: f32 = -0.260;
-const ROW_GUIDE: f32 = -0.315;
-const CAPTURE_TINT: Color = rgba_linear!(1.0, 0.55, 0.35, 1.0);
-const ROWS: [(&str, f32, Color); 4] = [
-    ("CAPTURE: FIT", ROW_FIT, CAPTURE_TINT),
-    ("CAPTURE: HELD-OUT", ROW_HELDOUT, CAPTURE_TINT),
-    (
-        "REVIEW + PROFILE",
-        ROW_REVIEW,
-        rgba_linear!(0.4, 0.75, 1.0, 1.0),
-    ),
-    // not magenta: reserved for the ghost
-    (
-        "GUIDE · RANGES · TAKES",
-        ROW_GUIDE,
-        rgba_linear!(0.3, 0.85, 0.75, 1.0),
-    ),
-];
-/// Columns line up by gesture across the two capture rows: pinch, palm-up, open hand, negative.
-const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
-    (
-        "Rec fit pinch",
-        Cmd::Rec(TakeKind::FitPinch),
-        COL[0],
-        ROW_FIT,
-    ),
-    (
-        "Rec fit palm-up",
-        Cmd::Rec(TakeKind::FitPalmUp),
-        COL[1],
-        ROW_FIT,
-    ),
-    (
-        "Rec fit open hand",
-        Cmd::Rec(TakeKind::FitOpenHand),
-        COL[2],
-        ROW_FIT,
-    ),
-    (
-        "Rec fit negative",
-        Cmd::Rec(TakeKind::FitNegative),
-        COL[3],
-        ROW_FIT,
-    ),
-    ("Stop take", Cmd::Stop, COL[6], ROW_FIT),
-    (
-        "Rec held-out pinch",
-        Cmd::Rec(TakeKind::HeldOutPinch),
-        COL[0],
-        ROW_HELDOUT,
-    ),
-    (
-        "Rec held-out palm-up",
-        Cmd::Rec(TakeKind::HeldOutPalmUp),
-        COL[1],
-        ROW_HELDOUT,
-    ),
-    (
-        "Rec held-out open hand",
-        Cmd::Rec(TakeKind::HeldOutOpenHand),
-        COL[2],
-        ROW_HELDOUT,
-    ),
-    (
-        "Rec held-out negative",
-        Cmd::Rec(TakeKind::HeldOutNegative),
-        COL[3],
-        ROW_HELDOUT,
-    ),
-    ("Confirm labels", Cmd::Confirm, COL[0], ROW_REVIEW),
-    ("Exclude last", Cmd::Exclude, COL[1], ROW_REVIEW),
-    ("Fit", Cmd::Fit, COL[2], ROW_REVIEW),
-    ("Validate", Cmd::Validate, COL[3], ROW_REVIEW),
-    ("Commit", Cmd::Commit, COL[4], ROW_REVIEW),
-    ("Undo", Cmd::Undo, COL[5], ROW_REVIEW),
-    ("Activate (all apps)", Cmd::Activate, COL[6], ROW_REVIEW),
-    ("Target gesture", Cmd::Target, COL[0], ROW_GUIDE),
-    ("Ghost guidance", Cmd::Guidance, COL[1], ROW_GUIDE),
-    ("Suggest ranges", Cmd::SuggestRanges, COL[2], ROW_GUIDE),
-    ("Next range", Cmd::NextRange, COL[3], ROW_GUIDE),
-    ("Delete last take", Cmd::DeleteLast, COL[5], ROW_GUIDE),
-    ("Export takes", Cmd::Export, COL[6], ROW_GUIDE),
-];
-/// Dials share one row under the buttons; each label sits to its right.
-const DIAL_Y: f32 = -0.405;
-const DIAL_PINCH: (f32, f32) = (-0.64, DIAL_Y);
-const DIAL_HOLD: (f32, f32) = (-0.36, DIAL_Y);
-const DIAL_RANGE_START: (f32, f32) = (-0.08, DIAL_Y);
-const DIAL_RANGE_END: (f32, f32) = (0.20, DIAL_Y);
-const DIAL_RADIUS: f32 = 0.035;
+/// Inspector wrap widths (characters) and line budgets for the two wings.
+const WING_WRAP: usize = 46;
+const WING_LINES_L: usize = 38;
+const WING_LINES_R: usize = 31;
 
 /// Break lines longer than `width` characters at spaces; continuations are indented.
 fn wrap(text: &str, width: usize) -> String {
@@ -227,23 +99,6 @@ fn clip_lines(text: String, max: usize) -> String {
     out.join("\n")
 }
 
-fn rect_lines(cx: f32, cy: f32, w: f32, h: f32, z: f32, color: Color) -> Line {
-    let p = |x: f32, y: f32| LinePoint {
-        point: [cx + x, cy + y, z].into(),
-        thickness: 0.0012,
-        color,
-    };
-    Line {
-        points: vec![
-            p(-w / 2.0, -h / 2.0),
-            p(w / 2.0, -h / 2.0),
-            p(w / 2.0, h / 2.0),
-            p(-w / 2.0, h / 2.0),
-        ],
-        cyclic: true,
-    }
-}
-
 /// Unrounded dial values. A dial integrates small per-frame angle deltas onto the value it
 /// is given; handing it back the *rounded* stored parameter swallows any turn slower than one
 /// rounding step per frame (a smooth hand turn: ~0.04 mm/frame vs 0.1 mm steps). So each dial
@@ -266,25 +121,6 @@ fn quantize(v: f32, step: f32) -> f32 {
 }
 const STEP_PINCH_MM: f32 = 0.1;
 const STEP_MS: f32 = 1.0;
-
-struct Runtime {
-    dials: DialMemory,
-    session: CalibrationSession,
-    /// Dogfood: the same add-on recognizer every client uses, reading the shared profile.
-    recognizer: GestureRecognizer,
-    profile_status: ProfileStatus,
-    preview_events: Vec<GestureEvent>,
-    last: Option<RecognitionFrame>,
-    hands: Vec<Vec<[f32; 3]>>,
-    frames: u64,
-    /// Throttled copy of the evidence text (the server re-meshes text on every change).
-    evidence_shown: String,
-    session_shown: String,
-    up: Option<[f32; 3]>,
-    /// Recognizer cost in the real renderer (adapter + core), logged as LAB_EVENT perf.
-    perf: Perf,
-    source_generation: Option<u64>,
-}
 
 /// Wall time of `GestureRecognizer::update` per frame, split by whether hands were routed.
 #[derive(Default)]
@@ -319,6 +155,48 @@ impl Perf {
     }
 }
 
+/// UI-only state: navigation, how controls are being touched, eased animation values.
+struct UiState {
+    step: Step,
+    inspector: bool,
+    feel: HashMap<&'static str, Feel>,
+    hover: HashMap<&'static str, f32>,
+    push: HashMap<&'static str, f32>,
+    gate: Option<views::Gate>,
+    needle: f32,
+    start: Instant,
+    now: f32,
+    last_frame: Option<Instant>,
+    celebrate: Option<(f32, bool)>,
+    layout_sig: String,
+    layout_seq: u64,
+    meshes: HashMap<String, PathBuf>,
+    cam: Vec3,
+    /// lab-side cost per frame: scene build in reify (ns)
+    reify_ns: Vec<u64>,
+    cpu_mark: Option<(u64, u64)>,
+}
+
+struct Runtime {
+    dials: DialMemory,
+    session: CalibrationSession,
+    /// Dogfood: the same add-on recognizer every client uses, reading the shared profile.
+    recognizer: GestureRecognizer,
+    profile_status: ProfileStatus,
+    preview_events: Vec<GestureEvent>,
+    last: Option<RecognitionFrame>,
+    hands: Vec<Vec<[f32; 3]>>,
+    frames: u64,
+    /// Throttled copy of the evidence text (the server re-meshes text on every change).
+    evidence_shown: String,
+    session_shown: String,
+    up: Option<[f32; 3]>,
+    /// Recognizer cost in the real renderer (adapter + core), logged as LAB_EVENT perf.
+    perf: Perf,
+    source_generation: Option<u64>,
+    ui: UiState,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Lab {
     #[serde(skip)]
@@ -328,16 +206,88 @@ impl Migrate for Lab {
     type Old = Self;
 }
 
+fn target_pose(target: &str) -> &'static str {
+    match target {
+        "palm_up_hold" => "palm_up",
+        "open_hand" => "open_hand",
+        _ => "index_pinch",
+    }
+}
+
+impl Runtime {
+    fn view(&self) -> View {
+        View {
+            step: self.ui.step,
+            inspector: self.ui.inspector,
+            target: self.session.target().to_string(),
+            recording: self.session.recording().is_some(),
+            ranges_pending: self.session.pending_ranges().is_some(),
+            ghost_on: self.session.guidance().mode != gesture_lab::guidance::GuidanceMode::Off,
+        }
+    }
+    /// Which steps are done, and the first one that isn't.
+    fn progress(&self) -> ([bool; 7], Option<Step>) {
+        let s = &self.session;
+        let cards = s.take_cards();
+        let t = s.target();
+        let n = |held: bool, neg: bool| {
+            cards
+                .iter()
+                .filter(|c| {
+                    c.counts()
+                        && c.held_out == held
+                        && if neg { c.negative() } else { c.gesture == t }
+                })
+                .count()
+        };
+        let head = s.store().head().unwrap_or(0);
+        let active = s.store().active().map(|a| a.revision);
+        let done = [
+            !cards.is_empty() || self.ui.step != Step::Choose,
+            n(false, false) >= 2 && n(false, true) >= 1,
+            n(true, false) >= 2 && n(true, true) >= 1,
+            !cards.is_empty()
+                && cards.iter().all(|c| {
+                    matches!(
+                        c.label,
+                        gesture_lab::session::LabelState::Confirmed
+                            | gesture_lab::session::LabelState::Excluded
+                    )
+                }),
+            matches!(s.last_fit(), Some(FitOutcome::Candidate { .. })),
+            s.last_validation()
+                .is_some_and(|r| r.verdict == Verdict::Passed),
+            head > 0 && active == Some(head),
+        ];
+        let next = Step::ALL
+            .iter()
+            .zip(done)
+            .find(|(_, d)| !d)
+            .map(|(s, _)| *s);
+        (done, next)
+    }
+    fn refresh_text(&mut self) {
+        self.evidence_shown = clip_lines(wrap(&evidence_text(self), WING_WRAP), WING_LINES_L);
+        self.session_shown = clip_lines(wrap(&session_text(self), WING_WRAP), WING_LINES_R);
+    }
+}
+
 impl Lab {
-    fn with<R>(&self, f: impl FnOnce(&Runtime) -> R) -> Option<R> {
-        self.rt.as_ref().map(|m| f(&m.lock().unwrap()))
+    fn with<R>(&self, f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
+        self.rt.as_ref().map(|m| f(&mut m.lock().unwrap()))
     }
     fn with_mut<R>(&mut self, f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
         self.rt.as_mut().map(|m| f(m.get_mut().unwrap()))
     }
+    fn feel(&mut self, id: &'static str, f: Feel) {
+        self.with_mut(|rt| {
+            rt.ui.feel.insert(id, f);
+        });
+    }
     fn run(&mut self, cmd: Cmd) {
         tracing::info!(target: "gesture_lab", "UI_PRESSED {:?}", cmd);
         self.with_mut(|rt| {
+            let before_active = rt.session.store().active().map(|a| a.revision);
             let s = &mut rt.session;
             match cmd {
                 Cmd::Rec(k) => s.begin_take(k),
@@ -350,14 +300,30 @@ impl Lab {
                 Cmd::Undo => s.undo(),
                 Cmd::Activate => s.activate_head(),
                 Cmd::Guidance => s.cycle_guidance(),
-                Cmd::Target => s.cycle_target(),
+                Cmd::SetTarget(t) => s.set_target(t),
                 Cmd::SuggestRanges => s.suggest_ranges(),
                 Cmd::NextRange => s.select_next_range(),
                 Cmd::DeleteLast => s.delete_last(),
                 Cmd::Export => s.export_takes(),
+                Cmd::Goto(step) => rt.ui.step = step,
+                Cmd::Inspector => rt.ui.inspector = !rt.ui.inspector,
             }
-            rt.session_shown = clip_lines(wrap(&session_text(rt), SESSION_WRAP), SESSION_MAX_LINES);
-            rt.evidence_shown = wrap(&evidence_text(rt), EVIDENCE_WRAP);
+            // a light celebration, once, when a fit validates or a profile goes live
+            let now = rt.ui.now;
+            match cmd {
+                Cmd::Validate if rt.session.last_validation().is_some_and(|r| r.verdict == Verdict::Passed) => rt.ui.celebrate = Some((now, false)),
+                Cmd::Activate => {
+                    let a = rt.session.store().active().map(|a| a.revision);
+                    if a.is_some() && a != before_active || a.is_some() && a == rt.session.store().head().ok() {
+                        rt.ui.celebrate = Some((now, true));
+                    }
+                }
+                _ => {}
+            }
+            if let Cmd::Goto(step) = cmd {
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "ui_step", "detail": {"step": step.name()}}));
+            }
+            rt.refresh_text();
         });
     }
     fn observe(
@@ -423,12 +389,41 @@ impl Lab {
                 rt.last = None;
             }
             rt.frames += 1;
+            // numbers shown as text change at most ~10×/s (text re-meshes on every change);
+            // the needle eases every frame between updates
+            if rt.frames % 6 == 1 {
+                rt.ui.gate = live_gate(rt);
+            }
             if rt.frames % 20 == 1 {
-                rt.evidence_shown = wrap(&evidence_text(rt), EVIDENCE_WRAP);
-                rt.session_shown = clip_lines(wrap(&session_text(rt), SESSION_WRAP), SESSION_MAX_LINES);
+                rt.refresh_text();
             }
         });
     }
+}
+
+/// The target pose's most limiting gate in the latest frame, for the live meter.
+fn live_gate(rt: &Runtime) -> Option<views::Gate> {
+    let f = rt.last.as_ref()?;
+    let pose = target_pose(rt.session.target());
+    let pf = f.poses.first()?;
+    let ev = pf.evidence.iter().find(|e| e.name == pose)?;
+    let g = ev.gates.iter().min_by(|a, b| {
+        let k = |g: &&GateEvidence| g.margin_to_enter.known().unwrap_or(f32::MAX);
+        k(a).total_cmp(&k(b))
+    })?;
+    let active = f
+        .latches
+        .iter()
+        .any(|l| l.track == pf.track && l.pose == ev.pose && l.latch == PoseLatch::Active);
+    Some(views::Gate {
+        label: g.feature.label(),
+        value: g.observed.value.known(),
+        enter: g.enter,
+        exit: g.exit,
+        at_most: g.direction == Direction::AtMost,
+        metres: g.feature.unit() == Unit::Metres,
+        active,
+    })
 }
 
 /// Observer from the stardust-gestures add-on on the observation field: never captures,
@@ -724,64 +719,185 @@ fn session_text(rt: &Runtime) -> String {
     out
 }
 
-fn hand_lines(hands: &[Vec<[f32; 3]>], color: Color) -> Vec<Line> {
-    let mut lines = Vec::new();
-    let lp = |p: [f32; 3]| LinePoint {
-        point: p.into(),
-        thickness: 0.003,
-        color,
-    };
-    for pts in hands {
-        // wrist→palm, then each chain from the palm
-        lines.push(Line {
-            points: vec![lp(pts[0]), lp(pts[1])],
-            cyclic: false,
-        });
-        let mut chains: Vec<Vec<[f32; 3]>> = vec![
-            std::iter::once(pts[1])
-                .chain(pts[2..6].iter().copied())
-                .collect(),
-        ];
-        for k in 0..4 {
-            let s = 6 + k * 5;
-            chains.push(
-                std::iter::once(pts[1])
-                    .chain(pts[s..s + 5].iter().copied())
-                    .collect(),
-            );
-        }
-        for c in chains {
-            lines.push(Line {
-                points: c.into_iter().map(lp).collect(),
-                cyclic: false,
-            });
-        }
-    }
-    lines
+/// What reify needs from the runtime, built under one lock.
+struct Frame {
+    scene: views::Scene,
+    controls: Vec<layout::Ctl>,
+    dials: Vec<(layout::DialSpec, f32)>,
+    hands: Vec<stardust_xr_fusion::drawable::Line>,
 }
 
-fn zone_lines() -> Vec<Line> {
-    let c = rgba_linear!(0.3, 0.5, 0.8, 0.6);
-    let n = 48;
-    let ring = (0..n)
-        .map(|i| {
-            let a = i as f32 / n as f32 * std::f32::consts::TAU;
-            LinePoint {
-                point: [
-                    OBSERVE_CENTER[0] + OBSERVE_RADIUS * a.cos(),
-                    OBSERVE_CENTER[1] + OBSERVE_RADIUS * a.sin(),
-                    OBSERVE_CENTER[2],
-                ]
-                .into(),
-                thickness: 0.0015,
-                color: c,
-            }
+fn build_frame(rt: &mut Runtime) -> Frame {
+    let view = rt.view();
+    let controls = layout::controls(&view);
+    let dial_specs = layout::dials(&view);
+    let (done, suggested) = rt.progress();
+    let cards = rt.session.take_cards();
+    let draft = rt.session.draft_values().clone();
+    let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
+    let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
+    let ranges = rt.session.pending_ranges().map(|p| {
+        (
+            p.selected,
+            p.suggested.len(),
+            p.selected_trim().0,
+            p.selected_trim().1,
+        )
+    });
+    let (trim_start, trim_end) = ranges.map(|r| (r.2, r.3)).unwrap_or((0.0, 0.0));
+    let dial_values: HashMap<&'static str, f32> = [
+        (
+            "Pinch enter",
+            rt.dials.current("pinch", enter_mm as f32, STEP_PINCH_MM),
+        ),
+        (
+            "Palm-up hold",
+            rt.dials.current("hold", hold_ms as f32, STEP_MS),
+        ),
+        (
+            "Range start",
+            rt.dials.current("range.start", trim_start as f32, STEP_MS),
+        ),
+        (
+            "Range end",
+            rt.dials.current("range.end", trim_end as f32, STEP_MS),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let recording = rt
+        .session
+        .recording()
+        .map(|(k, n, _)| (k.label().to_string(), n));
+    let ghost_mode = match rt.session.guidance().mode {
+        gesture_lab::guidance::GuidanceMode::Off => "off",
+        gesture_lab::guidance::GuidanceMode::Personal => "yours",
+        gesture_lab::guidance::GuidanceMode::Generic => "generic",
+    };
+    let message = rt.session.messages.last().cloned();
+    let head = rt.session.store().head().unwrap_or(0);
+    let active = rt.session.store().active().map(|a| a.revision);
+    let build = &GIT_REV[..GIT_REV.len().min(10)];
+    let scene = views::build(&views::Model {
+        view: &view,
+        controls: &controls,
+        dials: &dial_specs,
+        feel: &rt.ui.feel,
+        hover: &rt.ui.hover,
+        push: &rt.ui.push,
+        now: rt.ui.now,
+        cards: &cards,
+        gate: rt.ui.gate.clone(),
+        needle: rt.ui.needle,
+        draft: &draft,
+        fit: rt.session.last_fit(),
+        validation: rt.session.last_validation(),
+        head,
+        active,
+        ranges,
+        done,
+        suggested,
+        dial_values: dial_values.clone(),
+        recording,
+        message,
+        ghost_mode,
+        celebrate: rt.ui.celebrate,
+        inspector_text: rt
+            .ui
+            .inspector
+            .then_some((rt.evidence_shown.as_str(), rt.session_shown.as_str())),
+        build,
+    });
+    // hands and ghost live in the (optionally tilted) observation frame
+    let pinch = rt.last.as_ref().is_some_and(|f| {
+        f.latches
+            .iter()
+            .any(|l| l.pose == ids::INDEX_PINCH && l.latch == PoseLatch::Active)
+    });
+    let tip_glow = rt.ui.feel.values().map(|f| f.near).fold(0.0f32, f32::max);
+    let mut hands: Vec<_> = rt
+        .hands
+        .iter()
+        .flat_map(|h| views::live_hand(h, tip_glow, pinch))
+        .collect();
+    let tilt = Quat::from_rotation_z(lab_tilt_deg().to_radians());
+    let mut scene = scene;
+    if let Some(h) = rt.hands.first()
+        && let Some((_, t)) = views::shadow(tilt * Vec3::from(h[1]))
+    {
+        scene.model("stage.shadow", "stage.shadow", [0.0; 2], t);
+    }
+    if rt.session.ghost_visible()
+        && let Some(g) = rt.session.ghost()
+    {
+        let anchor = (Quat::from_rotation_z(lab_tilt_deg().to_radians()).inverse()
+            * Vec3::from(gesture_lab::STAGE_PALM))
+        .to_array();
+        let placed = gesture_lab::guidance::place(&g, anchor);
+        let (lines, score) = views::ghost(
+            &placed,
+            rt.hands.first().map(|h| h.as_slice()),
+            rt.session.guidance().opacity(),
+            rt.ui.now,
+        );
+        hands.extend(lines);
+        // how well you line up, in 5 % steps (text re-meshes on every change)
+        let label = match score {
+            Some(s) => format!("line up with the ghost · {:.0}%", (s * 20.0).round() * 5.0),
+            None => "put your hand in the ghost".to_string(),
+        };
+        // beside the dome, facing the eye (never in front of the panel's buttons)
+        let at = Vec3::from(gesture_lab::STAGE_PALM) + Vec3::new(views::STAGE_R + 0.03, -0.03, 0.0);
+        let face = Quat::from_rotation_y(-(at.x).atan2(-at.z));
+        scene.text(
+            "ghost.score",
+            label,
+            CAPTION,
+            ICE,
+            1.0,
+            Transform::from_translation_rotation(at.to_array(), face),
+            stardust_xr_fusion::drawable::XAlign::Left,
+            stardust_xr_fusion::drawable::YAlign::Center,
+        );
+    }
+    let dials = dial_specs
+        .into_iter()
+        .map(|d| {
+            let v = dial_values.get(d.id).copied().unwrap_or(0.0);
+            (d, v)
         })
         .collect();
-    vec![Line {
-        points: ring,
-        cyclic: true,
-    }]
+    log_layout(rt, &view, &controls);
+    Frame {
+        scene,
+        controls,
+        dials,
+        hands,
+    }
+}
+
+/// One line per layout change: which controls exist and where (screen pixels for pointer
+/// drives, client-root metres + yaw for the simulated hand). Drives read the latest one.
+fn log_layout(rt: &mut Runtime, view: &View, controls: &[layout::Ctl]) {
+    let screen = rt.ui.cam;
+    let mut items = Vec::new();
+    for c in controls {
+        let p = c.surface.point(c.x, c.y, 0.0);
+        let (sx, sy) = layout::screen_of(p, screen);
+        items.push(serde_json::json!({"id": c.id, "kind": "button", "screen": [sx, sy], "world": [p.x, p.y, p.z], "yaw": c.surface.yaw_deg(c.x), "size": c.size}));
+    }
+    for d in layout::dials(view) {
+        let p = d.surface.point(d.x, d.y, 0.0);
+        let (sx, sy) = layout::screen_of(p, screen);
+        let (ex, _) = layout::screen_of(d.surface.point(d.x + layout::DIAL_R, d.y, 0.0), screen);
+        items.push(serde_json::json!({"id": d.id, "kind": "dial", "screen": [sx, sy], "r_px": (ex - sx).abs(), "world": [p.x, p.y, p.z], "yaw": d.surface.yaw_deg(d.x), "r": layout::DIAL_R}));
+    }
+    let sig = serde_json::to_string(&items).unwrap_or_default();
+    if sig != rt.ui.layout_sig {
+        rt.ui.layout_seq += 1;
+        tracing::info!(target: "gesture_lab", "UI_LAYOUT {}", serde_json::json!({"seq": rt.ui.layout_seq, "step": view.step.name(), "inspector": view.inspector, "target": view.target, "recording": view.recording, "controls": items}));
+        rt.ui.layout_sig = sig;
+    }
 }
 
 impl Reify for Lab {
@@ -791,255 +907,144 @@ impl Reify for Lab {
         _tasks: impl Tasker<Self>,
         _props: (),
     ) -> impl Element<Self> {
-        let (evidence, session, hands, pinch_latched, draft, ghost) = self
-            .with(|rt| {
-                let latched = rt.last.as_ref().is_some_and(|f| {
-                    f.latches
-                        .iter()
-                        .any(|l| l.pose == ids::INDEX_PINCH && l.latch == PoseLatch::Active)
-                });
-                let ghost = match (
-                    rt.session.ghost_visible(),
-                    rt.session.ghost(),
-                    rt.hands.first(),
-                ) {
-                    (true, Some(g), Some(h)) => Some((
-                        gesture_lab::guidance::place(&g, h[1]),
-                        g.source.describe(),
-                        rt.session.guidance().opacity(),
-                    )),
-                    _ => None,
-                };
+        let t0 = Instant::now();
+        let (frame, meshes) = self
+            .with(|rt| (build_frame(rt), rt.ui.meshes.clone()))
+            .unwrap_or_else(|| {
                 (
-                    rt.evidence_shown.clone(),
-                    rt.session_shown.clone(),
-                    rt.hands.clone(),
-                    latched,
-                    rt.session.draft_values().clone(),
-                    ghost,
+                    Frame {
+                        scene: views::Scene::default(),
+                        controls: vec![],
+                        dials: vec![],
+                        hands: vec![],
+                    },
+                    HashMap::new(),
                 )
-            })
-            .unwrap_or_default();
-        let (ghost_lines, ghost_label, ghost_pos) = match &ghost {
-            Some((pts, label, opacity)) => (
-                hand_lines(
-                    std::slice::from_ref(pts),
-                    rgba_linear!(0.85, 0.35, 1.0, *opacity),
-                ),
-                format!(
-                    "GHOST — guidance only, not a target\n{}\nopacity {opacity:.1}",
-                    wrap(label, 40)
-                ),
-                // below-left of the ghost: clear of the zone ring and of the live hand
-                [pts[1][0] - 0.26, pts[1][1] - 0.035, pts[1][2]],
-            ),
-            None => (vec![], String::new(), [0.0, 0.0, -1.0]),
-        };
-        let white = rgba_linear!(0.92, 0.95, 1.0, 1.0);
-        let hand_color = if pinch_latched {
-            rgba_linear!(0.2, 1.0, 0.5, 1.0)
-        } else {
-            rgba_linear!(1.0, 0.85, 0.3, 1.0)
-        };
-        let title = format!(
-            "Gesture Lab — {APP_ID}   local calibration/tuning lab: NO actions, NO capture, NO upload   build {}",
-            &GIT_REV[..GIT_REV.len().min(10)]
-        );
+            });
+        let views::Scene {
+            lines,
+            live,
+            texts,
+            models,
+        } = frame.scene;
+        // static and animated lines in separate elements, so a hover glow or needle never
+        // re-meshes the rail, tracks and glyphs
+        let line_els = ui::geom::chunks(lines)
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| ((0u8, i), LinesEl::new(c).build()))
+            .chain(
+                ui::geom::chunks(live)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| ((1u8, i), LinesEl::new(c).build())),
+            );
+        let model_els = models.into_iter().filter_map(|(key, mesh, size, t)| {
+            let path = meshes.get(&ui::mesh_key(mesh, size))?;
+            Some((key, Model::direct(path).ok()?.transform(t).build()))
+        });
+        let text_els = texts.into_iter().map(|(key, t)| {
+            (
+                key,
+                Text::new(t.text)
+                    .character_height(t.size)
+                    .color(t.color)
+                    .align_x(t.ax)
+                    .align_y(t.ay)
+                    .transform(t.transform)
+                    .build(),
+            )
+        });
+        let buttons = frame.controls.into_iter().map(|c| {
+            let cmd = c.cmd;
+            (
+                c.id,
+                PokeButton::new(
+                    c.id,
+                    c.size,
+                    move |s: &mut Lab| s.run(cmd),
+                    |s: &mut Lab, id, f| s.feel(id, f),
+                )
+                .transform(c.surface.at(c.x, c.y, 0.0))
+                .build(),
+            )
+        });
+        let dials = frame.dials.into_iter().map(|(d, v)| {
+            let el = match d.id {
+                "Pinch enter" => LabDial::new(d.id, v, layout::DIAL_R, 10.0, 5.0..80.0, |s: &mut Lab, v: f32| {
+                    s.with_mut(|rt| {
+                        rt.dials.set("pinch", v);
+                        rt.session.set_param(ids::PINCH_GAP_ENTER, (quantize(v, STEP_PINCH_MM) as f64 / 1e3 * 1e4).round() / 1e4)
+                    });
+                    tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_mm\":{v:.2}}}", ids::PINCH_GAP_ENTER);
+                }, |s: &mut Lab, id, f| s.feel(id, f)),
+                "Palm-up hold" => LabDial::new(d.id, v, layout::DIAL_R, 500.0, 50.0..3000.0, |s: &mut Lab, v: f32| {
+                    s.with_mut(|rt| {
+                        rt.dials.set("hold", v);
+                        rt.session.set_param(ids::PALM_UP_HOLD_MS, v.round() as f64)
+                    });
+                    tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_ms\":{v:.1}}}", ids::PALM_UP_HOLD_MS);
+                }, |s: &mut Lab, id, f| s.feel(id, f)),
+                "Range start" => LabDial::new(d.id, v, layout::DIAL_R, 500.0, -1000.0..1000.0, |s: &mut Lab, v: f32| {
+                    s.with_mut(|rt| {
+                        rt.dials.set("range.start", v);
+                        rt.session.set_range_trim(true, v.round() as f64)
+                    });
+                    tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.start_ms\",\"display_ms\":{v:.1}}}");
+                }, |s: &mut Lab, id, f| s.feel(id, f)),
+                _ => LabDial::new(d.id, v, layout::DIAL_R, 500.0, -1000.0..1000.0, |s: &mut Lab, v: f32| {
+                    s.with_mut(|rt| {
+                        rt.dials.set("range.end", v);
+                        rt.session.set_range_trim(false, v.round() as f64)
+                    });
+                    tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.end_ms\",\"display_ms\":{v:.1}}}");
+                }, |s: &mut Lab, id, f| s.feel(id, f)),
+            };
+            (d.id, el.transform(d.surface.at(d.x, d.y, 0.0)).build())
+        });
+        // the observation frame (optionally tilted for verification): observer, hand and
+        // ghost all live in it, so drawings stay faithful; the field stays put in the world
+        let tilt = Quat::from_rotation_z(lab_tilt_deg().to_radians());
+        let center = tilt.inverse() * Vec3::from(gesture_lab::STAGE_PALM);
+        let observation = SpatialEl(Transform::from_rotation(tilt))
+            .build()
+            .stable_children(
+                ui::geom::chunks(frame.hands)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| (i, LinesEl::new(c).build())),
+            )
+            .child(
+                Entity::new(Shape::Sphere {
+                    radius: OBSERVE_RADIUS,
+                })
+                .pos(center.to_array())
+                .component(HandObserver)
+                .build(),
+            );
         let root = SpatialEl::default()
             .build()
-            .child(
-                Text::new(title)
-                    .character_height(0.018)
-                    .color(white)
-                    .pos([-0.85, 0.43, PANEL_Z])
-                    .build(),
-            )
-            .child(
-                Text::new(evidence)
-                    .character_height(0.0125)
-                    .color(white)
-                    .pos([-0.85, 0.385, PANEL_Z])
-                    .build(),
-            )
-            .child(
-                Text::new(session)
-                    .character_height(0.0125)
-                    .color(white)
-                    .pos([0.0, 0.385, PANEL_Z])
-                    .build(),
-            )
-            .child(
-                Text::new("observation zone (field-routed hands only)")
-                    .character_height(0.011)
-                    .color(white)
-                    .pos([
-                        OBSERVE_CENTER[0] - 0.13,
-                        OBSERVE_CENTER[1] - OBSERVE_RADIUS - 0.025,
-                        OBSERVE_CENTER[2],
-                    ])
-                    .build(),
-            )
-            .child(LinesEl::new(zone_lines()).build())
-            .child({
-                // the observation frame (optionally tilted for verification): observer, hand and
-                // ghost all live in it, so drawings stay faithful; the sphere stays put in the world
-                let tilt = Quat::from_rotation_z(lab_tilt_deg().to_radians());
-                let center = tilt.inverse() * glam::Vec3::from(OBSERVE_CENTER);
-                SpatialEl(stardust_xr_fusion::spatial::Transform::from_rotation(tilt))
-                    .build()
-                    .child(LinesEl::new(hand_lines(&hands, hand_color)).build())
-                    .child(LinesEl::new(ghost_lines).build())
-                    .child(
-                        Text::new(ghost_label)
-                            .character_height(0.011)
-                            .color(rgba_linear!(0.9, 0.6, 1.0, 1.0))
-                            .pos(ghost_pos)
-                            .build(),
-                    )
-                    .child(
-                        Entity::new(Shape::Sphere {
-                            radius: OBSERVE_RADIUS,
-                        })
-                        .pos(center.to_array())
-                        .component(HandObserver)
-                        .build(),
-                    )
-            });
-        // a visible face for every button (asteroids buttons only outline on hover), tinted by
-        // workflow row, plus a row heading in the same tint
-        let faces = BUTTONS
-            .iter()
-            .map(|(_, _, x, y)| {
-                rect_lines(
-                    x + BTN_W / 2.0,
-                    *y,
-                    BTN_W - 0.006,
-                    BTN_H - 0.006,
-                    PANEL_Z,
-                    ROWS.iter()
-                        .find(|r| r.1 == *y)
-                        .map(|r| r.2)
-                        .unwrap_or(white),
-                )
-            })
-            .collect::<Vec<_>>();
-        let root = root
-            .child(LinesEl::new(faces).build())
-            .children(ROWS.iter().map(|(name, y, color)| {
-                Text::new(*name)
-                    .character_height(0.0105)
-                    .color(*color)
-                    .pos([COL[0] - 0.205, y + 0.006, PANEL_Z])
-                    .build()
-            }));
-        let root = root.children(BUTTONS.iter().copied().map(|(label, cmd, x, y)| {
-            Button::new(move |s: &mut Lab| s.run(cmd))
-                .size([BTN_W, BTN_H])
-                .pos([x + BTN_W / 2.0, y, PANEL_Z])
-                .build()
-                .child(
-                    Text::new(label)
-                        .character_height(0.0125)
-                        .color(white)
-                        .pos([-BTN_W / 2.0 + 0.012, 0.008, 0.004])
-                        .build(),
-                )
-        }));
-        let (trim_start, trim_end, which) = self
-            .with(|rt| {
-                rt.session.pending_ranges().map(|p| {
-                    (
-                        p.selected_trim().0,
-                        p.selected_trim().1,
-                        format!("range {} of {}", p.selected + 1, p.suggested.len()),
-                    )
-                })
-            })
-            .flatten()
-            .unwrap_or((0.0, 0.0, "no ranges".into()));
-        let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
-        let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
-        let dial_now = self
-            .with(|rt| {
-                (
-                    rt.dials.current("pinch", enter_mm as f32, STEP_PINCH_MM),
-                    rt.dials.current("hold", hold_ms as f32, STEP_MS),
-                    rt.dials.current("range.start", trim_start as f32, STEP_MS),
-                    rt.dials.current("range.end", trim_end as f32, STEP_MS),
-                )
-            })
-            .unwrap_or((
-                enter_mm as f32,
-                hold_ms as f32,
-                trim_start as f32,
-                trim_end as f32,
-            ));
-        root.child(
-            Dial::create(dial_now.0, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| {
-                    rt.dials.set("pinch", v);
-                    rt.session.set_param(ids::PINCH_GAP_ENTER, (quantize(v, STEP_PINCH_MM) as f64 / 1e3 * 1e4).round() / 1e4)
-                });
-                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_mm\":{v:.2}}}", ids::PINCH_GAP_ENTER);
-            })
-            .radius(DIAL_RADIUS)
-            .thickness(0.01)
-            .turn_unit_amount(10.0)
-            .range(5.0..80.0)
-            .rot(Quat::IDENTITY)
-            .pos([DIAL_PINCH.0, DIAL_PINCH.1, PANEL_Z])
-            .build(),
-        )
-        .child(Text::new(format!("Pinch enter (dial)\n{enter_mm:.1} mm  — 10 mm/turn")).character_height(0.0125).color(white).pos([DIAL_PINCH.0 + DIAL_RADIUS + 0.01, DIAL_PINCH.1 + 0.015, PANEL_Z]).build())
-        .child(
-            Dial::create(dial_now.1, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| {
-                    rt.dials.set("hold", v);
-                    rt.session.set_param(ids::PALM_UP_HOLD_MS, v.round() as f64)
-                });
-                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_ms\":{v:.1}}}", ids::PALM_UP_HOLD_MS);
-            })
-            .radius(DIAL_RADIUS)
-            .thickness(0.01)
-            .turn_unit_amount(500.0)
-            .range(50.0..3000.0)
-            .pos([DIAL_HOLD.0, DIAL_HOLD.1, PANEL_Z])
-            .build(),
-        )
-        .child(
-            Dial::create(dial_now.2, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| {
-                    rt.dials.set("range.start", v);
-                    rt.session.set_range_trim(true, v.round() as f64)
-                });
-                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.start_ms\",\"display_ms\":{v:.1}}}");
-            })
-            .radius(DIAL_RADIUS)
-            .thickness(0.01)
-            .turn_unit_amount(500.0)
-            .range(-1000.0..1000.0)
-            .pos([DIAL_RANGE_START.0, DIAL_RANGE_START.1, PANEL_Z])
-            .build(),
-        )
-        .child(Text::new(format!("Range start (trim)\n{trim_start:+.0} ms  — {which}")).character_height(0.0125).color(white).pos([DIAL_RANGE_START.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_START.1 + 0.015, PANEL_Z]).build())
-        .child(
-            Dial::create(dial_now.3, |s: &mut Lab, v: f32| {
-                s.with_mut(|rt| {
-                    rt.dials.set("range.end", v);
-                    rt.session.set_range_trim(false, v.round() as f64)
-                });
-                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.end_ms\",\"display_ms\":{v:.1}}}");
-            })
-            .radius(DIAL_RADIUS)
-            .thickness(0.01)
-            .turn_unit_amount(500.0)
-            .range(-1000.0..1000.0)
-            .pos([DIAL_RANGE_END.0, DIAL_RANGE_END.1, PANEL_Z])
-            .build(),
-        )
-        .child(Text::new(format!("Range end (trim)\n{trim_end:+.0} ms  — {which}")).character_height(0.0125).color(white).pos([DIAL_RANGE_END.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_END.1 + 0.015, PANEL_Z]).build())
-        .child(Text::new(format!("Palm-up hold (dial)\n{hold_ms:.0} ms  — 500 ms/turn")).character_height(0.0125).color(white).pos([DIAL_HOLD.0 + DIAL_RADIUS + 0.01, DIAL_HOLD.1 + 0.015, PANEL_Z]).build())
+            .stable_children(model_els)
+            .stable_children(line_els)
+            .stable_children(text_els)
+            .stable_children(buttons)
+            .stable_children(dials)
+            .child(observation);
+        if let Some(m) = &self.rt {
+            let mut rt = m.lock().unwrap();
+            rt.ui.reify_ns.push(t0.elapsed().as_nanos() as u64);
+        }
+        root
     }
+}
+
+const OBSERVE_RADIUS: f32 = 0.15;
+
+/// Process CPU time (user + system) in clock ticks, for the per-frame budget report.
+fn cpu_ticks() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
+    Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
 }
 
 impl ClientState for Lab {
@@ -1068,24 +1073,36 @@ impl ClientState for Lab {
         .expect("open calibration session");
         tracing::info!(target: "gesture_lab", "data_dir={}", data.display());
         tracing::info!(target: "gesture_lab", "gesture_lab_build version={} git={GIT_REV} feature={FEATURE_ALGORITHM_VERSION} engine={ENGINE_VERSION}", env!("CARGO_PKG_VERSION"));
-        for (label, _, x, y) in BUTTONS {
-            let (sx, sy) = screen_of([x + BTN_W / 2.0, *y, PANEL_Z]);
-            tracing::info!(target: "gesture_lab", "UI_TARGET button \"{label}\" {sx} {sy}");
-            // client-root metres, for driving with the simulated hand (pokes)
-            tracing::info!(target: "gesture_lab", "WORLD_TARGET button \"{label}\" {} {} {}", x + BTN_W / 2.0, y, PANEL_Z);
+        let t_mesh = Instant::now();
+        let meshes = ui::generate_meshes().unwrap_or_else(|e| {
+            tracing::warn!(target: "gesture_lab", "could not write UI meshes ({e}); the lab still works, without solid surfaces");
+            HashMap::new()
+        });
+        tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "ui_meshes", "detail": {"count": meshes.len(), "dir": ui::model_dir(), "ms": t_mesh.elapsed().as_secs_f64() * 1e3}}));
+        let s = gesture_lab::STAGE_PALM;
+        tracing::info!(target: "gesture_lab", "STAGE_PALM {} {} {}", s[0], s[1], s[2]);
+        {
+            // the stage volume's screen box (pixels), for checks that look at the stage only
+            let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+            for dx in [-0.14f32, 0.14] {
+                for dy in [-views::STAGE_DROP, 0.12] {
+                    for dz in [-0.14f32, 0.14] {
+                        let (x, y) = layout::screen_of(
+                            Vec3::from(s) + Vec3::new(dx, dy, dz),
+                            layout::camera(),
+                        );
+                        lo = (lo.0.min(x), lo.1.min(y));
+                        hi = (hi.0.max(x), hi.1.max(y));
+                    }
+                }
+            }
+            let c = |v: i32, m: f32| v.clamp(0, m as i32 - 1);
+            tracing::info!(target: "gesture_lab", "UI_STAGE_BOX {} {} {} {}", c(lo.0, layout::SCREEN.0), c(lo.1, layout::SCREEN.1), c(hi.0, layout::SCREEN.0), c(hi.1, layout::SCREEN.1));
         }
-        for (name, (x, y)) in [
-            ("Pinch enter", DIAL_PINCH),
-            ("Palm-up hold", DIAL_HOLD),
-            ("Range start", DIAL_RANGE_START),
-            ("Range end", DIAL_RANGE_END),
-        ] {
-            let (sx, sy) = screen_of([x, y, PANEL_Z]);
-            let (ex, _) = screen_of([x + DIAL_RADIUS, y, PANEL_Z]);
-            tracing::info!(target: "gesture_lab", "UI_TARGET dial \"{name}\" {sx} {sy} r={}", ex - sx);
-            tracing::info!(target: "gesture_lab", "WORLD_TARGET dial \"{name}\" {x} {y} {PANEL_Z} r={DIAL_RADIUS}");
+        for (id, chip, needs) in layout::homes() {
+            tracing::info!(target: "gesture_lab", "UI_HOME \"{id}\" \"{chip}\" \"{needs}\"");
         }
-        self.rt = Some(Mutex::new(Runtime {
+        let mut rt = Runtime {
             dials: DialMemory::default(),
             session,
             recognizer,
@@ -1101,13 +1118,72 @@ impl ClientState for Lab {
             up: None,
             perf: Perf::default(),
             source_generation: None,
-        }));
+            ui: UiState {
+                step: Step::Choose,
+                inspector: false,
+                feel: HashMap::new(),
+                hover: HashMap::new(),
+                push: HashMap::new(),
+                gate: None,
+                needle: 0.0,
+                start: Instant::now(),
+                now: 0.0,
+                last_frame: None,
+                celebrate: None,
+                layout_sig: String::new(),
+                layout_seq: 0,
+                meshes,
+                cam: layout::camera(),
+                reify_ns: Vec::with_capacity(600),
+                cpu_mark: None,
+            },
+        };
+        // resume where the person left off: the first step that isn't done yet
+        if let (_, Some(next)) = rt.progress() {
+            rt.ui.step = next;
+        }
+        rt.refresh_text();
+        self.rt = Some(Mutex::new(rt));
     }
     fn on_frame(&mut self, _context: &Context, _info: &FrameInfo) {
-        if let Some(n) = self.with(|rt| rt.frames)
-            && n == 30
-        {
-            tracing::info!(target: "gesture_lab", "GESTURE_LAB_READY frames={n}");
+        let ready = self.with_mut(|rt| {
+            let now = Instant::now();
+            let dt = rt.ui.last_frame.map(|l| (now - l).as_secs_f32()).unwrap_or(0.0);
+            rt.ui.last_frame = Some(now);
+            rt.ui.now = (now - rt.ui.start).as_secs_f32();
+            // ease every touch toward what the input says (no overshoot, so no jitter)
+            let ids: Vec<&'static str> = rt.ui.feel.keys().chain(rt.ui.hover.keys()).copied().collect();
+            for id in ids {
+                let f = rt.ui.feel.get(id).copied().unwrap_or_default();
+                let h = rt.ui.hover.entry(id).or_insert(0.0);
+                *h = follow(*h, if f.hover { 1.0 } else { 0.0 }, EASE_FAST, dt);
+                let tip_z = (1.0 - f.near) * 0.06;
+                let want = if f.pressing { 1.0 } else { ((views::CAP_LIFT - tip_z) / (views::CAP_LIFT - 0.0015)).clamp(0.0, 1.0) };
+                let p = rt.ui.push.entry(id).or_insert(0.0);
+                *p = follow(*p, want, EASE_FAST * 1.5, dt);
+            }
+            let target = rt.ui.gate.as_ref().map(views::needle_target).unwrap_or(0.0);
+            rt.ui.needle = follow(rt.ui.needle, target, EASE_CALM, dt);
+            if rt.ui.celebrate.is_some_and(|(t, _)| rt.ui.now - t > 2.0) {
+                rt.ui.celebrate = None;
+            }
+            // lab-side cost: scene build per frame, plus whole-process CPU per frame
+            if rt.ui.reify_ns.len() >= 600 {
+                let mut v = std::mem::take(&mut rt.ui.reify_ns);
+                v.sort_unstable();
+                let q = |p: f64| v[((v.len() - 1) as f64 * p) as usize] as f64 / 1e3;
+                let ticks = cpu_ticks();
+                let per_frame_ms = match (rt.ui.cpu_mark, ticks) {
+                    (Some((t0, f0)), Some(t1)) if rt.frames > f0 => Some((t1 - t0) as f64 * 10.0 / (rt.frames - f0) as f64),
+                    _ => None,
+                };
+                rt.ui.cpu_mark = ticks.map(|t| (t, rt.frames));
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "ui_perf", "detail": {"what": "scene build in reify (layout + views + hands + ghost)", "frames": v.len(), "p50_us": q(0.5), "p99_us": q(0.99), "max_us": q(1.0), "process_cpu_ms_per_frame": per_frame_ms, "hands": rt.hands.len()}}));
+            }
+            rt.frames
+        });
+        if ready == Some(30) {
+            tracing::info!(target: "gesture_lab", "GESTURE_LAB_READY frames=30");
         }
     }
 }
@@ -1286,45 +1362,5 @@ mod layout_tests {
         assert_eq!(c.lines().count(), 34);
         assert!(c.lines().last().unwrap().contains("17 more line(s)"), "{c}");
         assert_eq!(clip_lines("a\nb".into(), 34), "a\nb");
-    }
-
-    #[test]
-    fn buttons_and_dials_do_not_overlap_on_screen() {
-        let rect = |x: f32, y: f32| {
-            (
-                screen_of([x, y + BTN_H / 2.0, PANEL_Z]),
-                screen_of([x + BTN_W, y - BTN_H / 2.0, PANEL_Z]),
-            )
-        };
-        let rects: Vec<_> = BUTTONS
-            .iter()
-            .map(|(l, _, x, y)| (*l, rect(*x, *y)))
-            .collect();
-        for (i, (a, ((ax0, ay0), (ax1, ay1)))) in rects.iter().enumerate() {
-            assert!(
-                *ax0 >= 0 && *ax1 <= SCREEN.0 as i32 && *ay0 >= 0 && *ay1 <= SCREEN.1 as i32,
-                "{a} off screen"
-            );
-            for (b, ((bx0, by0), (bx1, by1))) in &rects[i + 1..] {
-                assert!(
-                    ax1 <= bx0 || bx1 <= ax0 || ay1 <= by0 || by1 <= ay0,
-                    "{a} overlaps {b}"
-                );
-            }
-        }
-        for (_, (x, y)) in [
-            ("p", DIAL_PINCH),
-            ("h", DIAL_HOLD),
-            ("s", DIAL_RANGE_START),
-            ("e", DIAL_RANGE_END),
-        ] {
-            let (_, bottom) = screen_of([x, y - DIAL_RADIUS, PANEL_Z]);
-            let (_, top) = screen_of([x, y + DIAL_RADIUS, PANEL_Z]);
-            assert!(bottom <= SCREEN.1 as i32, "dial clipped at the bottom");
-            assert!(
-                rects.iter().all(|(_, ((_, _), (_, by1)))| *by1 <= top),
-                "dial overlaps a button row"
-            );
-        }
     }
 }

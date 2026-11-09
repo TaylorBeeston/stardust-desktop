@@ -6,12 +6,12 @@ Maintained source of user-facing paths for the Gesture Lab (`io.github.TaylorBee
 
 - Private release build done (`SKILL.md` Launch step 1).
 - `lab-harness.sh up` succeeded from an empty run dir and `lab-harness.sh doctor` reports 0 BAD.
-- The lab shows `hands routed to this lab's field: 1` once the sim hand is up.
+- The sim hand rests on the capture stage below the panel (`STAGE_PALM` in the lab log); the inspector's evidence wing shows `hands routed here: 1` once it is up.
 - Never drive an instance this run did not start; never the live `stardust-0`.
 
 ## Driving conventions
 
-- Buttons by label: `lab-harness.sh press "<label>"`. Dials by name: `lab-harness.sh turn "<dial>" <deg>`. The same with the simulated hand: `hand-press` / `hand-turn` (see `hand-path-interaction.md`).
+- Controls by id: `lab-harness.sh press "<id>"` (revealed through their step chip when hidden). Dials by name: `lab-harness.sh turn "<dial>" <deg>`. The same with the simulated hand: `hand-press` / `hand-turn` (see `hand-path-interaction.md`).
 - Hands: `lab-harness.sh hands play <script>`; all hand data is SYNTHETIC.
 - Pair every action with its `UI_PRESSED`/`LAB_EVENT` log line, a frame (`shot`), and a read-only `lab inspect`.
 - Start from the baseline state unless a recipe says otherwise.
@@ -38,5 +38,6 @@ Each file: H1 title, one paragraph, then exactly `Sub-features`, `How to get to 
 | Palm-up fitting + per-gesture validation | [palm-up-fitting.md](./palm-up-fitting.md) | DRIVEN (`drive-palm-up-fit.sh`) |
 | Open-hand pose fitting + activation-based validation | [open-hand-fitting.md](./open-hand-fitting.md) | DRIVEN (`drive-open-hand-fit.sh`) |
 | Time-range labels (suggest, trim, confirm; episode validation) | [time-range-labels.md](./time-range-labels.md) | DRIVEN (`drive-time-ranges.sh`) |
-| Buttons and dials operated by the simulated hand (poke, pinch-turn, capture) | [hand-path-interaction.md](./hand-path-interaction.md) | DRIVEN (`drive-hand-path.sh`) |
+| Buttons and dials operated by the simulated hand (poke, pinch-turn, capture) | [hand-path-interaction.md](./hand-path-interaction.md) | DRIVEN (`drive-hand-path.sh`; every control: `drive-every-control.sh`) |
+| Guided stepper, reveal protocol, meters, verdict, celebration, inspector, stage | [guided-stepper-and-visuals.md](./guided-stepper-and-visuals.md) | DRIVEN by every drive (reveal) + `drive-hero-shots.sh` frames; look judged by eye, not asserted |
 | Commit / undo / reload / activate with neutral rearm | [commit-undo-activate.md](./commit-undo-activate.md) | commit, refused commit, undo, activate + rearm, restart + reload DRIVEN; held-pinch activation core-tested only |

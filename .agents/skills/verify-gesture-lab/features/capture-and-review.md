@@ -18,7 +18,7 @@ A person records short, explicit, local takes of a natural index pinch and of th
 
 - Press `Rec fit pinch` / `Rec fit negative` / `Rec held-out pinch` / `Rec held-out negative`, perform the movement, press `Stop take`.
 - Read the `TAKES (newest first)` list on the right of the panel.
-- Press `Confirm labels` after reviewing; press `Exclude last` to drop a bad take. `Delete last take` and `Export takes` are in the GUIDE · RANGES · TAKES row.
+- Press `Confirm labels` after reviewing; press `Exclude last` to drop a bad take. `Delete last take` and `Export takes` live one level down, in the Inspector's right wing (press `Inspector` in the header).
 
 ## Driving it with lab-harness.sh
 

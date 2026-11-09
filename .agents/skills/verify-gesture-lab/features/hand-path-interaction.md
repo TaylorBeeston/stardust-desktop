@@ -19,11 +19,12 @@ The lab's buttons and dials operated by a hand instead of the flatscreen pointer
 
 Preconditions:
 
-- Baseline (`README.md`); the lab logs `WORLD_TARGET button|dial "…" x y z` lines (client-root metres).
+- Baseline (`README.md`). The lab's latest `UI_LAYOUT {…}` line lists every control shown right now, with `world` (client-root metres) and `yaw` (degrees about +Y; the inspector wings are turned ±45°). `hand-press` / `hand-turn` poke and sweep along that control's own normal (`sim_hands poke x y z yaw`, `pinch-turn … yaw`). A control that isn't shown is revealed by poking its home chip first.
 
 - **Poke a button.** Run `lab-harness.sh hand-press "<label>"`. It runs `hands route 0.25`, then `hands poke x y z`, then `hands home`, then `hands route 0.03`. Expect `hand pressed "<label>" (1 press) -> <Cmd>` and `CAPTURE granted` / `CAPTURE released` in `hands.log`.
 - **Turn a dial.** Run `lab-harness.sh hand-turn "<dial>" <deg>`. `LAB_EVENT dial` lines follow, e.g. `Pinch enter` −90 → 27.5 mm from 25.0, and `Palm-up hold` +72 → 200 ms from 300.
-- **Whole path.** Run `scripts/verify/gesture/drive-hand-path.sh`. It runs `Rec fit pinch` → `hands play pinch` → `Stop take` → `Confirm labels` → three dial turns → `Target gesture` → a pinch in the zone. Expect 11 PASS lines and `hand-path-summary.json` `passed: true`.
+- **Whole path.** Run `scripts/verify/gesture/drive-hand-path.sh`. It runs `Rec fit pinch` → `hands play pinch` → `Stop take` → `Confirm labels` → two `Pinch enter` turns → `Target: palm-up` → a `Palm-up hold` turn → `Target: pinch` → a pinch on the stage. Expect 13 PASS lines and `hand-path-summary.json` `passed: true`.
+- **Every control.** Run `scripts/verify/gesture/drive-every-control.sh`: every button id the lab declares (`UI_HOME`) is poked by the hand exactly once or more (each poke presses exactly once), every dial is turned by the hand and moves only its own value, and `actions.log` holds no pointer action. Destructive controls run last.
 - **Raw commands** (`lab-harness.sh hands …`): `route <m>`, `home`, `poke x y z`, `pinch-turn x y z r deg`; each logs `SCRIPT_DONE`. While moving, `hands.log` also has `ROUTE_DEBUG` lines: cached handlers, nearest field distance, routed count.
 
 ## Gotchas

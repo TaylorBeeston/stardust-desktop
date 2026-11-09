@@ -18,11 +18,15 @@
 #   click <x> <y>           left click (server MousePointer `select`) on the private display
 #   drag <x> <y> <x2> <y2> [steps]   press, move in steps, release (dial turns)
 #   circle <cx> <cy> <r> <deg_from> <deg_to> [steps]  press at angle, sweep arc, release
-#   press "<button>"        click a lab button by its label (UI_TARGET from the lab log); waits for UI_PRESSED
-#   turn "<dial>" <deg> [start_deg]  press dial centre, drag to 3x radius, sweep <deg> (+ = ccw)
+#   press "<control id>"    click a lab control by id (latest UI_LAYOUT in the lab log); if it isn't
+#                           shown, first press its home chip (UI_HOME), wait for UI_READY; waits for UI_PRESSED
+#   turn "<dial>" <deg> [start_deg]  reveal like press, then press dial centre, drag to 3x radius, sweep <deg> (+ = ccw)
 #   hands <command>         sim-hand client: play <script> | hide | show | side left|right | route <m> | home | poke x y z | pinch-turn x y z r deg
-#   hand-press "<button>"   the SIMULATED HAND pokes a lab button (TouchPlane hand path); waits for UI_PRESSED
+#   hand-press "<control>"  the SIMULATED HAND pokes a lab control (TouchPlane hand path, revealing it by
+#                           poking its home chip); waits for UI_PRESSED
 #   hand-turn "<dial>" <deg>  the SIMULATED HAND pinches a dial (pinch_strength path) and sweeps <deg>
+#   controls                the controls shown right now (latest UI_LAYOUT) and every control's home
+#   (env) GESTURE_CAM=x,y,z  flatscreen camera position (default 0,0,0 = the eye point); GESTURE_NO_DEMO=1 skips the add-on demo
 #   restart-lab             stop only the lab (verified pid) and relaunch it on the same data dir
 #   example <name>          launch a stardust-gestures example (owned pid; stopped by down)
 #   mouse down|move|up [x y | "<demo target>"]  raw XTEST pointer (capture A/B)
@@ -39,6 +43,8 @@ SRC_SERVER="${GESTURE_SERVER_BIN:-$HOME/.local/bin/stardust-xr-server-verify}"
 EVID_BASE="$ROOT/.verify-evidence/gesture-lab"
 CURRENT="$EVID_BASE/current-run"
 VK_MODE="${GESTURE_VK:-lavapipe}"            # lavapipe (default) | nvidia
+CAM="${GESTURE_CAM:-0,0,0}"
+[[ "$CAM" =~ ^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$ ]] || { echo "lab-harness: bad GESTURE_CAM=$CAM" >&2; exit 1; }
 LAB_BIN_DIR="${GESTURE_LAB_BIN_DIR:-$ROOT/target/gesture-verify/release}"
 SNAP="$ROOT/scripts/verify/gesture/live-snapshot.py"
 
@@ -127,7 +133,7 @@ envrun() {  # envrun RUN cmd... : run with ONLY the allowlisted env
 start_lab() {
   local run="$1"
   launch lab "$run/logs/lab.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
-    GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=gesture_lab=info \
+    GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=gesture_lab=info GESTURE_LAB_CAM="$(cat "$run/cam" 2>/dev/null || echo 0,0,0)" \
     ${GESTURE_LAB_TILT_DEG:+GESTURE_LAB_TILT_DEG=$GESTURE_LAB_TILT_DEG} ${GESTURE_UP_SOURCE:+GESTURE_UP_SOURCE=$GESTURE_UP_SOURCE} \
     "$run/prefix/bin/gesture-lab" ui
 }
@@ -178,7 +184,7 @@ cmd_up() {
   {
     echo "run_id=$id"; echo "run_dir=$run"; echo "worktree=$ROOT"
     echo "git_head=$(git -C "$ROOT" rev-parse HEAD)"; echo "git_dirty=$(git -C "$ROOT" status --porcelain | wc -l)"
-    echo "vk_mode=$VK_MODE"; echo "started=$(date -Iseconds)"
+    echo "vk_mode=$VK_MODE"; echo "camera=$CAM"; echo "started=$(date -Iseconds)"
   } > "$evid/run.txt"
 
   # Live baseline BEFORE anything starts.
@@ -205,6 +211,7 @@ cmd_up() {
 
   # Display
   local disp; disp=$(pick_display); echo "$disp" > "$run/display"
+  echo "$CAM" > "$run/cam"
   launch xvfb "$run/logs/xvfb.log" -- Xvfb ":$disp" -screen 0 1280x720x24 -nolisten tcp
   for _ in $(seq 1 50); do [[ -e /tmp/.X11-unix/X$disp ]] && break; sleep 0.1; done
   [[ -e /tmp/.X11-unix/X$disp ]] || die "Xvfb :$disp did not come up; see $run/logs/xvfb.log"
@@ -216,7 +223,7 @@ cmd_up() {
 
   # Private Stardust server (flatscreen, in-engine screenshots)
   local -a e=(); while IFS= read -r l; do e+=("$l"); done < <(base_env "$run")
-  e+=("CYLVERIFY_SHOT_REQUEST=$run/shots/frame.png" "CYLVERIFY_CAM_YAW_DEG=0" "CYLVERIFY_CAM_PITCH_DEG=0" "CYLVERIFY_CAM_POS=0,0,0")
+  e+=("CYLVERIFY_SHOT_REQUEST=$run/shots/frame.png" "CYLVERIFY_CAM_YAW_DEG=0" "CYLVERIFY_CAM_PITCH_DEG=0" "CYLVERIFY_CAM_POS=$CAM")
   launch server "$run/logs/server.log" -- env -i "${e[@]}" "$run/prefix/bin/stardust-xr-server-verify" -f -e "$run/startup" --disable-startup-recenter
   local inst=""
   for _ in $(seq 1 150); do
@@ -242,11 +249,13 @@ cmd_up() {
     for _ in $(seq 1 600); do grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" 2>/dev/null && break; owned_alive hands || break; sleep 0.1; done
     grep -q 'SIM_HANDS_READY' "$run/logs/hands.log" || { tail -30 "$run/logs/hands.log" >&2; die "sim hands not ready"; }
     # add-on demo client: reads the same shared profile dir as the lab writes
+    if [[ "${GESTURE_NO_DEMO:-0}" == 1 ]]; then echo "no_demo=1" >> "$evid/run.txt"; else
     launch demo "$run/logs/demo.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
       GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=stardust_gestures_demo=info,stardust_gestures=warn \
       "$run/prefix/bin/stardust-gestures-demo"
     for _ in $(seq 1 600); do grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" 2>/dev/null && break; owned_alive demo || break; sleep 0.1; done
     grep -q 'STARDUST_GESTURES_DEMO_READY' "$run/logs/demo.log" || { tail -30 "$run/logs/demo.log" >&2; die "demo not ready"; }
+    fi
   fi
   echo "instance=$inst display=:$disp" >> "$evid/run.txt"
   echo "UP run=$run evidence=$evid instance=$inst display=:$disp vk=$VK_MODE"
@@ -261,6 +270,7 @@ cmd_doctor() {
   local n
   for n in xvfb dbus server lab hands demo; do
     [[ -f "$run/pids/$n" ]] || { [[ "${GESTURE_SERVER_ONLY:-0}" == 1 && ( $n == lab || $n == hands || $n == demo ) ]] && continue; }
+    [[ -f "$run/pids/$n" ]] || { [[ $n == demo && "${GESTURE_NO_DEMO:-0}" == 1 ]] && continue; }
     chk "owned $n alive with recorded start ticks" "owned_alive $n"
   done
   chk "server binary is the private hash-checked copy" "[[ \$(readlink /proc/\$(cut -d' ' -f1 '$run/pids/server')/exe) == '$run/prefix/bin/stardust-xr-server-verify' ]] || [[ \$(comm_of \$(cut -d' ' -f1 '$run/pids/server')) == env ]]"
@@ -269,7 +279,7 @@ cmd_doctor() {
     chk "lab data dir is private" "grep -q 'data_dir=$run/data' '$run/logs/lab.log'"
     chk "sim hands reported SIM_HANDS_READY" "grep -q SIM_HANDS_READY '$run/logs/hands.log'"
     chk "lab build revision recorded" "grep -q 'gesture_lab_build' '$run/logs/lab.log'"
-    chk "add-on demo reported STARDUST_GESTURES_DEMO_READY" "grep -q STARDUST_GESTURES_DEMO_READY '$run/logs/demo.log'"
+    [[ -f "$run/pids/demo" ]] && chk "add-on demo reported STARDUST_GESTURES_DEMO_READY" "grep -q STARDUST_GESTURES_DEMO_READY '$run/logs/demo.log'"
   fi
   [[ -S "/run/user/$(id -u)/stardust-server/stardust-0" ]] && echo "NOTE live stardust-0 exists; this run is isolated from it"
   echo "doctor: $ok ok, $bad bad"
@@ -374,9 +384,47 @@ cmd_mouse() {
   echo "$(date -Iseconds) mouse $op ${x:-} ${y:-}" >> "$(evid_dir)/actions.log"; echo "mouse $op ${x:-} ${y:-}"
 }
 
-cmd_press() {
-  local t; t=$(target_of button "$1"); [[ -n "$t" ]] || die "no UI_TARGET for button \"$1\""
-  local x y; read -r x y <<< "$t"
+# ctl "<id>" -> "kind sx sy wx wy wz yaw r_px r" from the lab's latest UI_LAYOUT, if shown now
+# and its element exists (its last UI_READY/UI_GONE line is READY). Empty otherwise.
+ctl() {
+  python3 -I - "$(run_dir)/logs/lab.log" "$1" <<'PY'
+import json, re, sys
+log, want = sys.argv[1], sys.argv[2]
+layout, ready = None, {}
+for line in open(log, errors="replace"):
+    m = re.search(r"UI_LAYOUT (\{.*\})", line)
+    if m:
+        layout = json.loads(m.group(1)); continue
+    m = re.search(r'UI_(READY|GONE) "([^"]+)"', line)
+    if m:
+        ready[m.group(2)] = m.group(1) == "READY"
+if layout:
+    for c in layout["controls"]:
+        if c["id"] == want and ready.get(want):
+            w = c["world"]
+            print(c["kind"], c["screen"][0], c["screen"][1], w[0], w[1], w[2], c["yaw"], c.get("r_px", 0), c.get("r", 0))
+PY
+}
+home_of() { grep -o "UI_HOME \"$1\" .*" "$(run_dir)/logs/lab.log" | tail -1 | sed -E 's/^UI_HOME "[^"]*" "([^"]*)" "([^"]*)"/\1|\2/'; }
+
+# reveal "<id>" pointer|hand : make a control visible through the UI the way a person would
+# (press its home chip), then wait until its element is ready. Never changes the target.
+reveal() {
+  local id="$1" via="$2"
+  [[ -n "$(ctl "$id")" ]] && return 0
+  local h; h=$(home_of "$id"); [[ -n "$h" ]] || die "no UI_HOME for \"$id\" (unknown control)"
+  local chip="${h%%|*}" needs="${h#*|}"
+  [[ -n "$chip" ]] || die "\"$id\" is not shown now and has no chip to reveal it (${needs:-always shown})"
+  [[ -n "$(ctl "$chip")" ]] || die "home chip \"$chip\" of \"$id\" is not shown"
+  if [[ "$via" == hand ]]; then cmd_hand_press_shown "$chip" >/dev/null; else press_shown "$chip" >/dev/null; fi
+  for _ in $(seq 1 50); do [[ -n "$(ctl "$id")" ]] && break; sleep 0.1; done
+  [[ -n "$(ctl "$id")" ]] || die "\"$id\" did not appear after pressing \"$chip\"${needs:+ (needs: $needs)}"
+  echo "$(date -Iseconds) reveal \"$id\" via $via chip \"$chip\"" >> "$(evid_dir)/actions.log"
+}
+
+press_shown() {
+  local c; c=$(ctl "$1"); [[ -n "$c" ]] || die "\"$1\" is not shown"
+  local kind x y; read -r kind x y _ <<< "$c"
   local n0; n0=$(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true)
   cmd_click "$x" "$y" >/dev/null
   for _ in $(seq 1 30); do [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] && break; sleep 0.1; done
@@ -386,9 +434,28 @@ cmd_press() {
   echo "pressed \"$1\" -> $got"
 }
 
+cmd_press() {
+  reveal "$1" pointer
+  press_shown "$1"
+}
+
+cmd_controls() {
+  python3 -I - "$(run_dir)/logs/lab.log" <<'PY'
+import json, re, sys
+layout, homes = None, []
+for line in open(sys.argv[1], errors="replace"):
+    m = re.search(r"UI_LAYOUT (\{.*\})", line)
+    if m: layout = json.loads(m.group(1))
+    m = re.search(r'UI_HOME "([^"]*)" "([^"]*)" "([^"]*)"', line)
+    if m: homes.append(m.groups())
+print(json.dumps({"shown": layout, "homes": homes}, indent=1))
+PY
+}
+
 cmd_turn() {  # turn <dial name> <degrees, +ccw> : press at centre, drag out to the rim, sweep
-  local t; t=$(target_of dial "$1"); [[ -n "$t" ]] || die "no UI_TARGET for dial \"$1\""
-  local x y r; read -r x y r <<< "$t"; r=${r#r=}
+  reveal "$1" pointer
+  local c; c=$(ctl "$1"); [[ -n "$c" ]] || die "dial \"$1\" is not shown"
+  local kind x y r; read -r kind x y _ _ _ _ r _ <<< "$c"
   local deg="$2" start="${3:-0}"
   local rr=$(( r * 3 ))
   local w; w=$(win)
@@ -406,36 +473,37 @@ for i in range(n+1):
   echo "turned \"$1\" by $deg deg"
 }
 
-world_of() {  # kind name -> "x y z [r=..]" (client-root metres) from the lab's WORLD_TARGET lines
-  grep -o "WORLD_TARGET $1 \"$2\" .*" "$(run_dir)/logs/lab.log" 2>/dev/null | tail -1 | sed -E "s/^WORLD_TARGET $1 \"[^\"]*\" //"
-}
-
-# hand-press "<button>": the SIMULATED HAND pokes the button with its index tip (TouchPlane
-# hand path), then returns home. Waits for UI_PRESSED like `press`.
-cmd_hand_press() {
-  local t; t=$(world_of button "$1"); [[ -n "$t" ]] || die "no WORLD_TARGET for button \"$1\""
-  local x y z; read -r x y z <<< "$t"
+# hand-press "<control>": the SIMULATED HAND pokes the control with its index tip (TouchPlane
+# hand path, along the control's own normal), then returns home. Waits for UI_PRESSED.
+cmd_hand_press_shown() {
+  local c; c=$(ctl "$1"); [[ -n "$c" ]] || die "\"$1\" is not shown"
+  local kind x y wx wy wz yaw; read -r kind x y wx wy wz yaw _ <<< "$c"
   local log; log="$(run_dir)/logs/lab.log"
   local n0; n0=$(grep -c 'UI_PRESSED' "$log" || true)
   cmd_hands route 0.25 >/dev/null
-  cmd_hands poke "$x" "$y" "$z" >/dev/null
+  cmd_hands poke "$wx" "$wy" "$wz" "$yaw" >/dev/null
   local n1; n1=$(grep -c 'UI_PRESSED' "$log" || true)
   cmd_hands home >/dev/null; cmd_hands route 0.03 >/dev/null
-  [[ $n1 -gt $n0 ]] || die "hand poke on \"$1\" at $x,$y,$z produced no UI_PRESSED"
+  [[ $n1 -gt $n0 ]] || die "hand poke on \"$1\" at $wx,$wy,$wz yaw $yaw produced no UI_PRESSED"
   local got; got=$(grep 'UI_PRESSED' "$log" | tail -1 | sed 's/.*UI_PRESSED //' || true)
-  echo "$(date -Iseconds) hand-press \"$1\" at $x,$y,$z presses=$((n1 - n0)) -> $got" >> "$(evid_dir)/actions.log"
+  echo "$(date -Iseconds) hand-press \"$1\" at $wx,$wy,$wz yaw=$yaw presses=$((n1 - n0)) -> $got" >> "$(evid_dir)/actions.log"
   echo "hand pressed \"$1\" ($((n1 - n0)) press) -> $got"
+}
+cmd_hand_press() {
+  reveal "$1" hand
+  cmd_hand_press_shown "$1"
 }
 
 # hand-turn "<dial>" <deg>: the SIMULATED HAND pinches inside the dial (pinch_strength path),
 # pulls back, sweeps <deg> (+ = ccw) and releases, then returns home.
 cmd_hand_turn() {
-  local t; t=$(world_of dial "$1"); [[ -n "$t" ]] || die "no WORLD_TARGET for dial \"$1\""
-  local x y z r; read -r x y z r <<< "$t"; r=${r#r=}
+  reveal "$1" hand
+  local c; c=$(ctl "$1"); [[ -n "$c" ]] || die "dial \"$1\" is not shown"
+  local kind x y wx wy wz yaw rpx r; read -r kind x y wx wy wz yaw rpx r <<< "$c"
   cmd_hands route 0.25 >/dev/null
-  cmd_hands pinch-turn "$x" "$y" "$z" "$r" "$2" >/dev/null
+  cmd_hands pinch-turn "$wx" "$wy" "$wz" "$r" "$2" "$yaw" >/dev/null
   cmd_hands home >/dev/null; cmd_hands route 0.03 >/dev/null
-  echo "$(date -Iseconds) hand-turn dial \"$1\" centre=$x,$y,$z r=$r by=${2}deg" >> "$(evid_dir)/actions.log"
+  echo "$(date -Iseconds) hand-turn dial \"$1\" centre=$wx,$wy,$wz r=$r yaw=$yaw by=${2}deg" >> "$(evid_dir)/actions.log"
   echo "hand turned \"$1\" by $2 deg"
 }
 
@@ -521,8 +589,9 @@ case "${1:-}" in
   turn) shift; cmd_turn "$@" ;;
   hand-press) shift; cmd_hand_press "$@" ;;
   hand-turn) shift; cmd_hand_turn "$@" ;;
+  controls) shift; cmd_controls "$@" ;;
   lab) shift; cmd_lab "$@" ;;
   down) shift; cmd_down "$@" ;;
   evidence) evid_dir ;;
-  *) sed -n '2,34p' "$0"; exit 2 ;;
+  *) sed -n '2,39p' "$0"; exit 2 ;;
 esac

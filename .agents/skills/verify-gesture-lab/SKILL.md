@@ -12,7 +12,7 @@ Core engine/domain behaviour without a renderer has its own skill: `verify-gestu
 
 | Surface | What a person touches | Driven here by |
 |---|---|---|
-| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate (all apps)`, `Ghost guidance`, `Rec fit palm-up`, `Rec held-out palm-up`, `Target gesture`, `Suggest ranges`; dials `Range start`, `Range end`; dials `Pinch enter`, `Palm-up hold`; live evidence text (incl. the most limiting gate); a ghost hand when guidance is on; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
+| Lab panel in Stardust (primary) | A guided stepper (`features/guided-stepper-and-visuals.md`): step chips `Step: Choose` … `Step: Activate`; per step `Target: pinch/palm-up/open hand`, `Rec fit <target>`, `Rec fit negative`, `Ghost guidance`, `Rec held-out <target>`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Suggest ranges`, `Next range`, `Fit`, `Validate`, `Commit`, `Activate (all apps)`, `Undo`; dials `Range start`, `Range end`, `Pinch enter`, `Palm-up hold`; `Inspector` (wings with the raw evidence/session text, `Delete last take`, `Export takes`); live meter; capture stage with the hand, its shadow and a pinned ghost | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`); controls addressed by id from the lab's `UI_LAYOUT` log, revealed through their home chip (`UI_HOME`) |
 | Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing; grants captures to the nearest requester like the server's methods; no native metrics; `hand-press` / `hand-turn` drive buttons and dials with it) |
 | `gesture-lab inspect` / `replay` CLI | Read-only JSON of takes, labels, splits, revisions, draft, activation; replay equality | `lab-harness.sh lab …` |
 
@@ -64,13 +64,15 @@ copy, lab ready, lab data dir private, sim hands ready, lab build revision logge
 
 ## Drive
 
-All UI actions are real pointer input on the private display. Buttons are addressed by label
-through the lab's own `UI_TARGET` log lines (projected from its layout), never coordinates you
-guess.
+All UI actions are real pointer input on the private display. Controls are addressed by id
+through the lab's own `UI_LAYOUT` log line (projected from its layout), never coordinates you
+guess. A control not shown in the current step is revealed first by pressing its home chip
+(`UI_HOME`), and clicked only after its `UI_READY` line.
 
 | Goal | Command | Observable result |
 |---|---|---|
-| Press a button | `lab-harness.sh press "Fit"` | waits for `UI_PRESSED Fit` in the lab log, logs to `actions.log` |
+| Press a button | `lab-harness.sh press "Fit"` | reveals it (`Step: Fit`) if needed, waits for `UI_PRESSED Fit`, logs to `actions.log` |
+| What is shown | `lab-harness.sh controls` | latest `UI_LAYOUT` + every `UI_HOME` |
 | Turn a dial | `lab-harness.sh turn "Pinch enter" -90` | press at centre, drag to 3× radius, sweep; clockwise (negative) increases. `LAB_EVENT {"event":"dial",…}` |
 | Play a hand script | `lab-harness.sh hands play pinch` | waits for `SCRIPT_DONE play pinch`; scripts: `pinch`, `near-miss`, `deep-near-miss`, `rest`, `palm-up-hold`, `pinch-dropout`, `palm-up-brief`, `palm-tilt`, `pinch-x3` |
 | Tracking loss | `lab-harness.sh hands hide` / `show` | hand stops being published (`Missing`) |
@@ -121,6 +123,9 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 | `scripts/verify/gesture/drive-palm-up-fit.sh` | no args; palm-up fit → validate → commit → activate → recognised in lab + demo |
 | `scripts/verify/gesture/drive-gravity-up.sh` | no args; palm-up in a 40°-tilted lab frame with stage up vs forced `assumed` fallback |
 | `scripts/verify/gesture/drive-time-ranges.sh` | no args; suggest → dial trim → confirm → episode validation with latency |
+| `scripts/verify/gesture/drive-every-control.sh` | no args; every button and dial operated by the SIMULATED HAND only |
+| `scripts/verify/gesture/drive-hero-shots.sh` | `[--before]`; design-review frames; `GESTURE_NO_DEMO=1`, `GESTURE_CAM=x,y,z` |
+| `scripts/verify/gesture/contact-sheet.py` | `BEFORE AFTER OUT.png`; before/after grid of hero frames |
 | `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |
 
 ## Stand-in differences (what this proof does that the real target will not)

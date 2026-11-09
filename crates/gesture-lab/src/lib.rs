@@ -18,6 +18,11 @@ pub mod store;
 pub mod take;
 pub mod validate;
 
+/// The capture stage: where an observed hand's palm rests, in client-root metres (eye at
+/// the origin looking −Z; in front, below eye level, within reach). The lab's observer
+/// field, the simulated hand's home and the add-on demo/examples' zones all use this spot.
+pub const STAGE_PALM: [f32; 3] = [0.0, -0.24, -0.42];
+
 pub const APP_ID: &str = stardust_gestures::profile::APP_DATA_ID;
 
 /// Data root: `GESTURE_LAB_DATA_DIR` if set, else `$XDG_DATA_HOME/<APP_ID>` (local only).
