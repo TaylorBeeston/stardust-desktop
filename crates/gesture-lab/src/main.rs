@@ -61,6 +61,7 @@ enum Cmd {
     Activate,
     Guidance,
     Target,
+    SuggestRanges,
 }
 
 const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
@@ -80,10 +81,13 @@ const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
     ("Rec fit palm-up", Cmd::Rec(TakeKind::FitPalmUp), 0.125, -0.355),
     ("Rec held-out palm-up", Cmd::Rec(TakeKind::HeldOutPalmUp), 0.27, -0.355),
     ("Target gesture", Cmd::Target, 0.415, -0.355),
+    ("Suggest ranges", Cmd::SuggestRanges, -0.02, -0.355),
 ];
 const DIAL_PINCH: (f32, f32) = (-0.50, -0.40);
 const DIAL_HOLD: (f32, f32) = (-0.12, -0.40);
 const DIAL_RADIUS: f32 = 0.035;
+const DIAL_RANGE_START: (f32, f32) = (-0.80, -0.40);
+const DIAL_RANGE_END: (f32, f32) = (-0.80, -0.49);
 
 struct Runtime {
     session: CalibrationSession,
@@ -131,6 +135,7 @@ impl Lab {
                 Cmd::Activate => s.activate_head(),
                 Cmd::Guidance => s.cycle_guidance(),
                 Cmd::Target => s.cycle_target(),
+                Cmd::SuggestRanges => s.suggest_ranges(),
             }
             rt.session_shown = session_text(rt);
             rt.evidence_shown = evidence_text(rt);
@@ -301,6 +306,9 @@ fn session_text(rt: &Runtime) -> String {
         if g.mode == gesture_lab::guidance::GuidanceMode::Off { String::new() } else { format!(" opacity {:.1} (fades per assisted take; held-out takes never show it)", g.opacity()) },
         s.target()
     ));
+    if let Some(p) = s.pending_ranges() {
+        out.push_str(&format!("RANGES SUGGESTED for {}: {} (trim start {:+.0} ms, end {:+.0} ms) - Confirm labels to accept\n", p.take_id, p.describe(), p.start_ms, p.end_ms));
+    }
     out.push_str("\nTAKES (newest first)\n");
     for r in s.review().iter().take(6) {
         out.push_str(&format!("{r}\n"));
@@ -426,6 +434,7 @@ impl Reify for Lab {
                 .build()
                 .child(Text::new(label).character_height(0.0125).color(white).pos([-BTN_W / 2.0 + 0.006, 0.008, 0.004]).build())
         }));
+        let (trim_start, trim_end) = self.with(|rt| rt.session.pending_ranges().map(|p| (p.start_ms, p.end_ms)).unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
         let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
         let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
         root.child(
@@ -454,6 +463,32 @@ impl Reify for Lab {
             .pos([DIAL_HOLD.0, DIAL_HOLD.1, PANEL_Z])
             .build(),
         )
+        .child(
+            Dial::create(trim_start as f32, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| rt.session.set_range_trim(true, v.round() as f64));
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.start_ms\",\"display_ms\":{v:.1}}}");
+            })
+            .radius(DIAL_RADIUS)
+            .thickness(0.01)
+            .turn_unit_amount(500.0)
+            .range(-1000.0..1000.0)
+            .pos([DIAL_RANGE_START.0, DIAL_RANGE_START.1, PANEL_Z])
+            .build(),
+        )
+        .child(Text::new(format!("Range start (trim)\n{trim_start:+.0} ms")).character_height(0.0115).color(white).pos([DIAL_RANGE_START.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_START.1 + 0.015, PANEL_Z]).build())
+        .child(
+            Dial::create(trim_end as f32, |s: &mut Lab, v: f32| {
+                s.with_mut(|rt| rt.session.set_range_trim(false, v.round() as f64));
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"range.end_ms\",\"display_ms\":{v:.1}}}");
+            })
+            .radius(DIAL_RADIUS)
+            .thickness(0.01)
+            .turn_unit_amount(500.0)
+            .range(-1000.0..1000.0)
+            .pos([DIAL_RANGE_END.0, DIAL_RANGE_END.1, PANEL_Z])
+            .build(),
+        )
+        .child(Text::new(format!("Range end (trim)\n{trim_end:+.0} ms")).character_height(0.0115).color(white).pos([DIAL_RANGE_END.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_END.1 + 0.015, PANEL_Z]).build())
         .child(Text::new(format!("Palm-up hold (dial)\n{hold_ms:.0} ms  — 500 ms/turn")).character_height(0.0125).color(white).pos([DIAL_HOLD.0 + DIAL_RADIUS + 0.01, DIAL_HOLD.1 + 0.015, PANEL_Z]).build())
     }
 }
@@ -472,7 +507,7 @@ impl ClientState for Lab {
             let (sx, sy) = screen_of([x + BTN_W / 2.0, *y, PANEL_Z]);
             tracing::info!(target: "gesture_lab", "UI_TARGET button \"{label}\" {sx} {sy}");
         }
-        for (name, (x, y)) in [("Pinch enter", DIAL_PINCH), ("Palm-up hold", DIAL_HOLD)] {
+        for (name, (x, y)) in [("Pinch enter", DIAL_PINCH), ("Palm-up hold", DIAL_HOLD), ("Range start", DIAL_RANGE_START), ("Range end", DIAL_RANGE_END)] {
             let (sx, sy) = screen_of([x, y, PANEL_Z]);
             let (ex, _) = screen_of([x + DIAL_RADIUS, y, PANEL_Z]);
             tracing::info!(target: "gesture_lab", "UI_TARGET dial \"{name}\" {sx} {sy} r={}", ex - sx);

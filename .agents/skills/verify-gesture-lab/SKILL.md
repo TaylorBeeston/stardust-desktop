@@ -12,7 +12,7 @@ Core engine/domain behaviour without a renderer has its own skill: `verify-gestu
 
 | Surface | What a person touches | Driven here by |
 |---|---|---|
-| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate (all apps)`, `Ghost guidance`, `Rec fit palm-up`, `Rec held-out palm-up`, `Target gesture`; dials `Pinch enter`, `Palm-up hold`; live evidence text; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
+| Lab panel in Stardust (primary) | Buttons `Rec fit pinch`, `Rec fit negative`, `Rec held-out pinch`, `Rec held-out negative`, `Stop take`, `Confirm labels`, `Exclude last`, `Fit`, `Validate`, `Commit`, `Undo`, `Activate (all apps)`, `Ghost guidance`, `Rec fit palm-up`, `Rec held-out palm-up`, `Target gesture`, `Suggest ranges`; dials `Range start`, `Range end`; dials `Pinch enter`, `Palm-up hold`; live evidence text (incl. the most limiting gate); a ghost hand when guidance is on; observation zone | XTEST pointer on a private Xvfb display → server flatscreen `MousePointer` (`select`) |
 | Their hand | A hand routed to the lab's observation field | `gesture-sim-hands`: SYNTHETIC hand published with molecules `InputMethod::new_points` (normal SUIS routing, no captures, no native metrics) |
 | `gesture-lab inspect` / `replay` CLI | Read-only JSON of takes, labels, splits, revisions, draft, activation; replay equality | `lab-harness.sh lab …` |
 
@@ -72,7 +72,7 @@ guess.
 |---|---|---|
 | Press a button | `lab-harness.sh press "Fit"` | waits for `UI_PRESSED Fit` in the lab log, logs to `actions.log` |
 | Turn a dial | `lab-harness.sh turn "Pinch enter" -90` | press at centre, drag to 3× radius, sweep; clockwise (negative) increases. `LAB_EVENT {"event":"dial",…}` |
-| Play a hand script | `lab-harness.sh hands play pinch` | waits for `SCRIPT_DONE play pinch`; scripts: `pinch`, `near-miss`, `deep-near-miss`, `rest`, `palm-up-hold`, `pinch-dropout` |
+| Play a hand script | `lab-harness.sh hands play pinch` | waits for `SCRIPT_DONE play pinch`; scripts: `pinch`, `near-miss`, `deep-near-miss`, `rest`, `palm-up-hold`, `pinch-dropout`, `palm-up-brief`, `palm-tilt`, `pinch-x3` |
 | Tracking loss | `lab-harness.sh hands hide` / `show` | hand stops being published (`Missing`) |
 | Screenshot | `lab-harness.sh shot <label>` | `evidence/NN-<label>.png` + `.meta.json` (fails on blank frames) |
 | Reload from disk | `lab-harness.sh restart-lab` | stops only the verified lab pid, relaunches on the same data dir, keeps the old log as `lab-session-N.log`; new `session_open` shows head/active/preview/draft hashes |
@@ -119,6 +119,7 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 | `scripts/verify/gesture/drive-calibration-journey.sh` | no args; exit 0 only if all journey checks pass and live state is unchanged |
 | `scripts/verify/gesture/drive-ghost-guidance.sh` | no args; ghost guidance drive with pixel-count + provenance checks |
 | `scripts/verify/gesture/drive-palm-up-fit.sh` | no args; palm-up fit → validate → commit → activate → recognised in lab + demo |
+| `scripts/verify/gesture/drive-time-ranges.sh` | no args; suggest → dial trim → confirm → episode validation with latency |
 | `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |
 
 ## Stand-in differences (what this proof does that the real target will not)

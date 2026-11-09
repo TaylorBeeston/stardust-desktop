@@ -9,6 +9,8 @@
 use crate::dataset::{self, AnnotationOrigin, IntendedClass};
 use crate::fit::{self, FitOutcome, FitPolicy};
 use crate::guidance::{self, CueRecord, Ghost, Guidance, GuidanceMode};
+use crate::dataset::IntervalLabel;
+use crate::ranges;
 use crate::hash::content_hash;
 use crate::replay;
 use crate::store::{CommitRequest, ProfileStore};
@@ -54,6 +56,24 @@ impl TakeKind {
     }
 }
 
+/// Suggested ranges awaiting the person's review/trim (applied by `confirm_labels`).
+#[derive(Clone, Debug)]
+pub struct PendingRanges {
+    pub take_id: String,
+    pub suggested: Vec<IntervalLabel>,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    span: (u64, u64),
+}
+impl PendingRanges {
+    pub fn trimmed(&self) -> Vec<IntervalLabel> {
+        ranges::trim(&self.suggested, self.start_ms, self.end_ms, self.span)
+    }
+    pub fn describe(&self) -> String {
+        self.trimmed().iter().map(|r| format!("{:.2}-{:.2}s", (r.start_ns - self.span.0) as f64 / 1e9, (r.end_ns - self.span.0) as f64 / 1e9)).collect::<Vec<_>>().join(", ")
+    }
+}
+
 struct Recording {
     writer: TakeWriter,
     engine: Engine,
@@ -80,6 +100,7 @@ pub struct CalibrationSession {
     live_hand_size: Option<f32>,
     /// gesture the ghost, fit and validation focus on
     target: String,
+    pending_ranges: Option<PendingRanges>,
     /// Review rows are derived from disk; rebuilt only after take/label/split changes.
     review_cache: std::cell::RefCell<Option<Vec<String>>>,
 }
@@ -111,6 +132,7 @@ impl CalibrationSession {
             personal_ghost: None,
             live_hand_size: None,
             target: "index_pinch".into(),
+            pending_ranges: None,
             review_cache: std::cell::RefCell::new(None),
         };
         s.revalidate_draft();
@@ -283,12 +305,22 @@ impl CalibrationSession {
         let mut rows = Vec::new();
         for id in take::list_takes(&self.data).iter().rev().take(8) {
             let Ok(t) = take::load_take(&self.data, id) else { continue };
+            let first = t.seal.first_at_ns.unwrap_or(0);
             let label = match dataset::latest_annotation(&self.data, id) {
-                Some(a) => match (&a.origin, &a.intended) {
-                    (_, IntendedClass::Exclude { .. }) => "EXCLUDED".to_string(),
-                    (AnnotationOrigin::UserConfirmed { .. }, _) => "confirmed".to_string(),
-                    _ => "UNCONFIRMED".to_string(),
-                },
+                Some(a) => {
+                    let state = match (&a.origin, &a.intended) {
+                        (_, IntendedClass::Exclude { .. }) => "EXCLUDED".to_string(),
+                        (AnnotationOrigin::UserConfirmed { .. }, _) => "confirmed".to_string(),
+                        (AnnotationOrigin::ModelSuggested { .. }, _) => "SUGGESTED".to_string(),
+                        _ => "UNCONFIRMED".to_string(),
+                    };
+                    if a.intervals.is_empty() {
+                        state
+                    } else {
+                        let r: Vec<String> = a.intervals.iter().map(|r| format!("{:.2}-{:.2}s", (r.start_ns.saturating_sub(first)) as f64 / 1e9, (r.end_ns.saturating_sub(first)) as f64 / 1e9)).collect();
+                        format!("{state} ranges {}", r.join(","))
+                    }
+                }
                 None => "unlabelled".into(),
             };
             let part = dataset::latest_assignment(&self.data, id).map(|a| format!("{:?}", a.partition)).unwrap_or_default();
@@ -317,16 +349,74 @@ impl CalibrationSession {
     pub fn confirm_labels(&mut self) {
         self.invalidate();
         let mut n = 0;
+        let pending = self.pending_ranges.take();
+        let mut confirmed_ranges = Vec::new();
         for id in take::list_takes(&self.data) {
             if let Some(a) = dataset::latest_annotation(&self.data, &id) {
-                if a.origin == AnnotationOrigin::PromptSuggested {
-                    let _ = dataset::add_annotation(&self.data, &id, a.intended.clone(), AnnotationOrigin::UserConfirmed { annotator: self.user.clone() }, a.prompt.clone(), "confirmed in lab review");
+                if matches!(a.origin, AnnotationOrigin::PromptSuggested | AnnotationOrigin::ModelSuggested { .. }) {
+                    // ranges: the person's trimmed version of a pending suggestion, else as shown
+                    let intervals = match &pending {
+                        Some(p) if p.take_id == id => p.trimmed(),
+                        _ => a.intervals.clone(),
+                    };
+                    let intended = match (&a.intended, intervals.is_empty()) {
+                        (IntendedClass::Gesture { gesture, .. }, false) => IntendedClass::Gesture { gesture: gesture.clone(), count: intervals.len() as u32 },
+                        (i, _) => i.clone(),
+                    };
+                    if !intervals.is_empty() {
+                        confirmed_ranges.push(json!({"take": id, "ranges": intervals}));
+                    }
+                    let _ = dataset::add_annotation_with_intervals(&self.data, &id, intended, AnnotationOrigin::UserConfirmed { annotator: self.user.clone() }, a.prompt.clone(), "confirmed in lab review", intervals);
                     n += 1;
                 }
             }
         }
-        self.say(format!("confirmed {n} label(s)"));
-        self.log("labels_confirmed", json!({"count": n}));
+        self.say(format!("confirmed {n} label(s){}", if confirmed_ranges.is_empty() { String::new() } else { format!(" incl. time ranges for {} take(s)", confirmed_ranges.len()) }));
+        self.log("labels_confirmed", json!({"count": n, "ranges": confirmed_ranges}));
+    }
+
+    /// Suggest episode time ranges for the newest take (typed ModelSuggested; must be confirmed).
+    pub fn suggest_ranges(&mut self) {
+        self.invalidate();
+        let Some(id) = take::list_takes(&self.data).pop() else {
+            self.say("no take to suggest ranges for");
+            return;
+        };
+        let Ok(t) = take::load_take(&self.data, &id) else { return };
+        let gesture = t.header.intent.gesture.clone();
+        if gesture == "none" {
+            self.say("negative takes need no ranges (all of their time is negative)");
+            return;
+        }
+        let suggested = ranges::suggest(&t, &gesture);
+        if suggested.is_empty() {
+            self.say(format!("no {gesture} episode found in {id}; label it by hand-level only or exclude it"));
+            return;
+        }
+        let prompt = dataset::latest_annotation(&self.data, &id).map(|a| a.prompt).unwrap_or(t.header.prompt.clone());
+        let _ = dataset::add_annotation_with_intervals(
+            &self.data,
+            &id,
+            IntendedClass::Gesture { gesture: gesture.clone(), count: suggested.len() as u32 },
+            AnnotationOrigin::ModelSuggested { profile_hash: ranges::SUGGESTER.into() },
+            prompt,
+            "suggested time ranges (heuristic); review, trim, then confirm",
+            suggested.clone(),
+        );
+        let span = (t.seal.first_at_ns.unwrap_or(0), t.seal.last_at_ns.unwrap_or(0) + 1);
+        let p = PendingRanges { take_id: id.clone(), suggested, start_ms: 0.0, end_ms: 0.0, span };
+        self.say(format!("suggested {} range(s) for {id}: {} — trim with the Range dials, then Confirm labels", p.suggested.len(), p.describe()));
+        self.log("ranges_suggested", json!({"take": id, "ranges": p.suggested, "suggester": ranges::SUGGESTER}));
+        self.pending_ranges = Some(p);
+    }
+    pub fn pending_ranges(&self) -> Option<&PendingRanges> {
+        self.pending_ranges.as_ref()
+    }
+    /// Trim the first pending range: `start` edge or end edge, offset in ms.
+    pub fn set_range_trim(&mut self, start: bool, ms: f64) {
+        if let Some(p) = &mut self.pending_ranges {
+            if start { p.start_ms = ms } else { p.end_ms = ms }
+        }
     }
 
     pub fn exclude_last(&mut self, reason: &str) {

@@ -5,7 +5,7 @@
 
 use crate::dataset::{FrozenDataset, IntendedClass};
 use crate::take::{Partition, Take};
-use hand_gestures::{Availability, EngineInput, Feature, ParameterId, PoseModel, Profile, ids};
+use hand_gestures::{Availability, Feature, HandSample, ParameterId, PoseModel, Profile, ids};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -56,36 +56,58 @@ pub enum FitOutcome {
 }
 
 pub fn gap_summary(take: &Take, class: &str) -> TakeGapSummary {
+    gap_summary_of(&take.header.take_id, class, &crate::ranges::observed(take))
+}
+
+pub fn gap_summary_of(id: &str, class: &str, samples: &[&HandSample]) -> TakeGapSummary {
     let mut known = Vec::new();
     let mut unknown = 0;
-    for i in &take.inputs {
-        if let EngineInput::Observed(s) = i {
-            match PoseModel::feature(s, Feature::IndexThumbGap).value {
-                Availability::Known(g) => known.push(g as f64),
-                Availability::Unknown(_) => unknown += 1,
-            }
+    for s in samples {
+        match PoseModel::feature(s, Feature::IndexThumbGap).value {
+            Availability::Known(g) => known.push(g as f64),
+            Availability::Unknown(_) => unknown += 1,
         }
     }
     let (min_gap, after) = match known.iter().cloned().enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) {
         Some((i, m)) => (Some(m), known[i..].iter().cloned().reduce(f64::max)),
         None => (None, None),
     };
-    TakeGapSummary { take_id: take.header.take_id.clone(), class: class.into(), known_samples: known.len(), unknown_samples: unknown, min_gap_m: min_gap, max_gap_after_min_m: after, sustained_palm_up: None }
+    TakeGapSummary { take_id: id.into(), class: class.into(), known_samples: known.len(), unknown_samples: unknown, min_gap_m: min_gap, max_gap_after_min_m: after, sustained_palm_up: None }
+}
+
+/// Fit segments of one manifest entry for `gesture`: (is_positive, segment id, samples).
+/// Confirmed ranges for `gesture` → one positive per range + negative runs outside them;
+/// otherwise the whole take is positive (labelled `gesture`) or negative (anything else).
+pub fn segments<'a>(e: &crate::dataset::ManifestEntry, take: &'a Take, gesture: &str) -> Vec<(bool, String, Vec<&'a HandSample>)> {
+    let ranges: Vec<&crate::dataset::IntervalLabel> = e.intervals.iter().filter(|r| r.gesture == gesture).collect();
+    if !ranges.is_empty() {
+        let (inside, outside) = crate::ranges::split(take, &ranges);
+        let mut out: Vec<(bool, String, Vec<&HandSample>)> = inside.into_iter().enumerate().map(|(k, v)| (true, format!("{}#range{}", e.take_id, k + 1), v)).collect();
+        out.extend(outside.into_iter().enumerate().map(|(k, v)| (false, format!("{}#outside{}", e.take_id, k + 1), v)));
+        return out;
+    }
+    match &e.intended {
+        IntendedClass::Exclude { .. } => vec![],
+        IntendedClass::Gesture { gesture: g, count } if g == gesture && *count >= 1 => vec![(true, e.take_id.clone(), crate::ranges::observed(take))],
+        _ => vec![(false, e.take_id.clone(), crate::ranges::observed(take))],
+    }
 }
 
 /// The highest palm-up alignment that was held continuously for `hold_ms` (the minimum
 /// within the best window). Windows must be covered by observations; unknown samples break
 /// a window (unknown is not "held").
 pub fn sustained_palm_up(take: &Take, hold_ms: f64) -> (Option<f64>, usize, usize) {
+    sustained_palm_up_of(&crate::ranges::observed(take), hold_ms)
+}
+
+pub fn sustained_palm_up_of(samples: &[&HandSample], hold_ms: f64) -> (Option<f64>, usize, usize) {
     let mut seq: Vec<(f64, Option<f64>)> = Vec::new();
-    for i in &take.inputs {
-        if let EngineInput::Observed(s) = i {
-            let v = match PoseModel::feature(s, Feature::PalmUpAlignment).value {
-                Availability::Known(v) => Some(v as f64),
-                Availability::Unknown(_) => None,
-            };
-            seq.push((s.at().millis_f64(), v));
-        }
+    for s in samples {
+        let v = match PoseModel::feature(s, Feature::PalmUpAlignment).value {
+            Availability::Known(v) => Some(v as f64),
+            Availability::Unknown(_) => None,
+        };
+        seq.push((s.at().millis_f64(), v));
     }
     let known = seq.iter().filter(|x| x.1.is_some()).count();
     let mut best: Option<f64> = None;
@@ -118,22 +140,20 @@ pub fn fit_palm_up(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPoli
     let (mut pos, mut neg, mut unobservable) = (Vec::new(), Vec::new(), Vec::new());
     let mut assisted_pos = 0usize;
     for e in dataset.entries(Partition::Fit) {
-        let is_pos = match &e.intended {
-            IntendedClass::Gesture { gesture, .. } => gesture == "palm_up_hold",
-            IntendedClass::Negative { .. } => false,
-            IntendedClass::Exclude { .. } => continue,
-        };
         let take = load(&e.take_id)?;
-        let (v, known, unknown) = sustained_palm_up(&take, hold);
-        let s = TakeGapSummary { take_id: e.take_id.clone(), class: if is_pos { "positive" } else { "negative" }.into(), known_samples: known, unknown_samples: unknown, min_gap_m: None, max_gap_after_min_m: None, sustained_palm_up: v };
-        if v.is_none() {
-            unobservable.push(e.take_id.clone());
-            continue;
+        for (is_pos, id, samples) in segments(e, &take, "palm_up_hold") {
+            let (v, known, unknown) = sustained_palm_up_of(&samples, hold);
+            let s = TakeGapSummary { take_id: id.clone(), class: if is_pos { "positive" } else { "negative" }.into(), known_samples: known, unknown_samples: unknown, min_gap_m: None, max_gap_after_min_m: None, sustained_palm_up: v };
+            if v.is_none() {
+                // a too-short negative run cannot hold a palm-up at all: nothing to learn from it
+                if is_pos { unobservable.push(id) }
+                continue;
+            }
+            if is_pos && e.prompt.is_assisted() {
+                assisted_pos += 1;
+            }
+            if is_pos { pos.push(s) } else { neg.push(s) }
         }
-        if is_pos && e.prompt.is_assisted() {
-            assisted_pos += 1;
-        }
-        if is_pos { pos.push(s) } else { neg.push(s) }
     }
     let mut per_take: Vec<TakeGapSummary> = pos.iter().chain(neg.iter()).cloned().collect();
     per_take.sort_by(|a, b| a.take_id.cmp(&b.take_id));
@@ -211,21 +231,18 @@ pub fn fit_pinch(dataset: &FrozenDataset, baseline: &Profile, policy: &FitPolicy
     let mut unobservable = Vec::new();
     for e in dataset.entries(Partition::Fit) {
         let take = load(&e.take_id)?;
-        let (is_pos, class) = match &e.intended {
-            IntendedClass::Gesture { gesture, count } if gesture == "index_pinch" && *count >= 1 => (true, "positive"),
-            // takes intended for another gesture must not trigger a pinch either
-            IntendedClass::Negative { .. } | IntendedClass::Gesture { .. } => (false, "negative"),
-            IntendedClass::Exclude { .. } => continue,
-        };
-        let s = gap_summary(&take, class);
-        if s.min_gap_m.is_none() {
-            unobservable.push(e.take_id.clone());
-            continue;
+        // takes intended for another gesture (and time outside confirmed ranges) are negatives
+        for (is_pos, id, samples) in segments(e, &take, "index_pinch") {
+            let s = gap_summary_of(&id, if is_pos { "positive" } else { "negative" }, &samples);
+            if s.min_gap_m.is_none() {
+                unobservable.push(id);
+                continue;
+            }
+            if is_pos && e.prompt.is_assisted() {
+                assisted_pos += 1;
+            }
+            if is_pos { pos.push(s) } else { neg.push(s) }
         }
-        if is_pos && e.prompt.is_assisted() {
-            assisted_pos += 1;
-        }
-        if is_pos { pos.push(s) } else { neg.push(s) }
     }
     let mut per_take: Vec<TakeGapSummary> = pos.iter().chain(neg.iter()).cloned().collect();
     per_take.sort_by(|a, b| a.take_id.cmp(&b.take_id));

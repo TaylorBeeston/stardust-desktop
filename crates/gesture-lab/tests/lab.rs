@@ -573,3 +573,100 @@ fn changed_parameters_without_a_recipe_block_validation() {
     assert!(g.is_empty());
     assert_eq!(blocked, vec![ids::MAX_GAP_MS.to_string(), ids::OPEN_SPREAD_ENTER.to_string()]);
 }
+
+// ---------------- time-range labels ----------------
+use gesture_lab::ranges;
+
+#[test]
+fn suggested_ranges_are_typed_suggestions_until_a_person_confirms_and_trims_them() {
+    let dir = tmp("ranges");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch-x3");
+    s.suggest_ranges();
+    let p = s.pending_ranges().unwrap().clone();
+    assert_eq!(p.suggested.len(), 3, "{}", p.describe());
+    assert!(p.suggested.windows(2).all(|w| w[0].end_ns <= w[1].start_ns), "non-overlapping");
+    let id = take::list_takes(&dir).pop().unwrap();
+    let t = take::load_take(&dir, &id).unwrap();
+    // each range contains its pinch apex (gap ~9 mm)
+    for r in &p.suggested {
+        let min = ranges::observed(&t).into_iter().filter(|x| r.contains(x.at().0)).filter_map(|x| PoseModel::feature(x, Feature::IndexThumbGap).value.known()).fold(1.0f32, f32::min);
+        assert!(min < 0.011, "range without a pinch: {min}");
+    }
+    let a = dataset::latest_annotation(&dir, &id).unwrap();
+    assert!(matches!(a.origin, AnnotationOrigin::ModelSuggested { .. }));
+    let headers: Vec<_> = take::list_takes(&dir).iter().map(|i| take::load_take(&dir, i).unwrap()).map(|t| (t.header, t.seal.inputs_hash)).collect();
+    assert!(dataset::freeze(&dir, &headers).unwrap().manifest().entries.is_empty(), "suggestions never count");
+    // trim the first range start by +100 ms, then confirm
+    s.set_range_trim(true, 100.0);
+    s.confirm_labels();
+    let log = dataset::annotations(&dir, &id);
+    let last = log.last().unwrap();
+    assert!(matches!(last.origin, AnnotationOrigin::UserConfirmed { .. }));
+    assert_eq!(last.intervals[0].start_ns, p.suggested[0].start_ns + 100_000_000);
+    assert_eq!(last.intervals[1], p.suggested[1]);
+    assert_eq!(last.intended, IntendedClass::Gesture { gesture: "index_pinch".into(), count: 3 });
+    assert!(log.iter().any(|a| matches!(a.origin, AnnotationOrigin::ModelSuggested { .. })), "suggestion kept in history");
+    let total = t.seal.valid_observation_ms;
+    let outside = ranges::valid_ms_outside(&t, &last.intervals.iter().collect::<Vec<_>>());
+    assert!(outside > 0.0 && outside < total);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn heldout_basics(s: &mut CalibrationSession, f: &mut Feeder) {
+    f.take(s, TakeKind::HeldOutPinch, "pinch");
+    f.take(s, TakeKind::HeldOutNegative, "near-miss");
+}
+
+#[test]
+fn a_multi_episode_take_validates_by_ranges_with_latency() {
+    let dir = tmp("rangeval");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    heldout_basics(&mut s, &mut f);
+    s.confirm_labels();
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch-x3");
+    s.suggest_ranges();
+    s.confirm_labels();
+    s.validate();
+    let r = s.last_validation().unwrap().clone();
+    assert_eq!(r.verdict, Verdict::Passed, "{r:#?}");
+    let g = &r.per_gesture["index_pinch"];
+    assert_eq!((g.positive_takes, g.recalled, g.duplicate_completions, g.range_episodes), (4, 4, 0, 3));
+    assert_eq!(g.latency_ms.len(), 3);
+    assert!(g.latency_ms.iter().all(|l| (0.0..800.0).contains(l)), "{:?}", g.latency_ms);
+    assert!(r.notes.iter().any(|n| n.contains("onset latency")));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn without_ranges_the_same_take_counts_duplicates() {
+    let dir = tmp("noranges");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    heldout_basics(&mut s, &mut f);
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch-x3"); // take-level label says ONE pinch
+    s.confirm_labels();
+    s.validate();
+    let r = s.last_validation().unwrap();
+    assert!(matches!(&r.verdict, Verdict::Failed(v) if v.iter().any(|x| x.contains("duplicate"))), "{:?}", r.verdict);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fit_uses_range_segments_and_time_outside_them() {
+    let dir = tmp("rangefit");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitPinch, "pinch-x3");
+    s.suggest_ranges();
+    s.confirm_labels();
+    f.take(&mut s, TakeKind::FitNegative, "near-miss");
+    s.confirm_labels();
+    s.fit();
+    let Some(FitOutcome::Candidate { per_take, .. }) = s.last_fit() else { panic!("{:?}", s.last_fit()) };
+    assert_eq!(per_take.iter().filter(|p| p.take_id.contains("#range")).count(), 3);
+    assert!(per_take.iter().any(|p| p.take_id.contains("#outside") && p.class == "negative"));
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -140,6 +140,12 @@ pub struct GestureResult {
     pub negative_valid_ms: f64,
     pub reasons: Vec<String>,
     pub passed: bool,
+    /// completion time minus range start, for episodes labelled with time ranges (ms)
+    #[serde(default)]
+    pub latency_ms: Vec<f64>,
+    /// how many positives were time-range episodes rather than whole takes
+    #[serde(default)]
+    pub range_episodes: usize,
 }
 
 /// `required`: gestures whose parameters changed (must each pass on held-out data).
@@ -189,6 +195,42 @@ pub fn validate(
         }
         let events = replay::replay(&take, candidate)?;
         for g in required {
+            let ranges: Vec<&crate::dataset::IntervalLabel> = e.intervals.iter().filter(|r| &r.gesture == g).collect();
+            if !ranges.is_empty() {
+                // episodes = confirmed ranges; completions outside every range are false activations
+                let comps: Vec<u64> = events.iter().filter(|ev| &ev.gesture == g && ev.transition == "completed").map(|ev| ev.at_ns).collect();
+                let r = results.get_mut(g).unwrap();
+                let mut ok = true;
+                for range in &ranges {
+                    let inside: Vec<u64> = comps.iter().copied().filter(|t| range.contains(*t)).collect();
+                    r.positive_takes += 1;
+                    r.range_episodes += 1;
+                    match inside.first() {
+                        Some(first) => {
+                            r.recalled += 1;
+                            r.latency_ms.push((first - range.start_ns) as f64 / 1e6);
+                        }
+                        None => {
+                            r.missed += 1;
+                            ok = false;
+                        }
+                    }
+                    let d = (inside.len() as u32).saturating_sub(1);
+                    r.duplicate_completions += d;
+                    ok &= d == 0;
+                }
+                let outside = comps.iter().filter(|t| !ranges.iter().any(|x| x.contains(**t))).count() as u32;
+                let neg_ms = crate::ranges::valid_ms_outside(&take, &ranges);
+                if neg_ms > 0.0 {
+                    r.negative_takes += 1;
+                }
+                r.false_events += outside;
+                r.negative_valid_ms += neg_ms;
+                ok &= outside == 0;
+                let cancellations = events.iter().filter(|ev| &ev.gesture == g && ev.transition.starts_with("cancelled")).count() as u32;
+                per_take.push(TakeResult { take_id: e.take_id.clone(), gesture: g.clone(), class: format!("ranges x{}", ranges.len()), expected: ranges.len() as u32, completions: comps.len() as u32, cancellations, valid_observation_ms: take.seal.valid_observation_ms, ok });
+                continue;
+            }
             let completions = events.iter().filter(|ev| &ev.gesture == g && ev.transition == "completed").count() as u32;
             let cancellations = events.iter().filter(|ev| &ev.gesture == g && ev.transition.starts_with("cancelled")).count() as u32;
             let (class, expected) = match &e.intended {
@@ -232,6 +274,12 @@ pub fn validate(
         r.reasons = ins.iter().chain(f.iter()).cloned().collect();
         insufficient.extend(ins);
         fails.extend(f);
+        if !r.latency_ms.is_empty() {
+            let mut l = r.latency_ms.clone();
+            l.sort_by(|a, b| a.total_cmp(b));
+            let q = |p: f64| l[((l.len() - 1) as f64 * p).round() as usize];
+            notes.push(format!("{g}: onset latency from range start (human-trimmed, uncertain labels) median {:.0} ms, p95 {:.0} ms over {} episodes", q(0.5), q(0.95), l.len()));
+        }
         if r.negative_valid_ms > 0.0 {
             notes.push(format!("{g}: zero-event 95% upper bound (Poisson) ≈ {:.0}/hour over {:.1} s of negatives", 3.0 / (r.negative_valid_ms / 3.6e6), r.negative_valid_ms / 1e3));
         }

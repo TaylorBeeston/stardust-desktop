@@ -39,6 +39,23 @@ pub struct Annotation {
     pub origin: AnnotationOrigin,
     pub prompt: PromptCondition,
     pub reason: String,
+    /// Optional time ranges within the take. When present (and confirmed) they replace the
+    /// take-level count: each range is one intended episode, time outside is negative.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intervals: Vec<IntervalLabel>,
+}
+
+/// One intended episode, `[start_ns, end_ns)` in the take's own data time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntervalLabel {
+    pub start_ns: u64,
+    pub end_ns: u64,
+    pub gesture: String,
+}
+impl IntervalLabel {
+    pub fn contains(&self, t: u64) -> bool {
+        self.start_ns <= t && t < self.end_ns
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,8 +94,11 @@ pub fn latest_annotation(data: &Path, take: &str) -> Option<Annotation> {
     annotations(data, take).pop()
 }
 pub fn add_annotation(data: &Path, take: &str, intended: IntendedClass, origin: AnnotationOrigin, prompt: PromptCondition, reason: &str) -> std::io::Result<Annotation> {
+    add_annotation_with_intervals(data, take, intended, origin, prompt, reason, vec![])
+}
+pub fn add_annotation_with_intervals(data: &Path, take: &str, intended: IntendedClass, origin: AnnotationOrigin, prompt: PromptCondition, reason: &str, intervals: Vec<IntervalLabel>) -> std::io::Result<Annotation> {
     let rev = annotations(data, take).last().map(|a| a.revision + 1).unwrap_or(1);
-    let a = Annotation { take_id: take.into(), revision: rev, intended, origin, prompt, reason: reason.into() };
+    let a = Annotation { take_id: take.into(), revision: rev, intended, origin, prompt, reason: reason.into(), intervals };
     append(data, "annotations", take, rev, &a)?;
     Ok(a)
 }
@@ -102,6 +122,8 @@ pub struct ManifestEntry {
     pub annotation_revision: u32,
     pub intended: IntendedClass,
     pub prompt: PromptCondition,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intervals: Vec<IntervalLabel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,6 +185,7 @@ pub fn freeze(data: &Path, takes: &[(TakeHeader, String)]) -> Result<FrozenDatas
             annotation_revision: ann.revision,
             intended: ann.intended,
             prompt: ann.prompt,
+            intervals: ann.intervals,
         });
     }
     for (root, parts) in by_root {
