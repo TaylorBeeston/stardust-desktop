@@ -126,6 +126,23 @@ Behaviour is unchanged: completions are identical (104 / 208).
   - three concrete questions.
 - Every claim carries a Measured / Inferred / Guess label. Nothing was sent or posted.
 
+### 9. Headset session checklist
+- `docs/gesture-lab/HEADSET-SESSION.md`: a 20–30 minute plan, written for Taylor in the headset. It runs from the worktree's private build against the live instance and uses a **dedicated** data dir, so activation reaches only the lab and demo started with it.
+- Blocks:
+  - setup;
+  - comfort and legibility;
+  - pinch fit/validate/activate with own hands;
+  - ghost readability, usefulness and held-out vanishing;
+  - palm-up across head postures (the key test of the stage reference);
+  - time ranges with real pinches;
+  - observe-only with the real hand method (scope line, far pinches, pinches during a capture, side effects on other apps, privacy feel);
+  - wrap-up with `inspect` / `replay` and keeping the data dir.
+- It ends with what each block decides, and suggests turning a few consented real takes into a regression fixture.
+- The command lines were checked against this build. The replay line format and the `STARDUST_INSTANCE` requirement were Measured; the live instance name `stardust-0` is a default to check.
+
+### Milestone 4 commits
+`d76899f` (1) · `a372bda` (2) · `f835f04` (3) · `79bfefd` (4) · `afca8e0` (5) · `5a3f96e` (6) · `de61dc9` (7) · `05acc6a` (8) · item 9 and these notes in the final commit. All local; nothing pushed, installed or restarted.
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.
