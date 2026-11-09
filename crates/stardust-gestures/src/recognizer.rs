@@ -1,0 +1,182 @@
+//! Recognition for any client: a molecules-style action you feed routed snapshots each frame.
+//!
+//! * [`RecognizerCore`] is renderer-free: shared-profile hot reload, source compatibility and
+//!   the kernel [`Engine`]. It takes `EngineInput`s and is what the tests exercise.
+//! * [`GestureRecognizer`] adds the SUIS adapter, so a plain molecules `InputQueue` client
+//!   adopts gestures with `recognizer.update(queue.input().iter(), info.predicted_display_time)`.
+
+use crate::adapter::SuisAdapter;
+use crate::profile::{compatibility, ActiveRevision, Compatibility, ProfileStatus, SharedProfile, SharedUpdate, SourceFingerprint};
+use hand_gestures::{Engine, EngineInput, GestureEvent, Profile, RecognitionFrame, SampleTime};
+use stardust_xr_fusion::{suis::InputMethod, types::Timestamp};
+use stardust_xr_molecules::input_action::InputSnapshot;
+use std::path::PathBuf;
+use std::time::Instant;
+
+pub struct RecognizerCore {
+    engine: Engine,
+    shared: SharedProfile,
+    status: ProfileStatus,
+    active: Option<ActiveRevision>,
+    observed: Option<SourceFingerprint>,
+    last_at: SampleTime,
+    status_changed: bool,
+    pub rejected_inputs: u64,
+}
+
+impl RecognizerCore {
+    pub fn new(profile_dir: PathBuf) -> Self {
+        RecognizerCore {
+            engine: Engine::new(Profile::starter()),
+            shared: SharedProfile::new(profile_dir),
+            status: ProfileStatus::Starter { reason: "nothing activated".into() },
+            active: None,
+            observed: None,
+            last_at: SampleTime(0),
+            status_changed: true,
+            rejected_inputs: 0,
+        }
+    }
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+    pub fn profile(&self) -> &Profile {
+        self.engine.profile()
+    }
+    pub fn status(&self) -> &ProfileStatus {
+        &self.status
+    }
+    pub fn shared_mut(&mut self) -> &mut SharedProfile {
+        &mut self.shared
+    }
+    /// Status if it changed since the last call.
+    pub fn take_status_change(&mut self) -> Option<ProfileStatus> {
+        std::mem::take(&mut self.status_changed).then(|| self.status.clone())
+    }
+
+    /// Rate-limited check of the shared ACTIVE file; applies changes. Returns cancellations.
+    pub fn poll_shared(&mut self, now: Instant) -> Vec<GestureEvent> {
+        match self.shared.poll(now) {
+            Some(u) => self.apply(u),
+            None => vec![],
+        }
+    }
+
+    pub fn apply(&mut self, update: SharedUpdate) -> Vec<GestureEvent> {
+        match update {
+            SharedUpdate::Starter => self.active = None,
+            SharedUpdate::Activated(a) => self.active = Some(a),
+            SharedUpdate::Unusable(reason) => {
+                self.set_status(ProfileStatus::Error { reason, keeping: self.status.short() });
+                return vec![];
+            }
+        }
+        self.reevaluate()
+    }
+
+    /// What the consumer observes about its source (from the adapter).
+    pub fn set_observed(&mut self, fp: SourceFingerprint) -> Vec<GestureEvent> {
+        if self.observed.as_ref() == Some(&fp) {
+            return vec![];
+        }
+        self.observed = Some(fp);
+        self.reevaluate()
+    }
+
+    fn set_status(&mut self, s: ProfileStatus) {
+        if s != self.status {
+            self.status = s;
+            self.status_changed = true;
+        }
+    }
+
+    fn reevaluate(&mut self) -> Vec<GestureEvent> {
+        let (target, status) = match &self.active {
+            None => (Profile::starter(), ProfileStatus::Starter { reason: "nothing activated".into() }),
+            Some(a) => {
+                let rev = a.record.revision;
+                match self.observed.as_ref().map(|o| compatibility(&a.record.source_requirements, o)) {
+                    None => (a.profile.clone(), ProfileStatus::Active { revision: rev, definition_hash: a.record.definition_hash.clone(), note: Some("source not observed yet".into()) }),
+                    Some(Compatibility::Exact) => (a.profile.clone(), ProfileStatus::Active { revision: rev, definition_hash: a.record.definition_hash.clone(), note: None }),
+                    Some(Compatibility::SameSemantics(d)) => (
+                        a.profile.clone(),
+                        ProfileStatus::Active { revision: rev, definition_hash: a.record.definition_hash.clone(), note: (!d.is_empty()).then(|| format!("differs only in {}", d.join(", "))) },
+                    ),
+                    Some(Compatibility::Unsupported(d)) => (Profile::starter(), ProfileStatus::Incompatible { revision: rev, reason: format!("validated for a different source: {}", d.join(", ")) }),
+                }
+            }
+        };
+        self.set_status(status);
+        let cur = self.engine.profile();
+        if cur.definition_hash() == target.definition_hash() && cur.revision() == target.revision() {
+            return vec![];
+        }
+        // Cancels active instances, bumps the epoch, awaits valid neutral under the new profile.
+        match self.engine.replace_profile(target, self.last_at) {
+            Ok(f) => f.gestures,
+            Err(_) => vec![],
+        }
+    }
+
+    pub fn push(&mut self, inputs: &[EngineInput]) -> Vec<RecognitionFrame> {
+        let mut out = Vec::new();
+        for i in inputs {
+            let at = match i {
+                EngineInput::Observed(s) => s.at(),
+                EngineInput::Missing { at, .. } | EngineInput::Tick(at) | EngineInput::Discontinuity { at, .. } => *at,
+            };
+            match self.engine.push(i.clone()) {
+                Ok(f) => {
+                    self.last_at = self.last_at.max(at);
+                    out.push(f);
+                }
+                Err(_) => self.rejected_inputs += 1,
+            }
+        }
+        out
+    }
+}
+
+/// Output of one [`GestureRecognizer::update`].
+#[derive(Debug, Default)]
+pub struct RecognizerUpdate {
+    pub inputs: Vec<EngineInput>,
+    pub frames: Vec<RecognitionFrame>,
+    /// Every gesture transition this frame, including cancellations from profile reloads.
+    pub events: Vec<GestureEvent>,
+    pub status: Option<ProfileStatus>,
+}
+
+/// Adapter + core. One per consumer; never captures, never acts.
+pub struct GestureRecognizer {
+    adapter: SuisAdapter,
+    core: RecognizerCore,
+}
+impl GestureRecognizer {
+    /// Reads the shared profile from [`crate::profile::profile_dir`].
+    pub fn new() -> Self {
+        Self::with_profile_dir(crate::profile::profile_dir())
+    }
+    pub fn with_profile_dir(dir: PathBuf) -> Self {
+        GestureRecognizer { adapter: SuisAdapter::new(), core: RecognizerCore::new(dir) }
+    }
+    pub fn core(&self) -> &RecognizerCore {
+        &self.core
+    }
+    pub fn adapter(&self) -> &SuisAdapter {
+        &self.adapter
+    }
+    pub fn update<'a>(&mut self, snaps: impl Iterator<Item = (&'a InputMethod, &'a InputSnapshot)>, frame_time: Timestamp) -> RecognizerUpdate {
+        let mut events = self.core.poll_shared(Instant::now());
+        let inputs = self.adapter.frame(snaps, frame_time);
+        events.extend(self.core.set_observed(self.adapter.observed_fingerprint()));
+        let frames = self.core.push(&inputs);
+        events.extend(frames.iter().flat_map(|f| f.gestures.iter().cloned()));
+        RecognizerUpdate { inputs, frames, events, status: self.core.take_status_change() }
+    }
+}
+impl Default for GestureRecognizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}

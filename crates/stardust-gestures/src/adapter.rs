@@ -1,4 +1,4 @@
-//! Private SUIS adapter: turns routed `InputSnapshot`s into source-neutral `EngineInput`s.
+//! SUIS adapter: turns routed `InputSnapshot`s into source-neutral `EngineInput`s.
 //!
 //! Measured limits (molecules/fusion 0.53): the lab only sees hands routed to its own field
 //! (no global feed); SUIS publishes no per-joint validity or tracking quality; the snapshot
@@ -11,7 +11,13 @@ use stardust_xr_fusion::types::Timestamp;
 use stardust_xr_molecules::input_action::InputSnapshot;
 use std::collections::{BTreeSet, HashMap};
 
+use crate::profile::{Metadata, SourceFingerprint};
+
 pub const FAMILY: &str = "suis-hand-via-inputqueue";
+pub const JOINT_SCHEMA: &str = "suis-0.53-hand (26 joints, no validity flags)";
+pub const COORDINATES: &str = "consumer handler space, metres, +Y assumed up";
+pub const TIME_SEMANTICS: &str = "input-method declared Timestamp (acquisition unknown)";
+pub const ADAPTER_BUILD: &str = concat!("stardust-gestures ", env!("CARGO_PKG_VERSION"));
 pub const METRIC_SEMANTICS: &str = "SUIS 0.53 joints (no per-joint validity); datamap pinch_strength/grab_strength only if published";
 
 pub struct SuisAdapter {
@@ -39,7 +45,30 @@ fn native(datamap: &HashMap<String, DatamapData>, key: &str) -> Availability<f32
     }
 }
 
+impl Default for SuisAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SuisAdapter {
+    /// What this adapter can say about its source right now.
+    pub fn observed_fingerprint(&self) -> SourceFingerprint {
+        SourceFingerprint {
+            source_family: FAMILY.into(),
+            declared_source: self.declared.as_ref().map(|d| Metadata::Reported(d.clone())).unwrap_or(Metadata::Unavailable),
+            hardware_model: Metadata::Unavailable,
+            tracker_runtime: Metadata::Unavailable,
+            firmware: Metadata::Unavailable,
+            adapter_build: ADAPTER_BUILD.into(),
+            joint_schema: JOINT_SCHEMA.into(),
+            metric_semantics: vec![METRIC_SEMANTICS.into()],
+            coordinate_convention: COORDINATES.into(),
+            time_semantics: TIME_SEMANTICS.into(),
+            mount_alignment: Metadata::Unavailable,
+        }
+    }
+
     pub fn new() -> Self {
         SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0, declared: None }
     }

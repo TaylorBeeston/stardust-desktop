@@ -1,7 +1,8 @@
 //! ProfileStore: the ONLY writer of accepted profiles. Revisions are immutable files
 //! (create_new); HEAD moves by atomic rename under a compare-and-swap revision check.
-//! Undo = a new revision restoring an older one's values. Activation is a separate record
-//! and never happens as a side effect of commit.
+//! Undo = a new revision restoring an older one's values. Activation (the shared `ACTIVE`
+//! record every stardust-gestures consumer hot-reloads) is separate and never a side effect
+//! of commit. Record types and paths are defined once, in `stardust_gestures::profile`.
 
 use crate::hash::content_hash;
 use crate::take::SourceFingerprint;
@@ -13,42 +14,11 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const PROFILE_SCHEMA: &str = "gesture-lab-profile-revision-v1";
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RevisionKind {
-    AcceptedCandidate { validation_report_hash: String, manifest_hash: String },
-    Restore { restored_from: u64 },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RevisionRecord {
-    pub schema: String,
-    pub user_key: String,
-    pub revision: u64,
-    pub parent: Option<u64>,
-    pub kind: RevisionKind,
-    pub created_unix_ms: u64,
-    pub values: BTreeMap<String, f64>,
-    pub definition_hash: String,
-    pub feature_version: String,
-    pub engine_version: String,
-    /// Source this revision was validated for; other sources need revalidation.
-    pub source_requirements: SourceFingerprint,
-}
+pub use stardust_gestures::profile::{Activation, RevisionKind, RevisionRecord, ACTIVATION_SCHEMA, PROFILE_SCHEMA};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Head {
     revision: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Activation {
-    pub revision: u64,
-    pub definition_hash: String,
-    pub activated_unix_ms: u64,
-    pub scope: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -98,7 +68,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 
 impl ProfileStore {
     pub fn open(data: &Path, user: &str) -> Result<Self, StoreError> {
-        let root = data.join("profiles").join(user);
+        let root = stardust_gestures::profile::profile_dir_in(data, user);
         fs::create_dir_all(root.join("revisions")).map_err(io)?;
         Ok(ProfileStore { root, user: user.into() })
     }
@@ -207,7 +177,7 @@ impl ProfileStore {
     /// Explicit, separate activation record (scope: which consumer opted in).
     pub fn activate(&self, revision: u64, scope: &str) -> Result<Activation, StoreError> {
         let r = self.revision(revision)?;
-        let a = Activation { revision, definition_hash: r.definition_hash, activated_unix_ms: now_ms(), scope: scope.into() };
+        let a = Activation { schema: ACTIVATION_SCHEMA.into(), revision, definition_hash: r.definition_hash, activated_unix_ms: now_ms(), scope: scope.into() };
         write_atomic(&self.root.join("ACTIVE"), serde_json::to_string_pretty(&a).map_err(io)?.as_bytes())?;
         Ok(a)
     }

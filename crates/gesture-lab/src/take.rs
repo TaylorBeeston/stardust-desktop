@@ -12,31 +12,8 @@ use std::path::{Path, PathBuf};
 
 pub const TAKE_SCHEMA: &str = "gesture-lab-take-v1";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum Metadata {
-    Reported(String),
-    Unavailable,
-    NotApplicable,
-}
-
-/// What we can say about the source. Unknown stays unknown.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceFingerprint {
-    pub source_family: String,
-    /// What the input method itself declared (datamap `source`), Unavailable if nothing.
-    /// A SYNTHETIC simulator declares itself here, so its data can never pass as a real hand.
-    pub declared_source: Metadata,
-    pub hardware_model: Metadata,
-    pub tracker_runtime: Metadata,
-    pub firmware: Metadata,
-    pub adapter_build: String,
-    pub joint_schema: String,
-    pub metric_semantics: Vec<String>,
-    pub coordinate_convention: String,
-    pub time_semantics: String,
-    pub mount_alignment: Metadata,
-}
+/// Source identity types are shared with every consumer (one definition, in the add-on).
+pub use stardust_gestures::profile::{Metadata, SourceFingerprint};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

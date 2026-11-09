@@ -21,6 +21,7 @@ path = "src/bin/sim_hands.rs"
 
 [dependencies]
 stardust-desktop-hand-gestures = { path = "../hand-gestures" }
+stardust-gestures = { path = "../stardust-gestures" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 glam = { version = "0.33.7", features = ["mint"] }

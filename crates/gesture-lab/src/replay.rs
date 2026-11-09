@@ -3,13 +3,12 @@
 
 use crate::codec::{self, EventDto};
 use crate::take::Take;
-use hand_gestures::{Engine, ParameterId, Profile};
+use hand_gestures::{Engine, Profile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub fn profile_of(values: &BTreeMap<String, f64>, revision: u64) -> Result<Profile, String> {
-    let typed: BTreeMap<ParameterId, f64> = values.iter().map(|(k, v)| (ParameterId(k.clone()), *v)).collect();
-    Profile::from_values(revision, &typed).map_err(|e| e.to_string())
+    stardust_gestures::profile::rebuild(values, revision)
 }
 
 pub fn replay(take: &Take, profile: &Profile) -> Result<Vec<EventDto>, String> {

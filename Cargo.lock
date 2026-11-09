@@ -1289,6 +1289,7 @@ dependencies = [
  "serde",
  "serde_json",
  "stardust-desktop-hand-gestures",
+ "stardust-gestures",
  "stardust-xr-asteroids",
  "stardust-xr-fusion",
  "stardust-xr-molecules",
@@ -3213,6 +3214,25 @@ name = "stardust-desktop-hand-gestures"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "stardust-gestures"
+version = "0.1.0"
+dependencies = [
+ "derive-where",
+ "glam",
+ "gluon-ipc",
+ "mint",
+ "serde",
+ "serde_json",
+ "stardust-desktop-hand-gestures",
+ "stardust-xr-asteroids",
+ "stardust-xr-fusion",
+ "stardust-xr-molecules",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,10 +1,10 @@
 //! CalibrationSession: sole owner of takes-in-progress, labels, splits, draft lifecycle,
 //! fit/validation results and the lab preview engine. The UI is a command/view shell.
 //!
-//! Two engines, both lab-local and with NO action sink:
-//! * the take engine: fresh per take with the draft profile; its events are logged next to
-//!   the take for replay equality;
-//! * the preview engine: continuous display of the explicitly *activated* profile.
+//! The take engine (fresh per take, draft profile, NO action sink) is session-owned; its events
+//! are logged next to the take for replay equality. Live preview is NOT here: the lab UI uses
+//! the stardust-gestures add-on recognizer, which reads the shared ACTIVE profile from disk
+//! exactly like every other consumer. Activation only writes that shared record.
 
 use crate::dataset::{self, AnnotationOrigin, IntendedClass};
 use crate::fit::{self, FitOutcome, FitPolicy};
@@ -13,7 +13,7 @@ use crate::replay;
 use crate::store::{CommitRequest, ProfileStore};
 use crate::take::{self, Consent, Partition, PromptCondition, SourceFingerprint, Take, TakeHeader, TakeIntent, TakeWriter};
 use crate::validate::{self, AcceptancePolicy, ValidatedCandidate, ValidationReport, Verdict};
-use hand_gestures::{Engine, EngineInput, ENGINE_VERSION, FEATURE_ALGORITHM_VERSION, GestureEvent, ParameterId, Profile, RecognitionFrame, SampleTime};
+use hand_gestures::{Engine, EngineInput, ENGINE_VERSION, FEATURE_ALGORITHM_VERSION, ParameterId, Profile};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -61,13 +61,11 @@ pub struct CalibrationSession {
     store: ProfileStore,
     draft: BTreeMap<String, f64>,
     draft_problem: Option<String>,
-    preview: Engine,
     recording: Option<Recording>,
     take_seq: u32,
     last_fit: Option<FitOutcome>,
     last_validation: Option<(ValidationReport, Option<ValidatedCandidate>)>,
     pub messages: Vec<String>,
-    preview_events: Vec<GestureEvent>,
     /// Review rows are derived from disk; rebuilt only after take/label/split changes.
     review_cache: std::cell::RefCell<Option<Vec<String>>>,
 }
@@ -80,10 +78,6 @@ impl CalibrationSession {
     pub fn open(data: &Path, user: &str, session_id: &str, source: SourceFingerprint) -> Result<Self, String> {
         let store = ProfileStore::open(data, user).map_err(|e| e.to_string())?;
         let (head, head_rev) = store.load_head_profile().map_err(|e| e.to_string())?;
-        let active = match store.active() {
-            Some(a) => store.revision(a.revision).ok().and_then(|r| replay::profile_of(&r.values, a.revision).ok()).unwrap_or_else(|| head.clone()),
-            None => Profile::starter(),
-        };
         let draft = store.load_draft().unwrap_or_else(|| values_of(&head));
         let take_seq = take::list_takes(data).len() as u32;
         let mut s = CalibrationSession {
@@ -94,20 +88,17 @@ impl CalibrationSession {
             store,
             draft,
             draft_problem: None,
-            preview: Engine::new(active),
             recording: None,
             take_seq,
             last_fit: None,
             last_validation: None,
             messages: Vec::new(),
-            preview_events: Vec::new(),
             review_cache: std::cell::RefCell::new(None),
         };
         s.revalidate_draft();
-        let preview = (s.preview.profile().revision(), s.preview.profile().definition_hash().to_string());
         let draft_hash = s.draft_profile().map(|p| p.definition_hash().to_string());
         let active = s.store.active().map(|a| a.revision);
-        s.log("session_open", json!({"head": head_rev, "head_hash": head.definition_hash(), "active": active, "preview_revision": preview.0, "preview_hash": preview.1, "draft_hash": draft_hash, "data_dir": data, "takes": take_seq}));
+        s.log("session_open", json!({"head": head_rev, "head_hash": head.definition_hash(), "active": active, "draft_hash": draft_hash, "data_dir": data, "takes": take_seq}));
         Ok(s)
     }
 
@@ -128,9 +119,6 @@ impl CalibrationSession {
     pub fn store(&self) -> &ProfileStore {
         &self.store
     }
-    pub fn preview_profile(&self) -> &Profile {
-        self.preview.profile()
-    }
     pub fn draft_values(&self) -> &BTreeMap<String, f64> {
         &self.draft
     }
@@ -149,48 +137,28 @@ impl CalibrationSession {
     pub fn last_validation(&self) -> Option<&ValidationReport> {
         self.last_validation.as_ref().map(|(r, _)| r)
     }
-    pub fn preview_events(&self) -> &[GestureEvent] {
-        &self.preview_events
-    }
 
     fn revalidate_draft(&mut self) {
         self.draft_problem = replay::profile_of(&self.draft, 0).err();
     }
 
-    /// Feed one adapter batch. Invalid inputs are rejected by the engines and counted.
-    pub fn ingest(&mut self, inputs: &[EngineInput]) -> Vec<RecognitionFrame> {
-        let mut frames = Vec::new();
+    /// Feed one adapter batch to the take being recorded (if any).
+    pub fn ingest(&mut self, inputs: &[EngineInput]) {
+        let Some(rec) = &mut self.recording else { return };
         for i in inputs {
-            if let Some(rec) = &mut self.recording {
-                match rec.engine.push(i.clone()) {
-                    Ok(f) => {
-                        rec.completions += f.gestures.iter().filter(|e| e.gesture_name == "index_pinch" && e.transition == hand_gestures::GestureTransition::Completed).count() as u32;
-                        // exact duplicates changed nothing in the engine; don't record them
-                        if !f.duplicate {
-                            if let Err(e) = rec.writer.push(i, &f.gestures) {
-                                tracing::warn!("take write failed: {e}");
-                            }
+            match rec.engine.push(i.clone()) {
+                Ok(f) => {
+                    rec.completions += f.gestures.iter().filter(|e| e.gesture_name == "index_pinch" && e.transition == hand_gestures::GestureTransition::Completed).count() as u32;
+                    // exact duplicates changed nothing in the engine; don't record them
+                    if !f.duplicate {
+                        if let Err(e) = rec.writer.push(i, &f.gestures) {
+                            tracing::warn!("take write failed: {e}");
                         }
                     }
-                    Err(e) => tracing::debug!("take engine rejected input: {e}"),
                 }
-            }
-            match self.preview.push(i.clone()) {
-                Ok(f) => {
-                    for e in &f.gestures {
-                        tracing::info!(target: "gesture_lab", "LAB_EVENT {}", json!({"event": "preview_gesture", "detail": {"gesture": e.gesture_name, "transition": crate::codec::transition_name(e.transition), "epoch": e.recognition_epoch.0, "profile_revision": e.profile_revision, "definition_hash": e.definition_hash, "instance": e.instance}}));
-                    }
-                    self.preview_events.extend(f.gestures.iter().cloned());
-                    if self.preview_events.len() > 64 {
-                        let n = self.preview_events.len() - 64;
-                        self.preview_events.drain(0..n);
-                    }
-                    frames.push(f);
-                }
-                Err(e) => tracing::debug!("preview rejected input: {e}"),
+                Err(e) => tracing::debug!("take engine rejected input: {e}"),
             }
         }
-        frames
     }
 
     pub fn begin_take(&mut self, kind: TakeKind) {
@@ -481,20 +449,19 @@ impl CalibrationSession {
         }
     }
 
-    /// Separate, deliberate activation in the lab preview only. Cancels, bumps the epoch and
-    /// waits for valid neutral; already-held poses do not fire.
-    pub fn activate_head(&mut self, at: SampleTime) {
-        let Ok((p, rev)) = self.store.load_head_profile() else { return };
+    /// Separate, deliberate activation: writes the shared ACTIVE record. Every
+    /// stardust-gestures consumer on this machine (the lab preview included) hot-reloads it,
+    /// cancels in-flight gestures and waits for a valid release before firing again.
+    pub fn activate_head(&mut self) {
+        let Ok(rev) = self.store.head() else { return };
         if rev == 0 {
             self.say("no committed revision to activate");
             return;
         }
-        match self.preview.replace_profile(p, at) {
-            Ok(f) => {
-                self.preview_events.extend(f.gestures);
-                let _ = self.store.activate(rev, "gesture-lab-preview");
-                self.say(format!("activated revision {rev} in lab preview (awaiting neutral)"));
-                self.log("activate", json!({"revision": rev, "epoch": self.preview.recognition_epoch().0}));
+        match self.store.activate(rev, "machine-wide: every stardust-gestures consumer") {
+            Ok(a) => {
+                self.say(format!("activated revision {rev} for ALL gesture consumers on this machine (they reload and await neutral)"));
+                self.log("activate", json!({"revision": rev, "definition_hash": a.definition_hash}));
             }
             Err(e) => self.say(format!("activation refused: {e}")),
         }

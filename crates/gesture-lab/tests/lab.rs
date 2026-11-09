@@ -299,7 +299,7 @@ fn store_compare_and_swap_rejects_stale_writer() {
 }
 
 #[test]
-fn activation_during_a_held_pinch_does_not_fire_until_fresh_release() {
+fn activation_writes_the_shared_record_every_consumer_hot_reloads() {
     let dir = tmp("activate");
     let mut s = session(&dir);
     let mut f = Feeder { t: 0.0, obs: 0 };
@@ -307,25 +307,34 @@ fn activation_during_a_held_pinch_does_not_fire_until_fresh_release() {
     s.confirm_labels();
     s.validate();
     s.commit();
-    // hold a pinch, activate mid-hold
+    // an independent consumer (the add-on core, as any app uses it) holding a pinch
+    let pdir = stardust_gestures::profile::profile_dir_in(&dir, "taylor-local");
+    let mut c = stardust_gestures::RecognizerCore::new(pdir);
+    c.set_observed(fingerprint());
     let hold = synthetic::PoseParams { pinch_gap_m: 0.009, ..synthetic::PoseParams::RELAXED };
-    for _ in 0..20 {
-        f.obs += 1;
-        s.ingest(&[EngineInput::Observed(synthetic::sample(TRACK, Side::Right, f.obs, f.t, SpaceEpoch(1), hold))]);
-        f.t += 10.0;
-    }
-    let before = s.preview_events().len();
-    s.activate_head(SampleTime((f.t * 1e6) as u64));
-    assert!(s.store().active().is_some());
-    let after_activate: Vec<_> = s.preview_events()[before..].iter().map(|e| e.transition).collect();
-    assert_eq!(after_activate, vec![GestureTransition::Cancelled(Cancellation::ProfileChanged)]);
-    let mark = s.preview_events().len();
-    for _ in 0..30 {
-        f.t += 10.0;
-        f.obs += 1;
-        s.ingest(&[EngineInput::Observed(synthetic::sample(TRACK, Side::Right, f.obs, f.t, SpaceEpoch(1), hold))]);
-    }
-    assert_eq!(s.preview_events().len(), mark, "still held: no Started under the new profile");
+    let (mut t, mut n) = (0.0, 0u64);
+    let mut run = |c: &mut stardust_gestures::RecognizerCore, ms: f64, p| {
+        let mut ev = vec![];
+        let end = t + ms;
+        while t < end {
+            n += 1;
+            for fr in c.push(&[EngineInput::Observed(synthetic::sample(TRACK, Side::Right, n, t, SpaceEpoch(1), p))]) {
+                ev.extend(fr.gestures);
+            }
+            t += 10.0;
+        }
+        ev
+    };
+    run(&mut c, 200.0, synthetic::PoseParams::RELAXED);
+    assert_eq!(run(&mut c, 100.0, hold).iter().filter(|e| e.transition == GestureTransition::Completed).count(), 1);
+    assert!(c.shared_mut().check().map(|u| c.apply(u)).unwrap_or_default().is_empty(), "commit alone activates nothing");
+    s.activate_head();
+    assert_eq!(s.store().active().unwrap().revision, 1);
+    let u = c.shared_mut().check().expect("ACTIVE changed");
+    let cancelled = c.apply(u);
+    assert_eq!(cancelled.iter().map(|e| e.transition).collect::<Vec<_>>(), vec![GestureTransition::Cancelled(Cancellation::ProfileChanged)]);
+    assert!(matches!(c.status(), stardust_gestures::ProfileStatus::Active { revision: 1, note: None, .. }), "{:?}", c.status());
+    assert!(run(&mut c, 300.0, hold).is_empty(), "still held: no Started under the new profile");
     std::fs::remove_dir_all(&dir).ok();
 }
 

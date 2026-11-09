@@ -15,15 +15,8 @@ pub mod store;
 pub mod take;
 pub mod validate;
 
-pub const APP_ID: &str = "io.github.TaylorBeeston.GestureLab";
+pub const APP_ID: &str = stardust_gestures::profile::APP_DATA_ID;
 
 /// Data root: `GESTURE_LAB_DATA_DIR` if set, else `$XDG_DATA_HOME/<APP_ID>` (local only).
-pub fn data_dir() -> std::path::PathBuf {
-    if let Some(d) = std::env::var_os("GESTURE_LAB_DATA_DIR") {
-        return d.into();
-    }
-    let base = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| {
-        std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-    });
-    base.join(APP_ID)
-}
+/// Defined once in the add-on so the lab's writer and every consumer agree on the path.
+pub use stardust_gestures::profile::data_dir;
