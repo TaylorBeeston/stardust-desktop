@@ -6,6 +6,7 @@
 
 pub mod codec;
 pub mod dataset;
+pub mod demo;
 pub mod fit;
 pub mod guidance;
 pub mod hash;

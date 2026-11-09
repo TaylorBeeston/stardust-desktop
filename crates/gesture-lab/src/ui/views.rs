@@ -1849,6 +1849,14 @@ pub fn live_hand(pts: &[[f32; 3]], tip_glow: f32, pinch: bool) -> Vec<Line> {
     out
 }
 
+/// The demo hand: the same ice silhouette as the line-up ghost but brighter, since it is a
+/// recording to watch rather than a shape to fill.
+pub fn demo_hand(g: &[[f32; 3]], now: f32) -> Vec<Line> {
+    ghost(g, None, 1.35, now).0
+}
+/// The demo hand's palm sits this far left of the stage centre (inside the 11.5 cm dome).
+pub const DEMO_DX: f32 = -0.075;
+
 /// The ghost: a soft, breathing ice silhouette pinned in the stage. Each ghost joint warms
 /// from ice to amber as the matching live joint comes within ~1.5 cm; pull lines run from the
 /// live fingertips to the ghost's. Returns the lines and the alignment score (0..1).

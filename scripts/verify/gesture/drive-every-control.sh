@@ -16,10 +16,10 @@ E=$("$H" evidence)
 RUNDIR=$("$H" status | sed -n 's/^run=\([^ ]*\).*/\1/p')
 rc=0
 mark() { echo "MARK $1 $(grep -c '' "$RUNDIR/logs/lab.log")" >> "$E/marks.txt"; }
-P() { "$H" hand-press "$1" || rc=1; }
-take() { P "$1"; "$H" hands play "$2" || rc=1; P "Stop take"; }
+P() { "$H" hand-press "$1" || touch "$E/FAILED"; }
+take() { P "$1"; "$H" hands play "$2" || touch "$E/FAILED"; P "Stop take"; }
 {
-  "$H" doctor > "$E/doctor.txt" || rc=1
+  "$H" doctor > "$E/doctor.txt" || touch "$E/FAILED"
   "$H" shot before >/dev/null
   P "Inspector"; P "Inspector"
   P "Done"; P "Done: back"
@@ -37,11 +37,11 @@ take() { P "$1"; "$H" hands play "$2" || rc=1; P "Stop take"; }
   take "Teach: example" pinch; take "Teach: example" pinch; take "Teach: near-miss" near-miss
   take "Teach: example" pinch; take "Teach: example" pinch; take "Teach: near-miss" near-miss
   # too loose -> Save says a near-miss counted -> Make it stricter
-  mark pe;  "$H" hand-turn "Pinch enter" -540 || rc=1
+  mark pe;  "$H" hand-turn "Pinch enter" -720 || touch "$E/FAILED"
   mark pe2; P "Step: Save"; P "Save"; P "Fix: tighten"
   take "Teach: example" pinch; take "Teach: example" pinch; take "Teach: near-miss" near-miss
   # too strict -> Save says pinches were missed -> Make it looser
-  mark pe3; "$H" hand-turn "Pinch enter" 1080 || rc=1
+  mark pe3; "$H" hand-turn "Pinch enter" 1080 || touch "$E/FAILED"
   mark pe4; P "Step: Save"; P "Save"; P "Fix: loosen"
   P "Try: re-fit"
   take "Teach: example" pinch; take "Teach: example" pinch; take "Teach: near-miss" near-miss
@@ -52,10 +52,10 @@ take() { P "$1"; "$H" hands play "$2" || rc=1; P "Stop take"; }
   take "Rec held-out negative" near-miss
   P "Ghost guidance"; P "Ghost guidance"; P "Ghost guidance"
   # three pinches in one take, so there are several ranges to step through
-  P "Rec held-out pinch"; "$H" hands play pinch-x3 || rc=1; P "Stop take"
+  P "Rec held-out pinch"; "$H" hands play pinch-x3 || touch "$E/FAILED"; P "Stop take"
   P "Suggest ranges"
-  mark rs;  "$H" hand-turn "Range start" 36 || rc=1
-  mark re;  "$H" hand-turn "Range end" -36 || rc=1
+  mark rs;  "$H" hand-turn "Range start" 36 || touch "$E/FAILED"
+  mark re;  "$H" hand-turn "Range end" -36 || touch "$E/FAILED"
   mark nr;  P "Next range"
   P "Confirm labels"
   P "Fit"; P "Validate"; P "Commit"; P "Activate (all apps)"
@@ -63,12 +63,12 @@ take() { P "$1"; "$H" hands play "$2" || rc=1; P "Stop take"; }
   mark pa;  P "Target: palm-up"
   take "Rec fit palm-up" palm-up-hold
   take "Rec held-out palm-up" palm-up-hold
-  mark pu;  "$H" hand-turn "Palm-up enter" 72 || rc=1
-  mark ph;  "$H" hand-turn "Palm-up hold" 72 || rc=1
+  mark pu;  "$H" hand-turn "Palm-up enter" 72 || touch "$E/FAILED"
+  mark ph;  "$H" hand-turn "Palm-up hold" 72 || touch "$E/FAILED"
   mark oh;  P "Target: open hand"
   take "Rec fit open hand" open-hand
   take "Rec held-out open hand" open-hand
-  mark oe;  "$H" hand-turn "Open-hand enter" 72 || rc=1
+  mark oe;  "$H" hand-turn "Open-hand enter" 72 || touch "$E/FAILED"
   mark ex;  P "Export takes"
   P "Undo"; P "Exclude last"; P "Delete last take"
   "$H" shot after >/dev/null
@@ -77,6 +77,8 @@ take() { P "$1"; "$H" hands play "$2" || rc=1; P "Stop take"; }
   mark close; P "Done"; P "Close lab"
   mark end
 } 2>&1 | tee -a "$E/every-control.log"
+# a step inside the block failed (it runs in a subshell, so rc can't carry out of it)
+[[ -e "$E/FAILED" ]] && { echo "a drive step failed (see the log above)"; rc=1; }
 read -r LPID LST _ < "$RUNDIR/pids/lab"
 gone=0
 for _ in $(seq 1 50); do

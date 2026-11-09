@@ -205,6 +205,8 @@ struct Runtime {
     draft_last: Option<RecognitionFrame>,
     /// Try: how many times the draft recognised the target since entering Try
     try_hits: u32,
+    /// the demo ghost being played (its gesture) and since when, for the log and the loop
+    demo: Option<(String, f32)>,
     play: ui::play::Playground,
 }
 
@@ -959,6 +961,56 @@ fn build_frame(rt: &mut Runtime) -> Frame {
             stardust_xr_fusion::drawable::YAlign::Center,
         );
     }
+    // the demo ghost: a real recorded hand doing the target gesture, looping on the stage
+    // while you choose and teach (never while recording, and not on top of the line-up ghost)
+    let want_demo = matches!(rt.ui.step, Step::Pick | Step::Teach)
+        && rt.session.recording().is_none()
+        && !rt.ui.done_open
+        && !rt.session.ghost_visible();
+    let target = rt.session.target().to_string();
+    match (
+        &rt.demo,
+        want_demo
+            .then(|| gesture_lab::demo::clip(&target))
+            .flatten(),
+    ) {
+        (Some((g, _)), Some(_)) if *g == target => {}
+        (_, Some(_)) => {
+            tracing::info!(target: "gesture_lab", "UI_DEMO \"{target}\" on");
+            rt.demo = Some((target.clone(), rt.ui.now));
+        }
+        (Some((g, _)), None) => {
+            tracing::info!(target: "gesture_lab", "UI_DEMO \"{g}\" off");
+            rt.demo = None;
+        }
+        (None, None) => {}
+    }
+    if let Some((g, since)) = &rt.demo
+        && let Some(clip) = gesture_lab::demo::clip(g)
+    {
+        let tilt = Quat::from_rotation_z(lab_tilt_deg().to_radians()).inverse();
+        // on the left half of the stage, so your own hand (at its centre) stays clear of it
+        let anchor =
+            tilt * (Vec3::from(gesture_lab::STAGE_PALM) + Vec3::new(views::DEMO_DX, 0.0, 0.0));
+        let placed: Vec<[f32; 3]> = clip
+            .at(rt.ui.now - since)
+            .into_iter()
+            .map(|p| (anchor + tilt * Vec3::from(p)).to_array())
+            .collect();
+        hands.extend(views::demo_hand(&placed, rt.ui.now));
+        let at = Vec3::from(gesture_lab::STAGE_PALM) + Vec3::new(views::STAGE_R + 0.03, -0.03, 0.0);
+        let face = Quat::from_rotation_y(-(at.x).atan2(-at.z));
+        scene.text(
+            format!("demo.label.{g}"),
+            format!("watch: {}\n(a real recorded hand)", layout::target_noun(g)),
+            CAPTION,
+            ICE,
+            1.0,
+            Transform::from_translation_rotation(at.to_array(), face),
+            stardust_xr_fusion::drawable::XAlign::Left,
+            stardust_xr_fusion::drawable::YAlign::Center,
+        );
+    }
     let dials = dial_specs
         .into_iter()
         .map(|d| {
@@ -1429,6 +1481,7 @@ impl ClientState for Lab {
             source_generation: None,
             draft_last: None,
             try_hits: 0,
+            demo: None,
             play: ui::play::Playground::default(),
             ui: UiState {
                 step: Step::Pick,

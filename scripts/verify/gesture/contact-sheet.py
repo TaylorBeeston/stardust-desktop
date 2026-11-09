@@ -11,7 +11,10 @@ import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
-VIEWS = ["overview", "guided-step", "ghost-alignment", "fit-review", "validated", "activated", "inspector"]
+# rows: the union of the milestone-6 and milestone-7 hero views (a view a build lacks is an
+# empty, labelled cell)
+VIEWS = ["overview", "demo-ghost", "demo-open-hand", "guided-step", "teach-chips", "ghost-alignment",
+         "fit-review", "validated", "save-problem", "activated", "play", "done", "inspector"]
 CELL = (640, 360)
 PAD = 12
 HEAD = 30
