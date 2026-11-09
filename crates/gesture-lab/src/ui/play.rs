@@ -391,11 +391,10 @@ impl Playground {
                 (
                     "Palm up",
                     self.palm_ups,
-                    // in 0.5 s steps: text re-meshes on every change (a blank frame each time)
-                    format!(
-                        "hold the light up for 2 s ({:.1} s)",
-                        ((self.best_hold_ms / 500.0).floor() * 0.5).min(2.0)
-                    ),
+                    // fixed text: the light's own arc shows the progress. A changing label
+                    // re-meshes and blanks for a moment each time (Measured: blank in the
+                    // capture even at 0.5 s steps on a loaded host)
+                    "hold the light up for 2 s (watch its ring fill)".to_string(),
                     self.best_hold_ms >= HOLD_GOAL_MS,
                 ),
                 (
