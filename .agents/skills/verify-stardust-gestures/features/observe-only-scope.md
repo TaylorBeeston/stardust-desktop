@@ -7,7 +7,7 @@ A `Gesture` element that asks for global observation creates a large observer fi
 - `stock-app-local`: on a server/method that ignores the marker, the element stays app-local with the reason.
 - `honoured-global`: on the branch server, a pointer delivery to the element's own field lights up global observation.
 - `fed-during-capture`: the global observer keeps receiving the pointer while another handler (the capture pad) holds its capture.
-- `order-unaffected`: the capturing pad still receives `order 0` with observers present.
+- `order-unaffected`: recorded (the pad receives `order 0`), but NOT discriminating with the mouse pointer's ranking (a ranked enclosing field would sort after the pad anyway); the proof is the server test `observer_is_unranked_and_does_not_shift_ranked_order`.
 - `teardown`: a non-honouring client-side method (sim hand) reaching the global field tears it down for good.
 
 ## How to get to it (user POV)

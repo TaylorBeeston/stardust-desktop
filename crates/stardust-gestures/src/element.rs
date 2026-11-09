@@ -87,6 +87,9 @@ impl<State: ValidState> Gesture<State> {
         self
     }
     /// Ask for global observation where the server honours observe-only handlers.
+    ///
+    /// Privacy: this means the app may see every hand near the user, including while other
+    /// apps hold captures. Only request it when the app genuinely needs ambient gestures.
     pub fn global(mut self, on: bool) -> Self {
         self.global = on;
         self

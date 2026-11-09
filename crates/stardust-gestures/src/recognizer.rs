@@ -3,7 +3,7 @@
 //! * [`RecognizerCore`] is renderer-free: shared-profile hot reload, source compatibility and
 //!   the kernel [`Engine`]. It takes `EngineInput`s and is what the tests exercise.
 //! * [`GestureRecognizer`] adds the SUIS adapter, so a plain molecules `InputQueue` client
-//!   adopts gestures with `recognizer.update(queue.input().iter(), info.predicted_display_time)`.
+//!   adopts gestures with `recognizer.update_from_queue(&queue, info.predicted_display_time)`.
 
 use crate::adapter::SuisAdapter;
 use crate::profile::{compatibility, ActiveRevision, Compatibility, ProfileStatus, SharedProfile, SharedUpdate, SourceFingerprint};
@@ -166,6 +166,12 @@ impl GestureRecognizer {
     pub fn adapter(&self) -> &SuisAdapter {
         &self.adapter
     }
+    /// Feed a molecules `InputQueue` (call `queue.handle_events()` first, as usual).
+    pub fn update_from_queue(&mut self, queue: &stardust_xr_molecules::input_action::InputQueue, frame_time: Timestamp) -> RecognizerUpdate {
+        let snaps = queue.input();
+        self.update(snaps.iter().map(|(m, s)| (m, s.as_ref())), frame_time)
+    }
+    /// Feed any routed snapshots (e.g. from a [`crate::GestureObserver`]).
     pub fn update<'a>(&mut self, snaps: impl Iterator<Item = (&'a InputMethod, &'a InputSnapshot)>, frame_time: Timestamp) -> RecognizerUpdate {
         let mut events = self.core.poll_shared(Instant::now());
         let inputs = self.adapter.frame(snaps, frame_time);

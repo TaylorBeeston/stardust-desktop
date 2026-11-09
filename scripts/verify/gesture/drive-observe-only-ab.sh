@@ -66,7 +66,9 @@ checks = {"pad captured the pointer": cap_on is not None}
 if expect == "honoured":
     checks["global observation lit up (pointer delivered unranked)"] = went_global
     checks["observer kept receiving during the pad's capture"] = observer_fed_during_capture
-    checks["pad still ranked first (order 0) with observers present"] = any(p["order"] == 0 for p in pad_orders)
+    # recorded for consistency only: with the pointer's ranking a ranked enclosing field would
+    # also sort after the pad, so this does not discriminate (server test proves ranking)
+    checks["pad receives order 0 (consistency, non-discriminating)"] = any(p["order"] == 0 for p in pad_orders)
     checks["non-honouring sim hand tore the global field down"] = any((not s["global"]) and "does not honour" in s["text"] for s in after_global)
 else:
     checks["never went global"] = not went_global

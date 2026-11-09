@@ -7,7 +7,7 @@ An app adds hand gestures with one `Gesture` element; the element recognises wit
 - `element-callbacks`: `on_start`, `on_complete`, `on_end`, `on_cancel`, `on_scope`, `on_profile`, `on_frame`.
 - `starter-until-activated`: before any activation the element uses the starter profile.
 - `cross-process-reload`: the lab's `Activate (all apps)` writes ACTIVE; the separate demo process reloads it.
-- `source-gate`: a revision validated for another declared source is not used (starter, reported).
+- `source-gate`: a revision validated for another declared source is not used (starter, reported). Core-tested only (`incompatible_source_falls_back…`); not asserted in a renderer run.
 
 ## How to get to it (user POV)
 
@@ -20,7 +20,7 @@ Preconditions:
 
 - Fresh run; the demo logs `DEMO_EVENT profile {"status":"starter (nothing activated)"}`.
 
-- **Recognise under starter.** Run `lab-harness.sh hands play pinch`. Demo logs `gesture … "transition":"completed","revision":0`.
+- **Recognise under starter.** Run `lab-harness.sh hands play pinch`. Demo logs `gesture … "transition":"completed","revision":0` (not asserted by the journey; observed in demo logs).
 - **Activate machine-wide.** Commit a revision in the lab (see verify-gesture-lab), then `lab-harness.sh press "Activate (all apps)"`. Within ~0.5 s the demo logs `profile {"revision":N}` and the lab logs `profile_status` with the same revision.
 - **Recognise under the new revision.** Run `lab-harness.sh hands play rest` then `hands play pinch`. Demo logs `completed` with `"revision":N`.
 - **Proof.** `drive-calibration-journey.sh` asserts all three; keep `demo-before-down.log` and `journey-summary.json`.
