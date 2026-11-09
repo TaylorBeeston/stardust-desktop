@@ -23,7 +23,7 @@ Preconditions:
 - Baseline run (`lab-harness.sh up`, doctor 0 BAD).
 
 - **Natural first.** `lab-harness.sh press "Rec fit pinch"`, `hands play pinch`, `press "Stop take"`, `press "Confirm labels"`.
-- **Personal ghost.** `lab-harness.sh press "Ghost guidance"`; `shot ghost-personal` shows a magenta skeleton beside the yellow live hand and the label `GHOST (guidance only, not a target to match) personal: your take-…`.
+- **Personal ghost.** `lab-harness.sh press "Ghost guidance"`; `shot ghost-personal` shows a magenta skeleton beside the yellow live hand and the label `GHOST — guidance only, not a target` / `personal: your take-…` below-left of the ghost.
 - **Assisted take.** `press "Rec fit pinch"`, `hands play pinch`, `press "Stop take"`. `LAB_EVENT guidance {"opacity":0.6,"after":"assisted take"}`; `lab inspect` → that take has `prompt: personal_ghost` and `cue.source.take_id` = the natural take.
 - **Held-out stays clean.** `press "Rec held-out pinch"`; `shot` shows no ghost; the take has `prompt: validation_no_cue`, `cue: null`.
 - **Generic / off.** `press "Ghost guidance"` → generic (labelled synthetic); again → off.
@@ -31,6 +31,6 @@ Preconditions:
 
 ## Gotchas
 
-- Ghost visibility is checked by counting magenta-ish pixels; the hand and zone colours were chosen not to collide. Re-check the thresholds if colours change.
+- Ghost visibility is checked by counting magenta-ish pixels; the hand and zone colours were chosen not to collide. Magenta is reserved for the ghost: a purple button row once added ~960 "ghost" pixels to every frame and failed 3 checks (Measured 2026-11-08). Re-run `drive-ghost-guidance.sh` after any colour change.
 - A personal ghost from the sim hand is SYNTHETIC like its source; it proves the mechanism, not the tutorial value. Whether ghosts help real people is UNVERIFIED (needs Taylor in the headset; research says guidance helps static matching but ghosts specifically are unproven).
 - Assisted takes are included in Fit (reported per condition) but can never validate (validation accepts only no-cue held-out takes).

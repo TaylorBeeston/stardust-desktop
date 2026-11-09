@@ -36,6 +36,26 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE4-POLISH-BRIEF.md`. Labels: 
 - **Real renderer:** `drive-profile-robustness.sh` 7/7. The demo hot-reloads rev 1; with ACTIVE truncated it shows `error: ACTIVE unreadable…; keeping rev 1`, logs a WARN and still completes a pinch under rev 1; with a v2 ACTIVE it says "newer format (v2)"; pressing `Activate (all apps)` recovers it; no temp files are left. Evidence: `.verify-evidence/gesture-lab/20261108-233501-1975886/`.
 - **Limitations (Inferred):** rename and hard-link atomicity assume one local POSIX filesystem; network filesystems are not covered. Last-writer-wins on ACTIVE is intended (activation is an explicit user action). The harness enables `stardust_gestures=warn` for the demo; an app with its own log filter must do the same to see the warning.
 
+### 4. Visual/UX pass (Measured from in-engine screenshots)
+Reviewed frames from every drive at 1280×720. Problems found, and the fix for each:
+
+| Problem in the before frames | Fix |
+|---|---|
+| Buttons were bare text, visible only on hover | A tinted face for every button. Three rows in workflow order: CAPTURE (orange), REVIEW + PROFILE (blue), GUIDE + RANGES (teal). Each row has a heading |
+| "Rec held-out negative" ran into "Stop take" | Wider buttons (15 cm) on a fixed 16 cm grid, text inset from the face |
+| Range controls were scattered; "Range end" dial clipped at the bottom; the two range dials overlapped | All four dials in one row above the bottom edge. Range dials say which range they edit ("range 2 of 3" / "no ranges") |
+| The right column ran off-screen; the PREVIEW error line ran into the right column | Wrap at measured widths (110 / 72 chars) with indented continuations. The right column has a 34-line budget ending "… N more line(s) — run `gesture-lab inspect`" (oldest messages drop first). Takes beyond 6 are counted ("… N older take(s)") |
+| The ghost label was tiny and overlapped the zone ring | Larger, shorter ("GHOST — guidance only, not a target"), placed below-left of the ghost |
+| The "observation zone" label overlapped the ring | Moved below it |
+| The demo's status was clipped at the screen edge | Wrapped at 64 chars |
+
+- **Colour:** magenta is now reserved for the ghost. A first attempt tinted the GUIDE row purple; `drive-ghost-guidance.sh` failed 3/11 (963 "ghost" pixels with no ghost shown). The row is teal now, and pixel counts are back to 0/1052/327/0/972/0.
+- **Button labels are unchanged** (the drives and skills press by label; positions come from `UI_TARGET` logs, so no drive needed edits).
+- **Tests:** `layout_tests` in the lab binary: wrap keeps every word within the width; clipping says what it cut; no two buttons overlap; no button or dial is off-screen or overlapping a row.
+- **Real renderer, all with this build:** ranges 9/9, ghost 11/11, palm-up 8/8, robustness 7/7, journey 26/26 (`.verify-evidence/gesture-lab/20261108-234145-2002898/`).
+- **Before/after pairs:** `.herdr-project/stardust-gestures-t-0001/library/m4-ux-before-after/` (README lists the source runs).
+- **Not done (Guess at value; needs the headset):** text size is unchanged (0.0125 m at 0.45 m ≈ 1.6°). That reads at 1280×720 here, but comfort in the headset is unverified. Buttons are still flat text plates; no icons.
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.

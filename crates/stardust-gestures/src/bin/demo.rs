@@ -128,13 +128,32 @@ impl Reify for Demo {
             .child(Entity::new(Shape::Box { size: [0.14, 0.07, 0.02].into() }).pos(PAD).component(CapturePad).build())
             .child(Text::new(if self.pad_captured { "CAPTURE PAD: captured (hold select)" } else { "CAPTURE PAD (hold select to capture)" }).character_height(0.012).color(white).pos([PAD[0] - 0.07, PAD[1] + 0.012, PAD[2] + 0.012]).build())
             .child(
-                Text::new(format!("stardust-gestures demo\nscope: {}\nprofile: {}\ncompleted gestures: {}", self.scope, self.profile, self.completed))
+                Text::new(wrap(&format!("stardust-gestures demo\nscope: {}\nprofile: {}\ncompleted gestures: {}", self.scope, self.profile, self.completed), 64))
                     .character_height(0.011)
                     .color(white)
                     .pos([0.42, -0.42, -0.45])
                     .build(),
             )
     }
+}
+
+/// Keep status lines inside the 1280×720 verification view (long reasons used to clip).
+fn wrap(text: &str, width: usize) -> String {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut cur = String::new();
+        for word in line.split(' ') {
+            if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > width {
+                out.push(std::mem::take(&mut cur));
+                cur.push_str("  ");
+            } else if !cur.is_empty() && !cur.ends_with("  ") {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+        out.push(cur);
+    }
+    out.join("\n")
 }
 
 impl ClientState for Demo {

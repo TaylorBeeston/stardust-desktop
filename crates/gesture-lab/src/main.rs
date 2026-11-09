@@ -38,8 +38,14 @@ const GIT_REV: &str = match option_env!("GESTURE_LAB_GIT_REV") {
 const PANEL_Z: f32 = -0.45;
 const OBSERVE_CENTER: [f32; 3] = [0.66, 0.05, -0.42];
 const OBSERVE_RADIUS: f32 = 0.15;
-const BTN_W: f32 = 0.135;
-const BTN_H: f32 = 0.045;
+const BTN_W: f32 = 0.150;
+const BTN_H: f32 = 0.048;
+/// Wrap widths (characters) measured from screenshots: the left column ends where the right
+/// one starts; the right column ends before the observation zone. Line budgets keep both
+/// columns above the button grid (≈10 px per line at 1280×720).
+const EVIDENCE_WRAP: usize = 110;
+const SESSION_WRAP: usize = 72;
+const SESSION_MAX_LINES: usize = 34;
 const FOV_Y_DEG: f32 = 100.0;
 const SCREEN: (f32, f32) = (1280.0, 720.0);
 
@@ -65,31 +71,88 @@ enum Cmd {
     NextRange,
 }
 
-const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
-    ("Rec fit pinch", Cmd::Rec(TakeKind::FitPinch), -0.60, -0.215),
-    ("Rec fit negative", Cmd::Rec(TakeKind::FitNegative), -0.455, -0.215),
-    ("Rec held-out pinch", Cmd::Rec(TakeKind::HeldOutPinch), -0.31, -0.215),
-    ("Rec held-out negative", Cmd::Rec(TakeKind::HeldOutNegative), -0.165, -0.215),
-    ("Stop take", Cmd::Stop, -0.02, -0.215),
-    ("Ghost guidance", Cmd::Guidance, 0.125, -0.215),
-    ("Confirm labels", Cmd::Confirm, -0.60, -0.285),
-    ("Exclude last", Cmd::Exclude, -0.455, -0.285),
-    ("Fit", Cmd::Fit, -0.31, -0.285),
-    ("Validate", Cmd::Validate, -0.165, -0.285),
-    ("Commit", Cmd::Commit, -0.02, -0.285),
-    ("Undo", Cmd::Undo, 0.125, -0.285),
-    ("Activate (all apps)", Cmd::Activate, 0.27, -0.285),
-    ("Rec fit palm-up", Cmd::Rec(TakeKind::FitPalmUp), 0.125, -0.355),
-    ("Rec held-out palm-up", Cmd::Rec(TakeKind::HeldOutPalmUp), 0.27, -0.355),
-    ("Target gesture", Cmd::Target, 0.415, -0.355),
-    ("Suggest ranges", Cmd::SuggestRanges, -0.02, -0.355),
-    ("Next range", Cmd::NextRange, -0.31, -0.355),
+/// Button grid: one row per step of the workflow, left to right in the order they're used.
+const COL: [f32; 7] = [-0.64, -0.48, -0.32, -0.16, 0.0, 0.16, 0.32];
+const ROW_CAPTURE: f32 = -0.195;
+const ROW_REVIEW: f32 = -0.258;
+const ROW_GUIDE: f32 = -0.321;
+const ROWS: [(&str, f32, Color); 3] = [
+    ("CAPTURE", ROW_CAPTURE, rgba_linear!(1.0, 0.55, 0.35, 1.0)),
+    ("REVIEW + PROFILE", ROW_REVIEW, rgba_linear!(0.4, 0.75, 1.0, 1.0)),
+    ("GUIDE + RANGES", ROW_GUIDE, rgba_linear!(0.3, 0.85, 0.75, 1.0)), // not magenta: reserved for the ghost
 ];
-const DIAL_PINCH: (f32, f32) = (-0.50, -0.40);
-const DIAL_HOLD: (f32, f32) = (-0.12, -0.40);
+const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
+    ("Rec fit pinch", Cmd::Rec(TakeKind::FitPinch), COL[0], ROW_CAPTURE),
+    ("Rec fit negative", Cmd::Rec(TakeKind::FitNegative), COL[1], ROW_CAPTURE),
+    ("Rec held-out pinch", Cmd::Rec(TakeKind::HeldOutPinch), COL[2], ROW_CAPTURE),
+    ("Rec held-out negative", Cmd::Rec(TakeKind::HeldOutNegative), COL[3], ROW_CAPTURE),
+    ("Rec fit palm-up", Cmd::Rec(TakeKind::FitPalmUp), COL[4], ROW_CAPTURE),
+    ("Rec held-out palm-up", Cmd::Rec(TakeKind::HeldOutPalmUp), COL[5], ROW_CAPTURE),
+    ("Stop take", Cmd::Stop, COL[6], ROW_CAPTURE),
+    ("Confirm labels", Cmd::Confirm, COL[0], ROW_REVIEW),
+    ("Exclude last", Cmd::Exclude, COL[1], ROW_REVIEW),
+    ("Fit", Cmd::Fit, COL[2], ROW_REVIEW),
+    ("Validate", Cmd::Validate, COL[3], ROW_REVIEW),
+    ("Commit", Cmd::Commit, COL[4], ROW_REVIEW),
+    ("Undo", Cmd::Undo, COL[5], ROW_REVIEW),
+    ("Activate (all apps)", Cmd::Activate, COL[6], ROW_REVIEW),
+    ("Target gesture", Cmd::Target, COL[0], ROW_GUIDE),
+    ("Ghost guidance", Cmd::Guidance, COL[1], ROW_GUIDE),
+    ("Suggest ranges", Cmd::SuggestRanges, COL[2], ROW_GUIDE),
+    ("Next range", Cmd::NextRange, COL[3], ROW_GUIDE),
+];
+/// Dials share one row under the buttons; each label sits to its right.
+const DIAL_Y: f32 = -0.405;
+const DIAL_PINCH: (f32, f32) = (-0.64, DIAL_Y);
+const DIAL_HOLD: (f32, f32) = (-0.36, DIAL_Y);
+const DIAL_RANGE_START: (f32, f32) = (-0.08, DIAL_Y);
+const DIAL_RANGE_END: (f32, f32) = (0.20, DIAL_Y);
 const DIAL_RADIUS: f32 = 0.035;
-const DIAL_RANGE_START: (f32, f32) = (-0.80, -0.40);
-const DIAL_RANGE_END: (f32, f32) = (-0.80, -0.49);
+
+/// Break lines longer than `width` characters at spaces; continuations are indented.
+fn wrap(text: &str, width: usize) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for line in text.lines() {
+        let mut rest = line;
+        let mut first = true;
+        loop {
+            let limit = if first { width } else { width - 4 };
+            let prefix = if first { "" } else { "    " };
+            if rest.chars().count() <= limit {
+                out.push_str(prefix);
+                out.push_str(rest);
+                out.push('\n');
+                break;
+            }
+            let cut_byte = rest.char_indices().nth(limit).map(|(i, _)| i).unwrap_or(rest.len());
+            let at = rest[..cut_byte].rfind(' ').filter(|&i| i > limit / 3).unwrap_or(cut_byte);
+            out.push_str(prefix);
+            out.push_str(rest[..at].trim_end());
+            out.push('\n');
+            rest = rest[at..].trim_start();
+            first = false;
+        }
+    }
+    out.pop();
+    out
+}
+
+/// Keep a text column above the buttons: at most `max` lines, then say what was cut.
+fn clip_lines(text: String, max: usize) -> String {
+    let n = text.lines().count();
+    if n <= max {
+        return text;
+    }
+    let mut out: Vec<&str> = text.lines().take(max - 1).collect();
+    let note = format!("… {} more line(s) — run `gesture-lab inspect` for everything", n - (max - 1));
+    out.push(&note);
+    out.join("\n")
+}
+
+fn rect_lines(cx: f32, cy: f32, w: f32, h: f32, z: f32, color: Color) -> Line {
+    let p = |x: f32, y: f32| LinePoint { point: [cx + x, cy + y, z].into(), thickness: 0.0012, color };
+    Line { points: vec![p(-w / 2.0, -h / 2.0), p(w / 2.0, -h / 2.0), p(w / 2.0, h / 2.0), p(-w / 2.0, h / 2.0)], cyclic: true }
+}
 
 struct Runtime {
     session: CalibrationSession,
@@ -141,8 +204,8 @@ impl Lab {
                 Cmd::SuggestRanges => s.suggest_ranges(),
                 Cmd::NextRange => s.select_next_range(),
             }
-            rt.session_shown = session_text(rt);
-            rt.evidence_shown = evidence_text(rt);
+            rt.session_shown = clip_lines(wrap(&session_text(rt), SESSION_WRAP), SESSION_MAX_LINES);
+            rt.evidence_shown = wrap(&evidence_text(rt), EVIDENCE_WRAP);
         });
     }
     fn observe(&mut self, snaps: &std::collections::HashMap<stardust_xr_fusion::suis::InputMethod, std::sync::Arc<stardust_xr_molecules::input_action::InputSnapshot>>, info: &FrameInfo, up: Option<[f32; 3]>) {
@@ -195,8 +258,8 @@ impl Lab {
             }
             rt.frames += 1;
             if rt.frames % 20 == 1 {
-                rt.evidence_shown = evidence_text(rt);
-                rt.session_shown = session_text(rt);
+                rt.evidence_shown = wrap(&evidence_text(rt), EVIDENCE_WRAP);
+                rt.session_shown = clip_lines(wrap(&session_text(rt), SESSION_WRAP), SESSION_MAX_LINES);
             }
         });
     }
@@ -333,8 +396,12 @@ fn session_text(rt: &Runtime) -> String {
         out.push_str(&format!("RANGES SUGGESTED for {}: {} (editing range {}: start {ts:+.0} ms, end {te:+.0} ms) - Confirm labels to accept\n", p.take_id, p.describe(), p.selected + 1));
     }
     out.push_str("\nTAKES (newest first)\n");
-    for r in s.review().iter().take(6) {
+    let review = s.review();
+    for r in review.iter().take(6) {
         out.push_str(&format!("{r}\n"));
+    }
+    if review.len() > 6 {
+        out.push_str(&format!("  … {} older take(s) (gesture-lab inspect)\n", review.len() - 6));
     }
     let head = s.store().head().unwrap_or(0);
     let active = s.store().active().map(|a| format!("rev {}", a.revision)).unwrap_or("none".into());
@@ -426,8 +493,9 @@ impl Reify for Lab {
         let (ghost_lines, ghost_label, ghost_pos) = match &ghost {
             Some((pts, label, opacity)) => (
                 hand_lines(std::slice::from_ref(pts), rgba_linear!(0.85, 0.35, 1.0, *opacity)),
-                format!("GHOST (guidance only, not a target to match)\n{label}\nopacity {opacity:.1}"),
-                [pts[1][0] - 0.07, pts[1][1] + 0.11, pts[1][2]],
+                format!("GHOST — guidance only, not a target\n{}\nopacity {opacity:.1}", wrap(label, 40)),
+                // below-left of the ghost: clear of the zone ring and of the live hand
+                [pts[1][0] - 0.26, pts[1][1] - 0.035, pts[1][2]],
             ),
             None => (vec![], String::new(), [0.0, 0.0, -1.0]),
         };
@@ -439,7 +507,7 @@ impl Reify for Lab {
             .child(Text::new(title).character_height(0.018).color(white).pos([-0.85, 0.43, PANEL_Z]).build())
             .child(Text::new(evidence).character_height(0.0125).color(white).pos([-0.85, 0.385, PANEL_Z]).build())
             .child(Text::new(session).character_height(0.0125).color(white).pos([0.0, 0.385, PANEL_Z]).build())
-            .child(Text::new("observation zone (field-routed hands only)").character_height(0.011).color(white).pos([OBSERVE_CENTER[0] - 0.13, OBSERVE_CENTER[1] - OBSERVE_RADIUS - 0.01, OBSERVE_CENTER[2]]).build())
+            .child(Text::new("observation zone (field-routed hands only)").character_height(0.011).color(white).pos([OBSERVE_CENTER[0] - 0.13, OBSERVE_CENTER[1] - OBSERVE_RADIUS - 0.025, OBSERVE_CENTER[2]]).build())
             .child(LinesEl::new(zone_lines()).build())
             .child({
                 // the observation frame (optionally tilted for verification): observer, hand and
@@ -450,17 +518,24 @@ impl Reify for Lab {
                     .build()
                     .child(LinesEl::new(hand_lines(&hands, hand_color)).build())
                     .child(LinesEl::new(ghost_lines).build())
-                    .child(Text::new(ghost_label).character_height(0.009).color(rgba_linear!(0.9, 0.6, 1.0, 1.0)).pos(ghost_pos).build())
+                    .child(Text::new(ghost_label).character_height(0.011).color(rgba_linear!(0.9, 0.6, 1.0, 1.0)).pos(ghost_pos).build())
                     .child(Entity::new(Shape::Sphere { radius: OBSERVE_RADIUS }).pos(center.to_array()).component(HandObserver).build())
             });
+        // a visible face for every button (asteroids buttons only outline on hover), tinted by
+        // workflow row, plus a row heading in the same tint
+        let faces = BUTTONS.iter().map(|(_, _, x, y)| rect_lines(x + BTN_W / 2.0, *y, BTN_W - 0.006, BTN_H - 0.006, PANEL_Z, ROWS.iter().find(|r| r.1 == *y).map(|r| r.2).unwrap_or(white))).collect::<Vec<_>>();
+        let root = root.child(LinesEl::new(faces).build()).children(ROWS.iter().map(|(name, y, color)| Text::new(*name).character_height(0.0105).color(*color).pos([COL[0] - 0.205, y + 0.006, PANEL_Z]).build()));
         let root = root.children(BUTTONS.iter().copied().map(|(label, cmd, x, y)| {
             Button::new(move |s: &mut Lab| s.run(cmd))
                 .size([BTN_W, BTN_H])
                 .pos([x + BTN_W / 2.0, y, PANEL_Z])
                 .build()
-                .child(Text::new(label).character_height(0.0125).color(white).pos([-BTN_W / 2.0 + 0.006, 0.008, 0.004]).build())
+                .child(Text::new(label).character_height(0.0125).color(white).pos([-BTN_W / 2.0 + 0.012, 0.008, 0.004]).build())
         }));
-        let (trim_start, trim_end) = self.with(|rt| rt.session.pending_ranges().map(|p| p.selected_trim()).unwrap_or((0.0, 0.0))).unwrap_or((0.0, 0.0));
+        let (trim_start, trim_end, which) = self
+            .with(|rt| rt.session.pending_ranges().map(|p| (p.selected_trim().0, p.selected_trim().1, format!("range {} of {}", p.selected + 1, p.suggested.len()))))
+            .flatten()
+            .unwrap_or((0.0, 0.0, "no ranges".into()));
         let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
         let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
         root.child(
@@ -501,7 +576,7 @@ impl Reify for Lab {
             .pos([DIAL_RANGE_START.0, DIAL_RANGE_START.1, PANEL_Z])
             .build(),
         )
-        .child(Text::new(format!("Range start (trim)\n{trim_start:+.0} ms")).character_height(0.0115).color(white).pos([DIAL_RANGE_START.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_START.1 + 0.015, PANEL_Z]).build())
+        .child(Text::new(format!("Range start (trim)\n{trim_start:+.0} ms  — {which}")).character_height(0.0125).color(white).pos([DIAL_RANGE_START.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_START.1 + 0.015, PANEL_Z]).build())
         .child(
             Dial::create(trim_end as f32, |s: &mut Lab, v: f32| {
                 s.with_mut(|rt| rt.session.set_range_trim(false, v.round() as f64));
@@ -514,7 +589,7 @@ impl Reify for Lab {
             .pos([DIAL_RANGE_END.0, DIAL_RANGE_END.1, PANEL_Z])
             .build(),
         )
-        .child(Text::new(format!("Range end (trim)\n{trim_end:+.0} ms")).character_height(0.0115).color(white).pos([DIAL_RANGE_END.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_END.1 + 0.015, PANEL_Z]).build())
+        .child(Text::new(format!("Range end (trim)\n{trim_end:+.0} ms  — {which}")).character_height(0.0125).color(white).pos([DIAL_RANGE_END.0 + DIAL_RADIUS + 0.01, DIAL_RANGE_END.1 + 0.015, PANEL_Z]).build())
         .child(Text::new(format!("Palm-up hold (dial)\n{hold_ms:.0} ms  — 500 ms/turn")).character_height(0.0125).color(white).pos([DIAL_HOLD.0 + DIAL_RADIUS + 0.01, DIAL_HOLD.1 + 0.015, PANEL_Z]).build())
     }
 }
@@ -647,6 +722,52 @@ async fn main() {
         _ => {
             eprintln!("usage: gesture-lab ui | inspect | replay [--take ID] | version");
             std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn wrap_keeps_every_word_and_respects_the_width() {
+        let long = "» validation PASSED for index_pinch: 2/2 held-out positives, 0 false in 3.1s negatives — and a very-long-unbroken-token-that-exceeds-the-width-on-its-own-by-quite-a-lot";
+        let text = format!("short line\n{long}\n\nafter blank");
+        let w = wrap(&text, 40);
+        assert!(w.lines().all(|l| l.chars().count() <= 40), "{w}");
+        let words = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(words(&w), words(&text), "no text lost or reordered");
+        assert_eq!(w.lines().filter(|l| l.is_empty()).count(), 1, "blank lines kept");
+        let lines: Vec<&str> = w.lines().collect();
+        let blank = lines.iter().position(|l| l.is_empty()).unwrap();
+        assert!(lines[2..blank].iter().all(|l| l.starts_with("    ")), "continuations of the long line are indented: {w}");
+    }
+
+    #[test]
+    fn clip_lines_says_what_it_cut() {
+        let t = (0..50).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let c = clip_lines(t.clone(), 34);
+        assert_eq!(c.lines().count(), 34);
+        assert!(c.lines().last().unwrap().contains("17 more line(s)"), "{c}");
+        assert_eq!(clip_lines("a\nb".into(), 34), "a\nb");
+    }
+
+    #[test]
+    fn buttons_and_dials_do_not_overlap_on_screen() {
+        let rect = |x: f32, y: f32| (screen_of([x, y + BTN_H / 2.0, PANEL_Z]), screen_of([x + BTN_W, y - BTN_H / 2.0, PANEL_Z]));
+        let rects: Vec<_> = BUTTONS.iter().map(|(l, _, x, y)| (*l, rect(*x, *y))).collect();
+        for (i, (a, ((ax0, ay0), (ax1, ay1)))) in rects.iter().enumerate() {
+            assert!(*ax0 >= 0 && *ax1 <= SCREEN.0 as i32 && *ay0 >= 0 && *ay1 <= SCREEN.1 as i32, "{a} off screen");
+            for (b, ((bx0, by0), (bx1, by1))) in &rects[i + 1..] {
+                assert!(ax1 <= bx0 || bx1 <= ax0 || ay1 <= by0 || by1 <= ay0, "{a} overlaps {b}");
+            }
+        }
+        for (_, (x, y)) in [("p", DIAL_PINCH), ("h", DIAL_HOLD), ("s", DIAL_RANGE_START), ("e", DIAL_RANGE_END)] {
+            let (_, bottom) = screen_of([x, y - DIAL_RADIUS, PANEL_Z]);
+            let (_, top) = screen_of([x, y + DIAL_RADIUS, PANEL_Z]);
+            assert!(bottom <= SCREEN.1 as i32, "dial clipped at the bottom");
+            assert!(rects.iter().all(|(_, ((_, _), (_, by1)))| *by1 <= top), "dial overlaps a button row");
         }
     }
 }
