@@ -7,8 +7,6 @@ use super::geom::{self, lp};
 use super::layout::*;
 use super::theme::*;
 use gesture_lab::fit::FitOutcome;
-use gesture_lab::session::{LabelState, TakeCard};
-use gesture_lab::validate::{ValidationReport, Verdict};
 use glam::{Quat, Vec3};
 use stardust_xr_fusion::{
     drawable::{Line, XAlign, YAlign},
@@ -87,6 +85,24 @@ pub struct Gate {
     pub active: bool,
 }
 
+/// One take chip in Teach.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChipView {
+    pub title: String,
+    pub sub: String,
+    pub verdict: gesture_lab::session::CardVerdict,
+    /// pokeable (one poke discards)
+    pub discardable: bool,
+}
+
+/// What the Play step shows (filled by the playground).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PlayView {
+    /// (gesture name, count recognised, challenge text, done)
+    pub rows: Vec<(&'static str, u32, String, bool)>,
+    pub score: u32,
+}
+
 /// Everything the scene depends on (a snapshot; no locks held while drawing).
 pub struct Model<'a> {
     pub view: &'a View,
@@ -97,21 +113,30 @@ pub struct Model<'a> {
     pub hover: &'a HashMap<&'static str, f32>,
     pub push: &'a HashMap<&'static str, f32>,
     pub now: f32,
-    pub cards: &'a [TakeCard],
     pub gate: Option<Gate>,
     /// eased needle position, 0..1 along the meter axis
     pub needle: f32,
-    pub draft: &'a std::collections::BTreeMap<String, f64>,
     pub fit: Option<&'a FitOutcome>,
-    pub validation: Option<&'a ValidationReport>,
-    pub head: u64,
-    pub active: Option<u64>,
     pub ranges: Option<(usize, usize, f64, f64)>,
-    pub done: [bool; 7],
+    pub done: [bool; 5],
+    /// Teach: the newest take chips (≤ 6), drawn in CHIP slots
+    pub chips: Vec<ChipView>,
+    /// (fit examples, fit near-misses, fresh check examples, fresh check near-misses)
+    pub pools: (usize, usize, usize, usize),
+    pub save: Option<gesture_lab::session::SaveOutcome>,
+    pub pinned: bool,
+    /// per gesture (target id, "tuned · rev 2" / "default")
+    pub statuses: Vec<(&'static str, String)>,
+    /// marks for the Try track: (value, positive) from fit takes
+    pub marks: Vec<(f32, bool)>,
+    /// playground summary lines (Play step)
+    pub play: Option<PlayView>,
+    /// Try: recognitions under the draft since entering Try, and when the last one was
+    pub try_hits: u32,
+    pub try_flash: Option<f32>,
     pub suggested: Option<Step>,
     pub dial_values: HashMap<&'static str, f32>,
     pub recording: Option<(String, u64)>,
-    pub message: Option<String>,
     pub ghost_mode: &'a str,
     pub celebrate: Option<(f32, bool)>,
     pub inspector_text: Option<(&'a str, &'a str)>,
@@ -157,7 +182,7 @@ fn breath(now: f32, hz: f32) -> f32 {
 }
 
 pub const CAP_LIFT: f32 = 0.008;
-pub const PILL: [f32; 2] = [0.190, 0.024];
+pub const PILL: [f32; 2] = [0.150, 0.036];
 
 /// Mesh name for a control's cap.
 pub fn cap_mesh(look: Look) -> &'static str {
@@ -340,7 +365,7 @@ fn header(s: &mut Scene, m: &Model) {
         YAlign::Center,
     );
     // the safety promise as a calm chip, not a headline
-    let chip_x = -0.004;
+    let chip_x = -0.022;
     let chip_w = PILL[0];
     s.model(
         "chip.status",
@@ -355,7 +380,7 @@ fn header(s: &mut Scene, m: &Model) {
     s.lines.push(geom::sphere(dot, 0.0028, ICE.c(), Vec3::Z));
     s.text(
         "status",
-        "local · no actions · no capture · no upload",
+        "local only · no actions\nno capture · no upload",
         CAPTION,
         MIST,
         1.0,
@@ -368,10 +393,31 @@ fn header(s: &mut Scene, m: &Model) {
 
 fn rail(s: &mut Scene, m: &Model) {
     let cur = m.view.step.index();
-    let pts: Vec<Vec3> = (0..7)
+    let n = Step::ALL.len();
+    let pts: Vec<Vec3> = (0..n)
         .map(|i| MAIN.point(RAIL_X0 + RAIL_PITCH * i as f32, Y_RAIL, 0.002))
         .collect();
-    for i in 0..6 {
+    let name = TARGETS
+        .iter()
+        .find(|t| t.1 == m.view.target)
+        .map(|t| t.2)
+        .unwrap_or("?");
+    s.text(
+        format!("rail.tuning.{name}"),
+        format!("tuning: {name}"),
+        CAPTION,
+        ICE,
+        1.0,
+        on(
+            MAIN,
+            RAIL_X0 + RAIL_PITCH * (n as f32 - 0.5) + 0.010,
+            Y_RAIL - 0.004,
+            0.001,
+        ),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    for i in 0..n - 1 {
         // a segment lights once the step it leaves is done and the next is done or current
         let done = m.done[i] && (m.done[i + 1] || i + 1 == cur);
         let c = if done { ICE.a(0.55) } else { MIST.a(0.30) };
@@ -440,84 +486,6 @@ fn rail(s: &mut Scene, m: &Model) {
     }
 }
 
-fn step_copy(step: Step, noun: &str) -> (String, String) {
-    match step {
-        Step::Choose => ("Choose a gesture".into(), "Pick what the lab should learn from your hands.\nEach gesture keeps its own takes and thresholds.".into()),
-        Step::Record => ("Record natural examples".into(), format!("Do a {noun} the way you normally would, one per take.\nThen a near-miss: close, but not a {noun}.")),
-        Step::Test => ("Record test examples".into(), "Fresh takes the fit never sees, used only to check it.\nThe ghost stays hidden while these record.".into()),
-        Step::Review => ("Review your takes".into(), "Confirm each take is what you meant.\nExclude anything you fumbled.".into()),
-        Step::Fit => ("Fit your thresholds".into(), "The lab proposes thresholds from your natural takes.\nTurn the dial to adjust them by hand.".into()),
-        Step::Validate => ("Validate on test takes".into(), "Checks the candidate against takes it has never seen.".into()),
-        Step::Activate => ("Save and activate".into(), "Commit keeps this revision. Activate makes every app\nusing stardust-gestures follow it.".into()),
-    }
-}
-
-fn card(s: &mut Scene, m: &Model) {
-    let step = m.view.step;
-    let noun = target_noun(&m.view.target);
-    let x0 = -MAIN_HALF_W + 0.018;
-    let (title, text) = step_copy(step, noun);
-    s.text(
-        "title",
-        format!("{}  {title}", step.index() + 1),
-        DISPLAY,
-        BONE,
-        1.0,
-        on(MAIN, x0, Y_TITLE, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-    s.text(
-        format!("copy.{:?}", step),
-        text,
-        BODY,
-        MIST,
-        1.0,
-        on(MAIN, x0, Y_TEXT, 0.001),
-        XAlign::Left,
-        YAlign::Top,
-    );
-    // a hairline under the copy separates "what to do" from "what you see"
-    let a = MAIN.point(-MAIN_HALF_W + 0.018, Y_VISUAL + 0.040, 0.001);
-    let b = MAIN.point(MAIN_HALF_W - 0.018, Y_VISUAL + 0.040, 0.001);
-    s.lines
-        .push(geom::tube(a, b, 0.0004, 0.0004, MIST.a(0.18), MIST.a(0.18)));
-    if let Some((what, obs)) = &m.recording {
-        recording_badge(s, m, what, *obs);
-        return;
-    }
-    match step {
-        Step::Choose => {
-            for (id, t, _) in TARGETS {
-                if let Some(c) = m.controls.iter().find(|c| c.id == id) {
-                    tile_face(s, c, t);
-                }
-            }
-            s.text(
-                "choose.next",
-                "Then poke Record on the rail to start",
-                CAPTION,
-                MIST,
-                1.0,
-                on(MAIN, 0.0, Y_ACTIONS - 0.012, 0.001),
-                XAlign::Center,
-                YAlign::Center,
-            );
-        }
-        Step::Record | Step::Test => {
-            progress(s, m, step == Step::Test);
-            meter(s, m, 0.020, 0.205);
-        }
-        Step::Review => match m.ranges {
-            Some(r) => ranges(s, r),
-            None => take_chips(s, m),
-        },
-        Step::Fit => fit_track(s, m),
-        Step::Validate => verdict(s, m),
-        Step::Activate => profile_state(s, m),
-    }
-}
-
 fn recording_badge(s: &mut Scene, m: &Model, what: &str, obs: u64) {
     let b = breath(m.now, BREATH_HZ * 2.0);
     let c = MAIN.point(-0.205, Y_VISUAL, 0.003);
@@ -549,7 +517,7 @@ fn recording_badge(s: &mut Scene, m: &Model, what: &str, obs: u64) {
         XAlign::Left,
         YAlign::Center,
     );
-    meter(s, m, 0.040, 0.205);
+    meter(s, m, 0.040, 0.205, &[]);
 }
 
 /// Glyph sketches for the three gestures (tile-local, metres).
@@ -601,7 +569,7 @@ fn glyph(target: &str, t: &Transform, c: Color, s: &mut Vec<Line>) {
     }
 }
 
-fn tile_face(s: &mut Scene, c: &Ctl, target: &str) {
+fn tile_face(s: &mut Scene, c: &Ctl, target: &str, status: &str) {
     let lift = CAP_LIFT + 0.0012;
     let t = c.surface.at(c.x, c.y, lift);
     let tone = if c.on { AMBER } else { MIST };
@@ -614,7 +582,7 @@ fn tile_face(s: &mut Scene, c: &Ctl, target: &str) {
     let blurb = match target {
         "index_pinch" => "thumb meets index",
         "palm_up_hold" => "palm to the sky, hold",
-        _ => "fingers spread wide",
+        _ => "all five fingers wide apart",
     };
     s.text(
         format!("tile.blurb.{target}"),
@@ -622,7 +590,18 @@ fn tile_face(s: &mut Scene, c: &Ctl, target: &str) {
         CAPTION,
         MIST,
         1.0,
-        c.surface.at(c.x, c.y - 0.031, lift),
+        c.surface.at(c.x, c.y - 0.026, lift),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    let tuned = status.starts_with("tuned");
+    s.text(
+        format!("tile.status.{target}.{tuned}"),
+        status,
+        CAPTION,
+        if tuned { ICE } else { MIST },
+        if tuned { 1.0 } else { 0.7 },
+        c.surface.at(c.x, c.y - 0.039, lift),
         XAlign::Center,
         YAlign::Center,
     );
@@ -649,86 +628,6 @@ fn tile_face(s: &mut Scene, c: &Ctl, target: &str) {
         ));
     }
     let _ = t;
-}
-
-fn count(cards: &[TakeCard], target: &str, held_out: bool) -> (usize, usize) {
-    let pos = cards
-        .iter()
-        .filter(|c| c.counts() && c.held_out == held_out && c.gesture == target)
-        .count();
-    let neg = cards
-        .iter()
-        .filter(|c| c.counts() && c.held_out == held_out && c.negative())
-        .count();
-    (pos, neg)
-}
-
-fn dots(s: &mut Scene, x: f32, y: f32, have: usize, need: usize, tone: Tone) {
-    for i in 0..need.max(have) {
-        let p = MAIN.point(x + 0.016 * i as f32, y, 0.002);
-        let n = Quat::from(MAIN.at(x, y, 0.0).rotation) * Vec3::Z;
-        if i < have {
-            s.lines.push(geom::dot(p, 0.0050, n, 0.002, tone.c()));
-        } else {
-            s.lines.push(ring(
-                rounded_rect(
-                    &MAIN.at(x + 0.016 * i as f32, y, 0.002),
-                    0.010,
-                    0.010,
-                    0.005,
-                    0.0,
-                ),
-                0.0006,
-                MIST.a(0.7),
-            ));
-        }
-    }
-}
-
-fn progress(s: &mut Scene, m: &Model, held_out: bool) {
-    let (p, n) = count(m.cards, &m.view.target, held_out);
-    let noun = target_noun(&m.view.target);
-    let x = -MAIN_HALF_W + 0.020;
-    s.text(
-        format!("prog.pos.{held_out}"),
-        format!("{}s", cap(noun)),
-        BODY,
-        BONE,
-        1.0,
-        on(MAIN, x, Y_VISUAL + 0.012, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-    dots(s, x + 0.004, Y_VISUAL - 0.006, p, 2, AMBER);
-    s.text(
-        format!("prog.neg.{held_out}"),
-        "Near-misses",
-        BODY,
-        BONE,
-        1.0,
-        on(MAIN, x + 0.110, Y_VISUAL + 0.012, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-    dots(s, x + 0.114, Y_VISUAL - 0.006, n, 1, ROSE);
-    let note = if held_out { "test takes" } else { "fit takes" };
-    s.text(
-        format!("prog.note.{held_out}"),
-        format!("{note}: {p} + {n} · aim for 2 + 1"),
-        CAPTION,
-        MIST,
-        1.0,
-        on(MAIN, x, Y_VISUAL - 0.028, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-}
-
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-        .unwrap_or_default()
 }
 
 /// Axis range for a gate (display units: mm for metres).
@@ -881,7 +780,7 @@ fn track(
     }
 }
 
-fn meter(s: &mut Scene, m: &Model, x0: f32, x1: f32) {
+fn meter(s: &mut Scene, m: &Model, x0: f32, x1: f32, marks: &[(f32, bool)]) {
     let Some(g) = &m.gate else {
         s.text(
             "meter.none",
@@ -930,104 +829,16 @@ fn meter(s: &mut Scene, m: &Model, x0: f32, x1: f32) {
         XAlign::Right,
         YAlign::Center,
     );
-    track(s, "meter", g, x0, x1, Y_VISUAL - 0.004, Some(m.needle), &[]);
-}
-
-fn take_chips(s: &mut Scene, m: &Model) {
-    if m.cards.is_empty() {
-        s.text(
-            "takes.none",
-            "No takes yet: record some in steps 2 and 3.",
-            BODY,
-            MIST,
-            1.0,
-            on(MAIN, 0.0, Y_VISUAL, 0.001),
-            XAlign::Center,
-            YAlign::Center,
-        );
-        return;
-    }
-    for (i, c) in m.cards.iter().take(6).enumerate() {
-        let x = -0.155 + 0.155 * (i % 3) as f32;
-        let y = Y_VISUAL + 0.018 - 0.040 * (i / 3) as f32;
-        s.model(
-            format!("takechip.{i}"),
-            "chip",
-            [0.145, 0.032],
-            on(MAIN, x, y, 0.001),
-        );
-        let (glyph_tone, word) = match c.label {
-            LabelState::Confirmed => (ICE, "confirmed"),
-            LabelState::Excluded => (MIST, "excluded"),
-            LabelState::Unconfirmed | LabelState::Suggested => (AMBER, "unconfirmed"),
-            LabelState::Unlabelled => (MIST, "unlabelled"),
-        };
-        let gx = x - 0.145 / 2.0 + 0.012;
-        let t = MAIN.at(gx, y, 0.004);
-        match c.label {
-            LabelState::Confirmed => {
-                s.lines
-                    .push(geom::check(world(&t, Vec3::ZERO), 0.011, 0.0010, ICE.c()))
-            }
-            LabelState::Excluded => {
-                s.lines
-                    .extend(geom::cross(world(&t, Vec3::ZERO), 0.011, 0.0009, MIST.c()))
-            }
-            _ => s.lines.push(ring(
-                rounded_rect(&t, 0.009, 0.009, 0.0045, 0.0),
-                0.0009,
-                AMBER.c(),
-            )),
-        }
-        let kind = if c.negative() {
-            "near-miss".to_string()
-        } else {
-            target_noun(&c.gesture).to_string()
-        };
-        let part = if c.held_out { "test" } else { "fit" };
-        let v = c
-            .value
-            .map(|v| {
-                if c.gesture == "palm_up_hold" {
-                    format!("{v:.2}")
-                } else {
-                    format!("{:.0} mm", v * 1e3)
-                }
-            })
-            .unwrap_or_default();
-        s.text(
-            format!("takechip.{i}.a.{}", c.id),
-            format!("{kind} · {part}"),
-            CAPTION,
-            BONE,
-            1.0,
-            on(MAIN, gx + 0.010, y + 0.006, 0.004),
-            XAlign::Left,
-            YAlign::Center,
-        );
-        s.text(
-            format!("takechip.{i}.b.{}", c.id),
-            format!("{word} {v}"),
-            CAPTION,
-            glyph_tone,
-            0.9,
-            on(MAIN, gx + 0.010, y - 0.007, 0.004),
-            XAlign::Left,
-            YAlign::Center,
-        );
-    }
-    if m.cards.len() > 6 {
-        s.text(
-            "takes.more",
-            format!("+{} older", m.cards.len() - 6),
-            CAPTION,
-            MIST,
-            1.0,
-            on(MAIN, MAIN_HALF_W - 0.020, Y_VISUAL + 0.045, 0.001),
-            XAlign::Right,
-            YAlign::Center,
-        );
-    }
+    track(
+        s,
+        "meter",
+        g,
+        x0,
+        x1,
+        Y_VISUAL - 0.004,
+        Some(m.needle),
+        marks,
+    );
 }
 
 fn ranges(s: &mut Scene, (sel, n, start, end): (usize, usize, f64, f64)) {
@@ -1053,244 +864,492 @@ fn ranges(s: &mut Scene, (sel, n, start, end): (usize, usize, f64, f64)) {
     );
 }
 
-fn fit_track(s: &mut Scene, m: &Model) {
-    let target = m.view.target.as_str();
-    let (enter_id, exit_id, at_most, metres, label) = match target {
-        "palm_up_hold" => (
-            hand_gestures::ids::PALM_UP_ENTER,
-            hand_gestures::ids::PALM_UP_EXIT,
-            false,
-            false,
-            "palm-up alignment",
-        ),
-        "open_hand" => (
-            hand_gestures::ids::OPEN_SPREAD_ENTER,
-            hand_gestures::ids::OPEN_SPREAD_EXIT,
-            false,
-            true,
-            "fingertip spread",
-        ),
-        _ => (
-            hand_gestures::ids::PINCH_GAP_ENTER,
-            hand_gestures::ids::PINCH_GAP_EXIT,
-            true,
-            true,
-            "thumb-index gap",
-        ),
-    };
-    let (Some(enter), Some(exit)) = (m.draft.get(enter_id), m.draft.get(exit_id)) else {
-        return;
-    };
-    let g = Gate {
-        label,
-        value: None,
-        enter: *enter as f32,
-        exit: *exit as f32,
-        at_most,
-        metres,
-        active: false,
-    };
-    let marks: Vec<(f32, bool)> = m
-        .cards
-        .iter()
-        .filter(|c| c.counts() && !c.held_out && (c.gesture == target || c.negative()))
-        .filter_map(|c| c.value.map(|v| (v as f32, !c.negative())))
-        .collect();
-    let x1 = if m.dials.is_empty() {
-        MAIN_HALF_W - 0.025
-    } else {
-        0.105
-    };
-    s.text(
-        "fit.label",
-        label,
-        CAPTION,
-        MIST,
-        1.0,
-        on(MAIN, -0.205, Y_VISUAL + 0.030, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-    track(s, "fit", &g, -0.205, x1, Y_VISUAL - 0.004, None, &marks);
-    let note = match m.fit {
-        Some(FitOutcome::Candidate { changed, .. }) if !changed.is_empty() => {
-            "amber dots: your takes · rose rings: near-misses · thresholds from Fit".to_string()
-        }
-        Some(FitOutcome::Candidate { .. }) => "Fit kept the current thresholds".into(),
-        Some(FitOutcome::InsufficientEvidence { reasons, .. }) => format!(
-            "Not enough evidence: {}",
-            reasons.first().cloned().unwrap_or_default()
-        ),
-        Some(FitOutcome::ConflictingIntents { .. }) => "Takes conflict: review the labels".into(),
-        Some(FitOutcome::Unobservable { .. }) => "Some takes had no usable hand data".into(),
-        None => "amber dots: your takes · rose rings: near-misses".into(),
-    };
-    s.text(
-        "fit.note",
-        clip(&note, 70),
-        CAPTION,
-        MIST,
-        1.0,
-        on(MAIN, -0.205, Y_VISUAL - 0.034, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-}
-
-fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        s.chars().take(n - 1).collect::<String>() + "…"
+fn step_copy(step: Step, noun: &str) -> (String, String) {
+    match step {
+        Step::Pick => ("Pick a gesture".into(), "The hand on the stage shows how it's done.\nPoke a card; you can switch any time.".into()),
+        Step::Teach => ("Teach it".into(), format!("Do a {noun} a few times, then a near-miss (close, not a {noun}).")),
+        Step::Try => ("Try it live".into(), format!("Do a {noun} and watch your hand cross the amber band.\nTurn the dial to make it stricter or looser.")),
+        Step::Save => ("Save".into(), format!("One poke checks your {noun} on takes I didn't tune on,\nthen turns it on for every app.")),
+        Step::Play => ("Playground".into(), "Use each gesture: pinch to grab and toss, palm up\nto hold the light, open hand to push.".into()),
     }
 }
 
-fn verdict(s: &mut Scene, m: &Model) {
-    let Some(r) = m.validation else {
+fn card(s: &mut Scene, m: &Model) {
+    let step = m.view.step;
+    let noun = target_noun(&m.view.target);
+    let x0 = -MAIN_HALF_W + 0.018;
+    if m.view.done_open {
+        done_card(s, m);
+        return;
+    }
+    let (title, mut text) = step_copy(step, noun);
+    if step == Step::Teach {
+        use gesture_lab::session::{NEED_CHECK, NEED_FIT, count_of};
+        let (fp, fneg, cp, cneg) = m.pools;
+        text = format!(
+            "{text}\nLearn from: {}/{} · {}/{}     Save check: {}/{}",
+            fp.min(NEED_FIT.0),
+            count_of(NEED_FIT.0, noun),
+            fneg.min(NEED_FIT.1),
+            count_of(NEED_FIT.1, "near-miss"),
+            (cp + cneg).min(NEED_CHECK.0 + NEED_CHECK.1),
+            NEED_CHECK.0 + NEED_CHECK.1
+        );
+    }
+    s.text(
+        "title",
+        format!("{}  {title}", step.index() + 1),
+        DISPLAY,
+        BONE,
+        1.0,
+        on(MAIN, x0, Y_TITLE, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+    s.text(
+        format!("copy.{:?}.{noun}", step),
+        text,
+        BODY,
+        MIST,
+        1.0,
+        on(MAIN, x0, Y_TEXT, 0.001),
+        XAlign::Left,
+        YAlign::Top,
+    );
+    if step != Step::Teach || m.recording.is_some() {
+        let a = MAIN.point(-MAIN_HALF_W + 0.018, Y_VISUAL + 0.040, 0.001);
+        let b = MAIN.point(MAIN_HALF_W - 0.018, Y_VISUAL + 0.040, 0.001);
+        s.lines
+            .push(geom::tube(a, b, 0.0004, 0.0004, MIST.a(0.18), MIST.a(0.18)));
+    }
+    if let Some((what, obs)) = &m.recording {
+        recording_badge(s, m, what, *obs);
+        return;
+    }
+    if let Some(r) = m.ranges {
+        ranges(s, r);
+        return;
+    }
+    match step {
+        Step::Pick => {
+            for (id, t, _) in TARGETS {
+                if let Some(c) = m.controls.iter().find(|c| c.id == id) {
+                    let st = m
+                        .statuses
+                        .iter()
+                        .find(|(g, _)| *g == t)
+                        .map(|(_, s)| s.as_str())
+                        .unwrap_or("default");
+                    tile_face(s, c, t, st);
+                }
+            }
+            s.text(
+                format!("demo.caption.{noun}"),
+                demo_caption(&m.view.target),
+                BODY,
+                ICE,
+                1.0,
+                on(MAIN, 0.0, Y_ACTIONS - 0.004, 0.001),
+                XAlign::Center,
+                YAlign::Center,
+            );
+        }
+        Step::Teach => teach_chips(s, m),
+        Step::Try => try_view(s, m),
+        Step::Save => save_card(s, m),
+        Step::Play => play_card(s, m),
+    }
+}
+
+/// What the demo ghost is showing, in words (open hand especially: Taylor found it unclear).
+pub fn demo_caption(target: &str) -> &'static str {
+    match target {
+        "palm_up_hold" => "Turn your palm to face the sky and hold it still for a moment.",
+        "open_hand" => "Open hand: spread all five fingers as wide apart as they go.",
+        _ => "Touch the tips of your thumb and index finger, then let go.",
+    }
+}
+
+fn verdict_glyph(s: &mut Scene, t: &Transform, v: &gesture_lab::session::CardVerdict) {
+    use gesture_lab::session::CardVerdict as V;
+    let c = world(t, Vec3::ZERO);
+    match v {
+        V::Seen | V::Ignored => s.lines.push(geom::check(c, 0.011, 0.0010, ICE.c())),
+        V::Missed | V::WouldFire => s.lines.extend(geom::cross(c, 0.011, 0.0011, ROSE.c())),
+        V::Odd | V::TrackingDropped => {
+            s.lines.push(geom::poly(
+                &[
+                    world(t, Vec3::new(0.0, 0.0045, 0.0)),
+                    world(t, Vec3::new(0.0, -0.0010, 0.0)),
+                ],
+                0.0011,
+                AMBER.c(),
+            ));
+            s.lines.push(geom::sphere(
+                world(t, Vec3::new(0.0, -0.0045, 0.0)),
+                0.0011,
+                AMBER.c(),
+                Vec3::Z,
+            ));
+        }
+        V::Check => s.lines.push(ring(
+            rounded_rect(t, 0.009, 0.009, 0.0045, 0.0),
+            0.0008,
+            MIST.a(0.8),
+        )),
+        V::Discarded => s.lines.push(geom::poly(
+            &[
+                world(t, Vec3::new(-0.005, 0.0, 0.0)),
+                world(t, Vec3::new(0.005, 0.0, 0.0)),
+            ],
+            0.0008,
+            MIST.c(),
+        )),
+        V::Unknown => s.lines.push(ring(
+            rounded_rect(t, 0.009, 0.009, 0.0045, 0.0),
+            0.0006,
+            MIST.a(0.5),
+        )),
+    }
+}
+
+fn teach_chips(s: &mut Scene, m: &Model) {
+    if m.chips.is_empty() {
         s.text(
-            "verdict.none",
-            "Not validated yet. Press Validate.",
+            "teach.none",
+            "No takes yet. Press Record and do it once.",
             BODY,
             MIST,
             1.0,
-            on(MAIN, -0.205, Y_VISUAL, 0.001),
-            XAlign::Left,
+            on(MAIN, 0.0, Y_VISUAL - 0.020, 0.001),
+            XAlign::Center,
             YAlign::Center,
         );
         return;
+    }
+    for (i, c) in m.chips.iter().enumerate().take(6) {
+        let (x, y) = (CHIP_COLS[i % 3], CHIP_ROWS[i / 3]);
+        let lift = if c.discardable {
+            let push = m.push.get(DISCARD_IDS[i]).copied().unwrap_or(0.0);
+            CAP_LIFT - (CAP_LIFT - 0.0015) * push + 0.0012
+        } else {
+            s.model(format!("takechip.{i}"), "chip", CHIP, on(MAIN, x, y, 0.001));
+            0.0035
+        };
+        let gx = x - CHIP[0] / 2.0 + 0.012;
+        verdict_glyph(s, &MAIN.at(gx, y, lift), &c.verdict);
+        s.text(
+            format!("chip.{i}.a.{}", c.title),
+            &c.title,
+            CAPTION,
+            BONE,
+            1.0,
+            on(MAIN, gx + 0.011, y + 0.007, lift),
+            XAlign::Left,
+            YAlign::Center,
+        );
+        let tone = match c.verdict {
+            gesture_lab::session::CardVerdict::Seen
+            | gesture_lab::session::CardVerdict::Ignored => ICE,
+            gesture_lab::session::CardVerdict::Missed
+            | gesture_lab::session::CardVerdict::WouldFire => ROSE,
+            gesture_lab::session::CardVerdict::Odd
+            | gesture_lab::session::CardVerdict::TrackingDropped => AMBER,
+            _ => MIST,
+        };
+        s.text(
+            format!("chip.{i}.b.{}.{:?}", c.sub, c.verdict),
+            &c.sub,
+            CAPTION,
+            tone,
+            0.95,
+            on(MAIN, gx + 0.011, y - 0.008, lift),
+            XAlign::Left,
+            YAlign::Center,
+        );
+    }
+}
+
+fn try_view(s: &mut Scene, m: &Model) {
+    let x1 = if m.dials.len() > 1 { 0.030 } else { 0.125 };
+    meter(s, m, -MAIN_HALF_W + 0.020, x1, &m.marks);
+    let state = if m.pinned {
+        "manual: your nudge is kept until Re-fit".to_string()
+    } else {
+        match m.fit {
+            Some(FitOutcome::Candidate { .. }) => format!(
+                "fitted from {} + {}",
+                gesture_lab::session::count_of(m.pools.0, target_noun(&m.view.target)),
+                gesture_lab::session::count_of(m.pools.1, "near-miss")
+            ),
+            Some(FitOutcome::ConflictingIntents { .. }) => {
+                "your takes overlap: the band can't separate them".into()
+            }
+            Some(_) => "not enough takes to fit yet".into(),
+            None => "starter thresholds (teach it to fit them)".into(),
+        }
     };
-    let (tone, word) = match &r.verdict {
-        Verdict::Passed => (ICE, "Passed"),
-        Verdict::Failed(_) => (ROSE, "Failed"),
-        Verdict::InsufficientEvidence(_) => (AMBER, "Not enough evidence"),
+    // the live verdict, big: every recognition counts up and flashes once
+    let noun = target_noun(&m.view.target);
+    let caught = if m.try_hits == 0 {
+        format!("Do a {noun}…")
+    } else {
+        format!(
+            "caught {}",
+            gesture_lab::session::count_of(m.try_hits as usize, noun)
+        )
     };
+    let cx = 0.115;
+    s.text(
+        format!("try.caught.{caught}"),
+        &caught,
+        TITLE,
+        if m.try_hits > 0 { AMBER } else { MIST },
+        1.0,
+        on(MAIN, cx, Y_ACTIONS, 0.001),
+        XAlign::Center,
+        YAlign::Center,
+    );
+    let flash = m
+        .try_flash
+        .map(|t| (1.0 - (m.now - t) / 0.8).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    if flash > 0.01 {
+        let t = MAIN.at(cx, Y_ACTIONS, 0.002);
+        let grow = 1.0 - flash;
+        s.live.push(ring(
+            rounded_rect(&t, 0.20 + 0.03 * grow, 0.040 + 0.016 * grow, 0.020, 0.0),
+            0.0012,
+            AMBER.a(0.8 * flash),
+        ));
+    }
+    let tone = if m.pinned { AMBER } else { MIST };
+    s.text(
+        format!("try.state.{state}"),
+        state,
+        CAPTION,
+        tone,
+        1.0,
+        on(MAIN, -MAIN_HALF_W + 0.020, Y_VISUAL - 0.034, 0.001),
+        XAlign::Left,
+        YAlign::Center,
+    );
+}
+
+fn save_card(s: &mut Scene, m: &Model) {
+    use gesture_lab::session::SaveOutcome;
     let cx = -0.195;
     let t = MAIN.at(cx, Y_VISUAL, 0.003);
-    s.lines.push(ring(
-        rounded_rect(&t, 0.046, 0.046, 0.023, 0.0),
-        0.0016,
-        tone.c(),
-    ));
-    match &r.verdict {
-        Verdict::Passed => {
+    let noun = target_noun(&m.view.target);
+    match &m.save {
+        Some(SaveOutcome::Saved { revision }) => {
+            s.lines.push(ring(
+                rounded_rect(&t, 0.046, 0.046, 0.023, 0.0),
+                0.0016,
+                ICE.c(),
+            ));
             s.lines
-                .push(geom::check(world(&t, Vec3::ZERO), 0.026, 0.0022, tone.c()))
+                .push(geom::check(world(&t, Vec3::ZERO), 0.026, 0.0022, ICE.c()));
+            s.text(
+                "save.word",
+                "Saved",
+                DISPLAY,
+                ICE,
+                1.0,
+                on(MAIN, cx + 0.036, Y_VISUAL + 0.012, 0.001),
+                XAlign::Left,
+                YAlign::Center,
+            );
+            s.text(
+                format!("save.sub.{revision}"),
+                format!("Your {noun} is live in every app (revision {revision})."),
+                BODY,
+                BONE,
+                1.0,
+                on(MAIN, cx + 0.036, Y_VISUAL - 0.016, 0.001),
+                XAlign::Left,
+                YAlign::Center,
+            );
         }
-        Verdict::Failed(_) => {
-            s.lines
-                .extend(geom::cross(world(&t, Vec3::ZERO), 0.026, 0.0020, tone.c()))
-        }
-        Verdict::InsufficientEvidence(_) => {
+        Some(SaveOutcome::Problem { headline, .. }) => {
+            s.lines.push(ring(
+                rounded_rect(&t, 0.046, 0.046, 0.023, 0.0),
+                0.0016,
+                AMBER.c(),
+            ));
             s.lines.push(geom::poly(
                 &[
                     world(&t, Vec3::new(0.0, 0.009, 0.0)),
                     world(&t, Vec3::new(0.0, -0.002, 0.0)),
                 ],
                 0.0020,
-                tone.c(),
+                AMBER.c(),
             ));
             s.lines.push(geom::sphere(
                 world(&t, Vec3::new(0.0, -0.009, 0.0)),
                 0.0020,
-                tone.c(),
+                AMBER.c(),
                 Vec3::Z,
             ));
+            s.text(
+                "save.word",
+                "Not saved yet",
+                TITLE,
+                AMBER,
+                1.0,
+                on(MAIN, cx + 0.036, Y_VISUAL + 0.018, 0.001),
+                XAlign::Left,
+                YAlign::Center,
+            );
+            s.text(
+                format!("save.why.{headline}"),
+                wrap_words(headline, 62),
+                CAPTION,
+                BONE,
+                1.0,
+                on(MAIN, cx + 0.036, Y_VISUAL + 0.002, 0.001),
+                XAlign::Left,
+                YAlign::Top,
+            );
+        }
+        None => {
+            let (fp, fneg, cp, cneg) = m.pools;
+            let ready = fp >= gesture_lab::session::NEED_FIT.0
+                && fneg >= gesture_lab::session::NEED_FIT.1
+                && cp >= gesture_lab::session::NEED_CHECK.0
+                && cneg >= gesture_lab::session::NEED_CHECK.1;
+            let line = if ready {
+                format!(
+                    "Ready: {} to learn from, {} to check with.",
+                    fp + fneg,
+                    cp + cneg
+                )
+            } else {
+                "I'll tell you what's missing, if anything.".to_string()
+            };
+            s.text(
+                format!("save.ready.{line}"),
+                line,
+                BODY,
+                BONE,
+                1.0,
+                on(MAIN, -MAIN_HALF_W + 0.020, Y_VISUAL + 0.010, 0.001),
+                XAlign::Left,
+                YAlign::Center,
+            );
+            s.text(
+                "save.safety",
+                "Nothing changes for your apps unless the check passes.",
+                CAPTION,
+                MIST,
+                1.0,
+                on(MAIN, -MAIN_HALF_W + 0.020, Y_VISUAL - 0.014, 0.001),
+                XAlign::Left,
+                YAlign::Center,
+            );
         }
     }
-    s.text(
-        "verdict.word",
-        word,
-        DISPLAY,
-        tone,
-        1.0,
-        on(MAIN, cx + 0.036, Y_VISUAL + 0.012, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-    let g = r
-        .per_gesture
-        .get(m.view.target.as_str())
-        .or_else(|| r.per_gesture.values().next());
-    if let Some(g) = g {
+}
+
+fn play_card(s: &mut Scene, m: &Model) {
+    let Some(p) = &m.play else { return };
+    for (i, (name, n, challenge, done)) in p.rows.iter().enumerate() {
+        let y = Y_VISUAL + 0.026 - 0.024 * i as f32;
+        let t = MAIN.at(-0.215, y, 0.003);
+        if *done {
+            s.lines
+                .push(geom::check(world(&t, Vec3::ZERO), 0.011, 0.0011, ICE.c()));
+        } else {
+            s.lines.push(ring(
+                rounded_rect(&t, 0.010, 0.010, 0.005, 0.0),
+                0.0008,
+                MIST.a(0.8),
+            ));
+        }
+        let tone = if *done { ICE } else { BONE };
         s.text(
-            "verdict.stats",
-            format!(
-                "{}/{} test {}s recalled · {} false in {:.1} s of near-misses · {} doubles",
-                g.recalled,
-                g.positive_takes,
-                target_noun(&m.view.target),
-                g.false_events,
-                g.negative_valid_ms / 1e3,
-                g.duplicate_completions
-            ),
+            format!("play.row.{i}.{done}.{challenge}"),
+            format!("{name}: {challenge}"),
             CAPTION,
-            BONE,
+            tone,
             1.0,
-            on(MAIN, cx + 0.036, Y_VISUAL - 0.016, 0.001),
+            on(MAIN, -0.200, y, 0.001),
             XAlign::Left,
             YAlign::Center,
         );
+        s.text(
+            format!("play.n.{i}.{n}"),
+            format!("× {n}"),
+            BODY,
+            AMBER,
+            1.0,
+            on(MAIN, 0.215, y, 0.001),
+            XAlign::Right,
+            YAlign::Center,
+        );
     }
-    let detail = match &r.verdict {
-        Verdict::Passed => "Ready to commit.".to_string(),
-        Verdict::Failed(x) | Verdict::InsufficientEvidence(x) => x.join("; "),
-    };
     s.text(
-        "verdict.detail",
-        clip(&detail, 72),
-        CAPTION,
-        MIST,
+        format!("play.score.{}", p.score),
+        format!("score {}", p.score),
+        TITLE,
+        AMBER,
         1.0,
-        on(MAIN, cx + 0.036, Y_VISUAL - 0.034, 0.001),
-        XAlign::Left,
+        on(MAIN, MAIN_HALF_W - 0.020, Y_TITLE, 0.001),
+        XAlign::Right,
         YAlign::Center,
     );
 }
 
-fn profile_state(s: &mut Scene, m: &Model) {
-    let x = -0.205;
-    let active = m
-        .active
-        .map(|a| format!("revision {a}"))
-        .unwrap_or_else(|| "none (starter)".into());
+fn done_card(s: &mut Scene, m: &Model) {
+    let x0 = -MAIN_HALF_W + 0.018;
     s.text(
-        "prof.head",
-        format!("Saved: revision {}", m.head),
-        BODY,
+        "title",
+        "All done?",
+        DISPLAY,
         BONE,
         1.0,
-        on(MAIN, x, Y_VISUAL + 0.022, 0.001),
+        on(MAIN, x0, Y_TITLE, 0.001),
         XAlign::Left,
         YAlign::Center,
     );
-    let live = m.active.is_some() && m.active == Some(m.head) && m.head > 0;
-    let (tone, mark) = if live {
-        (ICE, "Active for all apps: ")
-    } else {
-        (MIST, "Active for all apps: ")
-    };
-    s.text(
-        "prof.active",
-        format!("{mark}{active}"),
-        BODY,
-        tone,
-        1.0,
-        on(MAIN, x, Y_VISUAL - 0.002, 0.001),
-        XAlign::Left,
-        YAlign::Center,
-    );
-    if let Some(msg) = &m.message {
+    s.text("done.copy", "Saved gestures work in every app that uses stardust-gestures.\nClose the lab, then open one: the stardust-gestures demo counts them.", BODY, MIST, 1.0, on(MAIN, x0, Y_TEXT, 0.001), XAlign::Left, YAlign::Top);
+    for (i, (t, st)) in m.statuses.iter().enumerate() {
+        let y = Y_VISUAL + 0.020 - 0.022 * i as f32;
+        let tuned = st.starts_with("tuned");
+        let name = TARGETS
+            .iter()
+            .find(|x| x.1 == *t)
+            .map(|x| x.2)
+            .unwrap_or("?");
         s.text(
-            "prof.msg",
-            clip(msg, 72),
-            CAPTION,
-            MIST,
+            format!("done.st.{i}.{st}"),
+            format!("{name}: {st}"),
+            BODY,
+            if tuned { ICE } else { MIST },
             1.0,
-            on(MAIN, x, Y_VISUAL - 0.028, 0.001),
+            on(MAIN, x0 + 0.010, y, 0.001),
             XAlign::Left,
             YAlign::Center,
         );
     }
+}
+
+/// Break `s` into lines of at most `n` characters at spaces.
+fn wrap_words(s: &str, n: usize) -> String {
+    let mut out = String::new();
+    let mut line = 0;
+    for w in s.split_whitespace() {
+        if line > 0 && line + 1 + w.chars().count() > n {
+            out.push('\n');
+            line = 0;
+        } else if line > 0 {
+            out.push(' ');
+            line += 1;
+        }
+        out.push_str(w);
+        line += w.chars().count();
+    }
+    out
 }
 
 fn button(s: &mut Scene, m: &Model, c: &Ctl) {
@@ -1308,6 +1367,23 @@ fn button(s: &mut Scene, m: &Model, c: &Ctl) {
         return;
     }
     let lift = CAP_LIFT - (CAP_LIFT - 0.0015) * push;
+    if c.look == Look::Chip {
+        s.model(
+            format!("cap.{}.{:?}", c.id, c.look),
+            "chip",
+            CHIP,
+            c.surface.at(c.x, c.y, lift),
+        );
+        if h > 0.02 {
+            let t = c.surface.at(c.x, c.y, lift + 0.0004);
+            s.live.push(ring(
+                rounded_rect(&t, c.size[0] + 0.004, c.size[1] + 0.004, 0.010, 0.0),
+                0.0010 + 0.0008 * h,
+                ROSE.a(0.25 + 0.6 * h),
+            ));
+        }
+        return;
+    }
     s.model(
         format!("well.{}", c.id),
         "well",
@@ -1329,8 +1405,16 @@ fn button(s: &mut Scene, m: &Model, c: &Ctl) {
                 TITLE
             },
         ),
-        Look::Danger => (ROSE, BODY),
+        Look::Danger => (
+            ROSE,
+            if c.caption.chars().count() > 12 {
+                CAPTION
+            } else {
+                BODY
+            },
+        ),
         Look::Tile => (if c.on { BONE } else { BONE.k(0.85) }, TITLE),
+        Look::Small if c.caption.chars().count() > 12 => (BONE, CAPTION),
         _ => (BONE, BODY),
     };
     let label_y = if c.look == Look::Tile {
@@ -1392,6 +1476,8 @@ fn dial(s: &mut Scene, m: &Model, d: &DialSpec) {
     let v = m.dial_values.get(d.id).copied().unwrap_or(0.0);
     let (unit, turn, lo, hi, label) = match d.id {
         "Pinch enter" => ("mm", 10.0, 5.0, 80.0, "pinch enter"),
+        "Palm-up enter" => ("", 0.2, 0.3, 0.99, "palm-up enter"),
+        "Open-hand enter" => ("mm", 20.0, 40.0, 160.0, "open-hand enter"),
         "Palm-up hold" => ("ms", 500.0, 50.0, 3000.0, "palm-up hold"),
         "Range start" => ("ms", 500.0, -1000.0, 1000.0, "range start"),
         _ => ("ms", 500.0, -1000.0, 1000.0, "range end"),
@@ -1458,6 +1544,8 @@ fn dial(s: &mut Scene, m: &Model, d: &DialSpec) {
     ));
     let val = if unit == "mm" {
         format!("{v:.1}")
+    } else if unit.is_empty() {
+        format!("{v:.2}")
     } else {
         format!("{v:+.0}").replace('+', if d.id == "Palm-up hold" { "" } else { "+" })
     };
@@ -1568,12 +1656,12 @@ fn celebration(s: &mut Scene, t: f32, big: bool) {
     let fade = 1.0 - k.powi(3);
     // validation: around the verdict badge; activation: around the button that did it
     let (c, r) = if big {
-        (MAIN.at(SLOT_B, Y_ACTIONS, CAP_LIFT), 0.0)
+        (MAIN.at(SLOT_A, Y_ACTIONS, CAP_LIFT), 0.0)
     } else {
         (MAIN.at(-0.195, Y_VISUAL, 0.004), 0.026 + 0.022 * ease)
     };
     if big {
-        let (w, h) = (SECONDARY[0] + 0.03 * ease, SECONDARY[1] + 0.03 * ease);
+        let (w, h) = (PRIMARY[0] + 0.03 * ease, PRIMARY[1] + 0.03 * ease);
         s.live.push(ring(
             rounded_rect(&c, w, h, h / 2.0, 0.0),
             0.0012,

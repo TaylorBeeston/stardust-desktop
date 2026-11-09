@@ -520,8 +520,20 @@ cmd_hand_press_shown() {
   local n0; n0=$(grep -c 'UI_PRESSED' "$log" || true)
   cmd_hands route 0.25 >/dev/null
   cmd_hands poke "$wx" "$wy" "$wz" "$yaw" >/dev/null
+  # a loaded lab may log the press a little after the poke script ends: wait up to 1 s
+  for _ in $(seq 1 10); do [[ $(grep -c 'UI_PRESSED' "$log" || true) -gt $n0 ]] && break; sleep 0.1; done
   local n1; n1=$(grep -c 'UI_PRESSED' "$log" || true)
   cmd_hands home >/dev/null; cmd_hands route 0.03 >/dev/null
+  if [[ $n1 -eq $n0 ]]; then
+    # one visible retry (as for the pointer): logged as RETRY so a missed poke is never silent
+    echo "$(date -Iseconds) RETRY hand-press \"$1\" at $wx,$wy,$wz (no UI_PRESSED after the poke)" >> "$(evid_dir)/actions.log"
+    log "RETRY hand-press \"$1\" (no UI_PRESSED after the poke)"
+    cmd_hands route 0.25 >/dev/null
+    cmd_hands poke "$wx" "$wy" "$wz" "$yaw" >/dev/null
+    for _ in $(seq 1 10); do [[ $(grep -c 'UI_PRESSED' "$log" || true) -gt $n0 ]] && break; sleep 0.1; done
+    n1=$(grep -c 'UI_PRESSED' "$log" || true)
+    cmd_hands home >/dev/null; cmd_hands route 0.03 >/dev/null
+  fi
   [[ $n1 -gt $n0 ]] || die "hand poke on \"$1\" at $wx,$wy,$wz yaw $yaw produced no UI_PRESSED"
   local got; got=$(grep 'UI_PRESSED' "$log" | tail -1 | sed 's/.*UI_PRESSED //' || true)
   echo "$(date -Iseconds) hand-press \"$1\" at $wx,$wy,$wz yaw=$yaw presses=$((n1 - n0)) -> $got" >> "$(evid_dir)/actions.log"

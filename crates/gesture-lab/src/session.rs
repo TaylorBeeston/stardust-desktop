@@ -232,6 +232,7 @@ pub struct CalibrationSession {
     /// guided flow: an engine on the DRAFT profile, fed the same live inputs, so "Try" shows
     /// what the thresholds being tuned would detect (rebuilt whenever the draft changes)
     draft_engine: Option<(String, Engine)>,
+    draft_open_on: bool,
     /// Review rows are derived from disk; rebuilt only after take/label/split changes.
     review_cache: std::cell::RefCell<Option<(Vec<String>, Vec<TakeCard>)>>,
 }
@@ -273,6 +274,7 @@ impl CalibrationSession {
             pinned: false,
             save_outcome: None,
             draft_engine: None,
+            draft_open_on: false,
         };
         s.revalidate_draft();
         let draft_hash = s.draft_profile().map(|p| p.definition_hash().to_string());
@@ -1769,21 +1771,47 @@ impl CalibrationSession {
     pub fn preview_draft(
         &mut self,
         inputs: &[EngineInput],
-    ) -> Option<hand_gestures::RecognitionFrame> {
-        let profile = self.draft_profile()?;
+    ) -> (Option<hand_gestures::RecognitionFrame>, u32) {
+        let Some(profile) = self.draft_profile() else {
+            return (None, 0);
+        };
         let hash = profile.definition_hash().to_string();
         if self.draft_engine.as_ref().is_none_or(|(h, _)| *h != hash) {
             self.draft_engine = Some((hash, Engine::new(profile)));
         }
-        let (_, engine) = self.draft_engine.as_mut()?;
+        let target = self.target.clone();
+        let Some((_, engine)) = self.draft_engine.as_mut() else {
+            return (None, 0);
+        };
         let mut last = None;
+        let mut hits = 0;
         for i in inputs {
-            if let Ok(f) = engine.push(i.clone())
-                && !f.poses.is_empty()
-            {
-                last = Some(f);
+            if let Ok(f) = engine.push(i.clone()) {
+                // a hit: the target gesture completed (pinch, palm-up hold), or for the open
+                // hand pose its latch switching on
+                hits += f
+                    .gestures
+                    .iter()
+                    .filter(|e| {
+                        e.gesture_name == target
+                            && e.transition == hand_gestures::GestureTransition::Completed
+                    })
+                    .count() as u32;
+                if target == fit::OPEN_HAND && !f.latches.is_empty() {
+                    let on = f.latches.iter().any(|l| {
+                        l.pose == hand_gestures::ids::OPEN_HAND
+                            && l.latch == hand_gestures::PoseLatch::Active
+                    });
+                    if on && !self.draft_open_on {
+                        hits += 1;
+                    }
+                    self.draft_open_on = on;
+                }
+                if !f.poses.is_empty() {
+                    last = Some(f);
+                }
             }
         }
-        last
+        (last, hits)
     }
 }

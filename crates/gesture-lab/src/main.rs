@@ -46,8 +46,8 @@ const GIT_REV: &str = match option_env!("GESTURE_LAB_GIT_REV") {
 
 /// Inspector wrap widths (characters) and line budgets for the two wings.
 const WING_WRAP: usize = 46;
-const WING_LINES_L: usize = 38;
-const WING_LINES_R: usize = 31;
+const WING_LINES_L: usize = 22;
+const WING_LINES_R: usize = 11;
 
 /// Break lines longer than `width` characters at spaces; continuations are indented.
 fn wrap(text: &str, width: usize) -> String {
@@ -175,6 +175,12 @@ struct UiState {
     cpu_mark: Option<(u64, u64)>,
     /// frames seen from the server; meshes are placed only after a few (see reify)
     server_frames: u64,
+    /// the take being recorded was started from Teach (Stop finishes it the guided way)
+    guided_rec: bool,
+    /// the Done card is open
+    done_open: bool,
+    /// Try: when the draft last recognised the target (for a short flash)
+    try_flash: Option<f32>,
 }
 
 struct Runtime {
@@ -195,6 +201,11 @@ struct Runtime {
     perf: Perf,
     source_generation: Option<u64>,
     ui: UiState,
+    /// latest frame of the session's DRAFT engine (what Try shows)
+    draft_last: Option<RecognitionFrame>,
+    /// Try: how many times the draft recognised the target since entering Try
+    try_hits: u32,
+    play: ui::play::Playground,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -223,49 +234,52 @@ impl Runtime {
             recording: self.session.recording().is_some(),
             ranges_pending: self.session.pending_ranges().is_some(),
             ghost_on: self.session.guidance().mode != gesture_lab::guidance::GuidanceMode::Off,
-            activate_next: {
-                let head = self.session.store().head().unwrap_or(0);
-                head > 0 && self.session.store().active().map(|a| a.revision) != Some(head)
+            chips: self
+                .chip_cards()
+                .iter()
+                .map(|c| self.discardable(c))
+                .collect(),
+            pinned: self.session.pinned(),
+            save: match self.session.save_outcome() {
+                None => layout::SaveState::NotTried,
+                Some(gesture_lab::session::SaveOutcome::Saved { .. }) => layout::SaveState::Saved,
+                Some(gesture_lab::session::SaveOutcome::Problem { fix, .. }) => {
+                    layout::SaveState::Problem(*fix)
+                }
             },
-            live: {
-                let head = self.session.store().head().unwrap_or(0);
-                head > 0 && self.session.store().active().map(|a| a.revision) == Some(head)
-            },
+            done_open: self.ui.done_open,
         }
     }
+    /// The takes Teach shows as chips: the newest six for the current target (its examples
+    /// and every near-miss), newest first.
+    fn chip_cards(&self) -> Vec<gesture_lab::session::TakeCard> {
+        let t = self.session.target().to_string();
+        self.session
+            .take_cards()
+            .into_iter()
+            .filter(|c| c.gesture == t || c.negative())
+            .take(6)
+            .collect()
+    }
+    fn discardable(&self, c: &gesture_lab::session::TakeCard) -> bool {
+        c.counts() && (c.fit_take || c.tracking_dropout)
+    }
     /// Which steps are done, and the first one that isn't.
-    fn progress(&self) -> ([bool; 7], Option<Step>) {
+    fn progress(&self) -> ([bool; 5], Option<Step>) {
+        use gesture_lab::session::{NEED_CHECK, NEED_FIT, SaveOutcome};
         let s = &self.session;
-        let cards = s.take_cards();
-        let t = s.target();
-        let n = |held: bool, neg: bool| {
-            cards
-                .iter()
-                .filter(|c| {
-                    c.counts()
-                        && c.held_out == held
-                        && if neg { c.negative() } else { c.gesture == t }
-                })
-                .count()
-        };
-        let head = s.store().head().unwrap_or(0);
-        let active = s.store().active().map(|a| a.revision);
+        let (fp, fneg, cp, cneg) = s.pool_counts();
+        let saved = matches!(s.save_outcome(), Some(SaveOutcome::Saved { .. }));
         let done = [
-            !cards.is_empty() || self.ui.step != Step::Choose,
-            n(false, false) >= 2 && n(false, true) >= 1,
-            n(true, false) >= 2 && n(true, true) >= 1,
-            !cards.is_empty()
-                && cards.iter().all(|c| {
-                    matches!(
-                        c.label,
-                        gesture_lab::session::LabelState::Confirmed
-                            | gesture_lab::session::LabelState::Excluded
-                    )
-                }),
-            matches!(s.last_fit(), Some(FitOutcome::Candidate { .. })),
-            s.last_validation()
-                .is_some_and(|r| r.verdict == Verdict::Passed),
-            head > 0 && active == Some(head),
+            fp + fneg + cp + cneg > 0 || self.ui.step != Step::Pick,
+            saved
+                || (fp >= NEED_FIT.0
+                    && fneg >= NEED_FIT.1
+                    && cp >= NEED_CHECK.0
+                    && cneg >= NEED_CHECK.1),
+            saved || s.pinned() || matches!(s.last_fit(), Some(FitOutcome::Candidate { .. })),
+            saved,
+            self.play.all_done(),
         ];
         let next = Step::ALL
             .iter()
@@ -303,8 +317,43 @@ impl Lab {
             let before_active = rt.session.store().active().map(|a| a.revision);
             let s = &mut rt.session;
             match cmd {
-                Cmd::Rec(k) => s.begin_take(k),
+                Cmd::Rec(k) => {
+                    rt.ui.guided_rec = false;
+                    s.begin_take(k)
+                }
+                Cmd::GuidedRec { near_miss } => {
+                    rt.ui.guided_rec = true;
+                    s.begin_guided_take(near_miss)
+                }
+                Cmd::Stop if rt.ui.guided_rec => {
+                    rt.ui.guided_rec = false;
+                    s.end_guided_take()
+                }
                 Cmd::Stop => s.end_take(),
+                Cmd::Discard(slot) => {
+                    let id = rt.chip_cards().get(slot).map(|c| c.full_id.clone());
+                    if let Some(id) = id {
+                        rt.session.discard_take(&id);
+                    }
+                }
+                Cmd::Refit => s.refit(),
+                Cmd::Save => s.save(),
+                Cmd::Fix(f) => {
+                    s.apply_fix(f);
+                    // a failed Save always set its check takes aside, so the next thing to do
+                    // is record fresh ones: go where they are recorded
+                    rt.ui.step = Step::Teach;
+                }
+                Cmd::PlayReset => rt.play.reset(),
+                Cmd::Done => rt.ui.done_open = true,
+                Cmd::DoneBack => rt.ui.done_open = false,
+                Cmd::Close => {
+                    if s.recording().is_some() {
+                        s.end_take();
+                    }
+                    tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "closed", "detail": {"by": "Close lab"}}));
+                    std::process::exit(0);
+                }
                 Cmd::Confirm => s.confirm_labels(),
                 Cmd::Exclude => s.exclude_last("excluded in review"),
                 Cmd::Fit => s.fit(),
@@ -318,13 +367,19 @@ impl Lab {
                 Cmd::NextRange => s.select_next_range(),
                 Cmd::DeleteLast => s.delete_last(),
                 Cmd::Export => s.export_takes(),
-                Cmd::Goto(step) => rt.ui.step = step,
+                Cmd::Goto(step) => {
+                    if step == Step::Try && rt.ui.step != Step::Try {
+                        rt.try_hits = 0;
+                    }
+                    rt.ui.step = step
+                }
                 Cmd::Inspector => rt.ui.inspector = !rt.ui.inspector,
             }
             // a light celebration, once, when a fit validates or a profile goes live
             let now = rt.ui.now;
             match cmd {
                 Cmd::Validate if rt.session.last_validation().is_some_and(|r| r.verdict == Verdict::Passed) => rt.ui.celebrate = Some((now, false)),
+                Cmd::Save if matches!(rt.session.save_outcome(), Some(gesture_lab::session::SaveOutcome::Saved { .. })) => rt.ui.celebrate = Some((now, true)),
                 Cmd::Activate => {
                     let a = rt.session.store().active().map(|a| a.revision);
                     if a.is_some() && a != before_active || a.is_some() && a == rt.session.store().head().ok() {
@@ -380,6 +435,17 @@ impl Lab {
                 rt.session.set_source(rt.recognizer.adapter().observed_fingerprint());
             }
             rt.session.ingest(&upd.inputs);
+            let (f, hits) = rt.session.preview_draft(&upd.inputs);
+            if let Some(f) = f {
+                rt.draft_last = Some(f);
+            } else if rt.hands.is_empty() {
+                rt.draft_last = None;
+            }
+            if hits > 0 && rt.ui.step == Step::Try {
+                rt.try_hits += hits;
+                rt.ui.try_flash = Some(rt.ui.now);
+                tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "try_hit", "detail": {"target": rt.session.target(), "total": rt.try_hits}}));
+            }
             for e in &upd.events {
                 tracing::info!(target: "gesture_lab", "LAB_EVENT {}", serde_json::json!({"event": "preview_gesture", "detail": {"gesture": e.gesture_name, "transition": gesture_lab::codec::transition_name(e.transition), "epoch": e.recognition_epoch.0, "profile_revision": e.profile_revision, "definition_hash": e.definition_hash, "instance": e.instance}}));
             }
@@ -416,7 +482,12 @@ impl Lab {
 
 /// The target pose's most limiting gate in the latest frame, for the live meter.
 fn live_gate(rt: &Runtime) -> Option<views::Gate> {
-    let f = rt.last.as_ref()?;
+    // Try shows what the DRAFT being tuned detects; elsewhere the active profile
+    let f = if rt.ui.step == Step::Try {
+        rt.draft_last.as_ref()?
+    } else {
+        rt.last.as_ref()?
+    };
     let pose = target_pose(rt.session.target());
     let pf = f.poses.first()?;
     let ev = pf.evidence.iter().find(|e| e.name == pose)?;
@@ -745,7 +816,6 @@ fn build_frame(rt: &mut Runtime) -> Frame {
     let controls = layout::controls(&view);
     let dial_specs = layout::dials(&view);
     let (done, suggested) = rt.progress();
-    let cards = rt.session.take_cards();
     let draft = rt.session.draft_values().clone();
     let enter_mm = draft.get(ids::PINCH_GAP_ENTER).copied().unwrap_or(0.025) * 1e3;
     let hold_ms = draft.get(ids::PALM_UP_HOLD_MS).copied().unwrap_or(300.0);
@@ -768,6 +838,22 @@ fn build_frame(rt: &mut Runtime) -> Frame {
             rt.dials.current("hold", hold_ms as f32, STEP_MS),
         ),
         (
+            "Palm-up enter",
+            rt.dials.current(
+                "palm.enter",
+                draft.get(ids::PALM_UP_ENTER).copied().unwrap_or(0.8) as f32,
+                0.01,
+            ),
+        ),
+        (
+            "Open-hand enter",
+            rt.dials.current(
+                "open.enter",
+                (draft.get(ids::OPEN_SPREAD_ENTER).copied().unwrap_or(0.08) * 1e3) as f32,
+                STEP_PINCH_MM,
+            ),
+        ),
+        (
             "Range start",
             rt.dials.current("range.start", trim_start as f32, STEP_MS),
         ),
@@ -787,9 +873,6 @@ fn build_frame(rt: &mut Runtime) -> Frame {
         gesture_lab::guidance::GuidanceMode::Personal => "yours",
         gesture_lab::guidance::GuidanceMode::Generic => "generic",
     };
-    let message = rt.session.messages.last().cloned();
-    let head = rt.session.store().head().unwrap_or(0);
-    let active = rt.session.store().active().map(|a| a.revision);
     let build = &GIT_REV[..GIT_REV.len().min(10)];
     let scene = views::build(&views::Model {
         view: &view,
@@ -799,20 +882,23 @@ fn build_frame(rt: &mut Runtime) -> Frame {
         hover: &rt.ui.hover,
         push: &rt.ui.push,
         now: rt.ui.now,
-        cards: &cards,
         gate: rt.ui.gate.clone(),
         needle: rt.ui.needle,
-        draft: &draft,
         fit: rt.session.last_fit(),
-        validation: rt.session.last_validation(),
-        head,
-        active,
         ranges,
         done,
         suggested,
+        chips: chip_views(rt),
+        pools: rt.session.pool_counts(),
+        save: rt.session.save_outcome().cloned(),
+        pinned: rt.session.pinned(),
+        statuses: statuses(rt),
+        marks: marks(rt),
+        play: (rt.ui.step == Step::Play).then(|| rt.play.view()),
+        try_hits: rt.try_hits,
+        try_flash: rt.ui.try_flash,
         dial_values: dial_values.clone(),
         recording,
-        message,
         ghost_mode,
         celebrate: rt.ui.celebrate,
         inspector_text: rt
@@ -942,6 +1028,108 @@ fn check_finite(scene: &views::Scene, hands: &[stardust_xr_fusion::drawable::Lin
     }
 }
 
+/// A dial nudge on an "at least" gate keeps the hysteresis width: the exit moves with the
+/// enter (so the pair never crosses), and the value is pinned until Re-fit.
+fn nudge_band(rt: &mut Runtime, enter_id: &str, exit_id: &str, enter: f64) {
+    let d = rt.session.draft_values();
+    let (old_enter, old_exit) = (
+        d.get(enter_id).copied().unwrap_or(enter),
+        d.get(exit_id).copied().unwrap_or(enter),
+    );
+    let exit = ((enter - (old_enter - old_exit)) * 1e4).round() / 1e4;
+    // move the leading edge first so enter and exit never cross (works for "at least" gates,
+    // enter above exit, and "at most" gates like the pinch gap, enter below exit)
+    if (enter >= old_enter) == (old_enter >= old_exit) {
+        rt.session.nudge(enter_id, enter);
+        rt.session.nudge(exit_id, exit);
+    } else {
+        rt.session.nudge(exit_id, exit);
+        rt.session.nudge(enter_id, enter);
+    }
+}
+
+fn chip_views(rt: &Runtime) -> Vec<views::ChipView> {
+    use gesture_lab::session::CardVerdict as V;
+    let noun = layout::target_noun(rt.session.target());
+    rt.chip_cards()
+        .iter()
+        .map(|c| {
+            let verdict = rt.session.card_verdict(c);
+            let kind = if c.negative() { "near-miss" } else { noun };
+            let value = c
+                .value
+                .map(|v| {
+                    if rt.session.target() == "palm_up_hold" {
+                        format!(" · {v:.2}")
+                    } else {
+                        format!(" · {:.0} mm", v * 1e3)
+                    }
+                })
+                .unwrap_or_default();
+            let discard = rt.discardable(c);
+            let sub = match verdict {
+                V::Seen => "recognised".to_string(),
+                V::Missed => "missed · poke to discard".to_string(),
+                V::Ignored => "ignored, good".to_string(),
+                V::WouldFire => "would trigger · poke to discard".to_string(),
+                V::Odd => "odd one out · poke to discard".to_string(),
+                V::TrackingDropped => "tracking dropped · poke to discard".to_string(),
+                V::Check => "kept for the Save check".to_string(),
+                V::Discarded => "discarded".to_string(),
+                V::Unknown => {
+                    if discard {
+                        "poke to discard".to_string()
+                    } else {
+                        String::new()
+                    }
+                }
+            };
+            views::ChipView {
+                title: format!("{kind}{value}"),
+                sub,
+                verdict,
+                discardable: discard,
+            }
+        })
+        .collect()
+}
+
+/// "tuned · rev N" when the ACTIVE profile differs from the starter for that gesture.
+fn statuses(rt: &Runtime) -> Vec<(&'static str, String)> {
+    let p = rt.recognizer.core().profile();
+    let starter = Profile::starter();
+    let rev = rt.session.store().active().map(|a| a.revision);
+    [
+        ("index_pinch", ids::PINCH_GAP_ENTER),
+        ("palm_up_hold", ids::PALM_UP_ENTER),
+        ("open_hand", ids::OPEN_SPREAD_ENTER),
+    ]
+    .into_iter()
+    .map(|(g, id)| {
+        let tuned = (p.value(id) - starter.value(id)).abs() > 1e-9;
+        (
+            g,
+            if tuned {
+                format!("tuned · rev {}", rev.unwrap_or(0))
+            } else {
+                "default".to_string()
+            },
+        )
+    })
+    .collect()
+}
+
+/// Fit takes of the current target as (value, positive) marks for the Try track.
+fn marks(rt: &Runtime) -> Vec<(f32, bool)> {
+    let t = rt.session.target().to_string();
+    rt.session
+        .take_cards()
+        .iter()
+        .filter(|c| c.counts() && c.fit_take && (c.gesture == t || c.negative()))
+        .filter_map(|c| c.value.map(|v| (v as f32, !c.negative())))
+        .collect()
+}
+
 /// One line per layout change: which controls exist and where (screen pixels for pointer
 /// drives, client-root metres + yaw for the simulated hand). Drives read the latest one.
 fn log_layout(rt: &mut Runtime, view: &View, controls: &[layout::Ctl]) {
@@ -1060,9 +1248,23 @@ impl Reify for Lab {
                 "Pinch enter" => LabDial::new(d.id, v, layout::DIAL_R, 10.0, 5.0..80.0, |s: &mut Lab, v: f32| {
                     s.with_mut(|rt| {
                         rt.dials.set("pinch", v);
-                        rt.session.set_param(ids::PINCH_GAP_ENTER, (quantize(v, STEP_PINCH_MM) as f64 / 1e3 * 1e4).round() / 1e4)
+                        nudge_band(rt, ids::PINCH_GAP_ENTER, ids::PINCH_GAP_EXIT, (quantize(v, STEP_PINCH_MM) as f64 / 1e3 * 1e4).round() / 1e4)
                     });
                     tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_mm\":{v:.2}}}", ids::PINCH_GAP_ENTER);
+                }, |s: &mut Lab, id, f| s.feel(id, f)),
+                "Palm-up enter" => LabDial::new(d.id, v, layout::DIAL_R, 0.2, 0.3..0.99, |s: &mut Lab, v: f32| {
+                    s.with_mut(|rt| {
+                        rt.dials.set("palm.enter", v);
+                        nudge_band(rt, ids::PALM_UP_ENTER, ids::PALM_UP_EXIT, (quantize(v, 0.01) as f64 * 100.0).round() / 100.0);
+                    });
+                    tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display\":{v:.3}}}", ids::PALM_UP_ENTER);
+                }, |s: &mut Lab, id, f| s.feel(id, f)),
+                "Open-hand enter" => LabDial::new(d.id, v, layout::DIAL_R, 20.0, 40.0..160.0, |s: &mut Lab, v: f32| {
+                    s.with_mut(|rt| {
+                        rt.dials.set("open.enter", v);
+                        nudge_band(rt, ids::OPEN_SPREAD_ENTER, ids::OPEN_SPREAD_EXIT, (quantize(v, STEP_PINCH_MM) as f64 / 1e3 * 1e4).round() / 1e4);
+                    });
+                    tracing::info!(target: "gesture_lab", "LAB_EVENT {{\"event\":\"dial\",\"id\":\"{}\",\"display_mm\":{v:.2}}}", ids::OPEN_SPREAD_ENTER);
                 }, |s: &mut Lab, id, f| s.feel(id, f)),
                 "Palm-up hold" => LabDial::new(d.id, v, layout::DIAL_R, 500.0, 50.0..3000.0, |s: &mut Lab, v: f32| {
                     s.with_mut(|rt| {
@@ -1225,8 +1427,11 @@ impl ClientState for Lab {
             up: None,
             perf: Perf::default(),
             source_generation: None,
+            draft_last: None,
+            try_hits: 0,
+            play: ui::play::Playground::default(),
             ui: UiState {
-                step: Step::Choose,
+                step: Step::Pick,
                 inspector: false,
                 feel: HashMap::new(),
                 hover: HashMap::new(),
@@ -1245,6 +1450,9 @@ impl ClientState for Lab {
                 reify_ns: Vec::with_capacity(600),
                 cpu_mark: None,
                 server_frames: 0,
+                guided_rec: false,
+                done_open: false,
+                try_flash: None,
             },
         };
         // resume where the person left off: the first step that isn't done yet

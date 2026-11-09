@@ -25,9 +25,9 @@ for i in $(seq 1 "$N"); do
       # the pre-milestone-6 lab (control): same churn with its own buttons
       "$H" press "Ghost guidance"; "$H" press "Target gesture"; "$H" hands play pinch; "$H" press "Target gesture"
     else
-      "$H" press "Step: Record"; "$H" press "Inspector"; "$H" press "Step: Fit"; "$H" press "Inspector"
+      "$H" press "Step: Teach"; "$H" press "Inspector"; "$H" press "Step: Try"; "$H" press "Inspector"
       "$H" hands play pinch
-      "$H" press "Step: Choose"
+      "$H" press "Step: Pick"
     fi
   } >> "$E/stress.log" 2>&1
   if ! alive; then died=1; echo "server died in cycle $i" | tee -a "$E/stress.log"; break; fi

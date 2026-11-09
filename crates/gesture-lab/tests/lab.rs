@@ -1481,7 +1481,7 @@ fn the_draft_preview_engine_follows_the_draft_immediately() {
             SpaceEpoch(1),
             pose,
         ));
-        s.preview_draft(&[i]).unwrap()
+        s.preview_draft(&[i]).0.unwrap()
     };
     let active = |fr: &RecognitionFrame| {
         fr.latches

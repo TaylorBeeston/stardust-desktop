@@ -4,6 +4,7 @@ pub mod elements;
 pub mod geom;
 pub mod layout;
 pub mod mesh;
+pub mod play;
 pub mod theme;
 pub mod views;
 
@@ -89,7 +90,16 @@ pub fn generate_meshes() -> std::io::Result<HashMap<String, PathBuf>> {
     let cap = |w: f32, h: f32, s: &Shade| {
         mesh::rounded_slab(w, h, (h / 2.0).min(0.014), 0.007, 0.0028, s).solid()
     };
-    for size in [PRIMARY, SECONDARY, TERTIARY, STOP, SMALL, TILE] {
+    for size in [
+        PRIMARY,
+        SECONDARY,
+        TERTIARY,
+        STOP,
+        SMALL,
+        TILE,
+        HDR_INSPECT,
+        HDR_DONE,
+    ] {
         put(mesh_key("cap.primary", size), cap(size[0], size[1], &amber))?;
         put(mesh_key("cap.slate", size), cap(size[0], size[1], &slate()))?;
         put(mesh_key("cap.stop", size), cap(size[0], size[1], &rose))?;
@@ -101,12 +111,12 @@ pub fn generate_meshes() -> std::io::Result<HashMap<String, PathBuf>> {
         )?;
     }
     put(
-        mesh_key("chip", [0.145, 0.032]),
+        mesh_key("chip", CHIP),
         mesh::rounded_slab(
-            0.145,
-            0.032,
+            CHIP[0],
+            CHIP[1],
             0.010,
-            0.002,
+            0.004,
             0.0015,
             &Shade {
                 top: SLATE.k(1.7).v(0.95),

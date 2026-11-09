@@ -2,62 +2,62 @@
 //! they sit on (client-root metres, eye at the origin looking −Z).
 
 use super::theme::*;
-use gesture_lab::session::TakeKind;
+use gesture_lab::session::{SaveFix, TakeKind};
 use glam::{Quat, Vec3};
 use stardust_xr_fusion::spatial::Transform;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
-    Choose,
-    Record,
-    Test,
-    Review,
-    Fit,
-    Validate,
-    Activate,
+    Pick,
+    Teach,
+    Try,
+    Save,
+    Play,
 }
 impl Step {
-    pub const ALL: [Step; 7] = [
-        Step::Choose,
-        Step::Record,
-        Step::Test,
-        Step::Review,
-        Step::Fit,
-        Step::Validate,
-        Step::Activate,
-    ];
+    pub const ALL: [Step; 5] = [Step::Pick, Step::Teach, Step::Try, Step::Save, Step::Play];
     pub fn index(self) -> usize {
         Step::ALL.iter().position(|s| *s == self).unwrap()
     }
     pub fn name(self) -> &'static str {
         match self {
-            Step::Choose => "Choose",
-            Step::Record => "Record",
-            Step::Test => "Test",
-            Step::Review => "Review",
-            Step::Fit => "Fit",
-            Step::Validate => "Validate",
-            Step::Activate => "Activate",
+            Step::Pick => "Pick",
+            Step::Teach => "Teach",
+            Step::Try => "Try",
+            Step::Save => "Save",
+            Step::Play => "Play",
         }
     }
     /// The step chip's control id (what drives press to reveal this step).
     pub fn chip(self) -> &'static str {
         match self {
-            Step::Choose => "Step: Choose",
-            Step::Record => "Step: Record",
-            Step::Test => "Step: Test",
-            Step::Review => "Step: Review",
-            Step::Fit => "Step: Fit",
-            Step::Validate => "Step: Validate",
-            Step::Activate => "Step: Activate",
+            Step::Pick => "Step: Pick",
+            Step::Teach => "Step: Teach",
+            Step::Try => "Step: Try",
+            Step::Save => "Step: Save",
+            Step::Play => "Step: Play",
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd {
-    Rec(TakeKind),
+    // guided flow
+    SetTarget(&'static str),
+    GuidedRec { near_miss: bool },
     Stop,
+    Discard(usize),
+    Refit,
+    Save,
+    Fix(SaveFix),
+    PlayReset,
+    Done,
+    DoneBack,
+    Close,
+    Goto(Step),
+    Inspector,
+    // expert controls (Inspector): the full pipeline, one button per stage
+    Rec(TakeKind),
     Confirm,
     Exclude,
     Fit,
@@ -66,13 +66,10 @@ pub enum Cmd {
     Undo,
     Activate,
     Guidance,
-    SetTarget(&'static str),
     SuggestRanges,
     NextRange,
     DeleteLast,
     Export,
-    Goto(Step),
-    Inspector,
 }
 
 /// What a control looks like (its cap mesh and label treatment).
@@ -92,6 +89,8 @@ pub enum Look {
     Rail,
     /// small slate cap (header toggle, inspector actions)
     Small,
+    /// a take chip in Teach (poke to discard)
+    Chip,
 }
 
 pub const PRIMARY: [f32; 2] = [0.160, 0.052];
@@ -166,21 +165,44 @@ pub const Y_RAIL: f32 = 0.112;
 pub const Y_TITLE: f32 = 0.058;
 pub const Y_TEXT: f32 = 0.026;
 pub const Y_VISUAL: f32 = -0.050;
-pub const Y_ACTIONS: f32 = -0.135;
-/// Gesture tiles fill the visual band and the (empty) action row of step 1.
-pub const Y_TILES: f32 = -0.072;
+pub const Y_ACTIONS: f32 = -0.139;
+/// Gesture tiles in step 1 (no action row there).
+pub const Y_TILES: f32 = -0.058;
 /// Action slots (x centre on MAIN): primary, secondary, tertiary; Stop spans B+C.
 pub const SLOT_A: f32 = -0.145;
 pub const SLOT_B: f32 = 0.020;
-pub const SLOT_C: f32 = 0.165;
 pub const SLOT_STOP: f32 = 0.095;
-pub const RAIL_X0: f32 = -0.207;
-pub const RAIL_PITCH: f32 = 0.069;
+pub const RAIL_X0: f32 = -0.205;
+pub const RAIL_PITCH: f32 = 0.075;
+/// Header buttons.
+pub const HDR_INSPECT: [f32; 2] = [0.085, 0.042];
+pub const HDR_DONE: [f32; 2] = [0.070, 0.042];
+pub const HDR_INSPECT_X: f32 = MAIN_HALF_W - 0.007 - HDR_DONE[0] - 0.014 - HDR_INSPECT[0] / 2.0;
+pub const HDR_DONE_X: f32 = MAIN_HALF_W - 0.007 - HDR_DONE[0] / 2.0;
+/// Teach: take chips (newest first), each pokeable to discard when it may be discarded.
+pub const CHIP: [f32; 2] = [0.145, 0.040];
+pub const CHIP_ROWS: [f32; 2] = [-0.024, -0.078];
+pub const CHIP_COLS: [f32; 3] = [-0.160, 0.0, 0.160];
+pub const DISCARD_IDS: [&str; 6] = [
+    "Discard 1",
+    "Discard 2",
+    "Discard 3",
+    "Discard 4",
+    "Discard 5",
+    "Discard 6",
+];
 /// Dials in the visual band.
 pub const DIAL_R: f32 = 0.032;
-pub const DIAL_TURN_X: f32 = 0.170;
+pub const DIAL_TURN_X: f32 = 0.185;
+pub const DIAL_TURN2_X: f32 = 0.085;
 pub const DIAL_RANGE_START_X: f32 = 0.055;
 pub const DIAL_RANGE_END_X: f32 = 0.170;
+/// Inspector expert grid: two columns, rows from the bottom of each wing.
+pub const EXPERT_COLS: [f32; 2] = [-0.062, 0.062];
+pub const EXPERT_ROW0: f32 = WING_Y.0 + 0.040;
+pub const EXPERT_PITCH: f32 = 0.056;
+pub const EXPERT_ROWS_L: usize = 3;
+pub const EXPERT_ROWS_R: usize = 5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ctl {
@@ -204,6 +226,14 @@ pub struct DialSpec {
     pub y: f32,
 }
 
+/// Where the guided Save stands (decides the Save step's buttons).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SaveState {
+    NotTried,
+    Saved,
+    Problem(Option<SaveFix>),
+}
+
 /// Everything that decides which controls exist right now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -213,10 +243,13 @@ pub struct View {
     pub recording: bool,
     pub ranges_pending: bool,
     pub ghost_on: bool,
-    /// a committed revision exists that isn't active yet: Activate becomes the primary
-    pub activate_next: bool,
-    /// HEAD is committed and active for every app: nothing left to do, no primary
-    pub live: bool,
+    /// Teach: for each shown take chip (newest first, ≤ 6), whether one poke may discard it
+    pub chips: Vec<bool>,
+    /// Try: a manual nudge pins the threshold (Re-fit is offered)
+    pub pinned: bool,
+    pub save: SaveState,
+    /// the Done card is open (Close / Back)
+    pub done_open: bool,
 }
 
 pub const TARGETS: [(&str, &str, &str); 3] = [
@@ -266,25 +299,98 @@ fn ctl(
     }
 }
 
+/// The expert controls (the old one-button-per-stage pipeline), in Inspector order.
+fn expert(v: &View) -> Vec<(&'static str, String, Cmd, Look)> {
+    let (kf, idf) = rec_kind(&v.target, false);
+    let (kh, idh) = rec_kind(&v.target, true);
+    let noun = target_noun(&v.target);
+    vec![
+        // left wing
+        (idf, format!("Rec fit {noun}"), Cmd::Rec(kf), Look::Small),
+        (
+            "Rec fit negative",
+            "Rec fit near-miss".into(),
+            Cmd::Rec(TakeKind::FitNegative),
+            Look::Small,
+        ),
+        (idh, format!("Rec check {noun}"), Cmd::Rec(kh), Look::Small),
+        (
+            "Rec held-out negative",
+            "Rec check near-miss".into(),
+            Cmd::Rec(TakeKind::HeldOutNegative),
+            Look::Small,
+        ),
+        (
+            "Confirm labels",
+            "Confirm labels".into(),
+            Cmd::Confirm,
+            Look::Small,
+        ),
+        (
+            "Exclude last",
+            "Exclude last".into(),
+            Cmd::Exclude,
+            Look::Small,
+        ),
+        // right wing
+        ("Fit", "Fit".into(), Cmd::Fit, Look::Small),
+        ("Validate", "Validate".into(), Cmd::Validate, Look::Small),
+        ("Commit", "Commit".into(), Cmd::Commit, Look::Small),
+        (
+            "Activate (all apps)",
+            "Activate".into(),
+            Cmd::Activate,
+            Look::Small,
+        ),
+        ("Undo", "Undo".into(), Cmd::Undo, Look::Small),
+        ("Ghost guidance", "Ghost".into(), Cmd::Guidance, Look::Small),
+        (
+            "Suggest ranges",
+            "Suggest ranges".into(),
+            Cmd::SuggestRanges,
+            Look::Small,
+        ),
+        (
+            "Export takes",
+            "Export takes".into(),
+            Cmd::Export,
+            Look::Small,
+        ),
+        (
+            "Delete last take",
+            "Delete last take".into(),
+            Cmd::DeleteLast,
+            Look::Danger,
+        ),
+    ]
+}
+
 /// The controls that exist in `v`, in drawing order.
 pub fn controls(v: &View) -> Vec<Ctl> {
     let mut out = Vec::new();
-    // header + rail: always there
+    // header: Inspector + Done (Done hides while its own card is open)
     let mut insp = ctl(
         "Inspector",
-        if v.inspector {
-            "Hide inspector"
-        } else {
-            "Inspector"
-        },
+        if v.inspector { "Hide" } else { "Inspector" },
         Cmd::Inspector,
         Look::Small,
-        MAIN_HALF_W - 0.024 - SMALL[0] / 2.0,
+        HDR_INSPECT_X,
         Y_HEADER,
-        SMALL,
+        HDR_INSPECT,
     );
     insp.on = v.inspector;
     out.push(insp);
+    if !v.done_open {
+        out.push(ctl(
+            "Done",
+            "Done",
+            Cmd::Done,
+            Look::Small,
+            HDR_DONE_X,
+            Y_HEADER,
+            HDR_DONE,
+        ));
+    }
     for (i, s) in Step::ALL.iter().enumerate() {
         let mut c = ctl(
             s.chip(),
@@ -299,7 +405,26 @@ pub fn controls(v: &View) -> Vec<Ctl> {
         out.push(c);
     }
     let noun = target_noun(&v.target);
-    if v.recording {
+    if v.done_open {
+        out.push(ctl(
+            "Close lab",
+            "Close the lab",
+            Cmd::Close,
+            Look::Primary,
+            SLOT_A,
+            Y_ACTIONS,
+            PRIMARY,
+        ));
+        out.push(ctl(
+            "Done: back",
+            "Back",
+            Cmd::DoneBack,
+            Look::Secondary,
+            SLOT_B,
+            Y_ACTIONS,
+            SECONDARY,
+        ));
+    } else if v.recording {
         out.push(ctl(
             "Stop take",
             "Stop take",
@@ -309,9 +434,19 @@ pub fn controls(v: &View) -> Vec<Ctl> {
             Y_ACTIONS,
             STOP,
         ));
+    } else if v.ranges_pending {
+        out.push(ctl(
+            "Next range",
+            "Next range",
+            Cmd::NextRange,
+            Look::Small,
+            -0.150,
+            Y_VISUAL - 0.020,
+            SMALL,
+        ));
     } else {
         match v.step {
-            Step::Choose => {
+            Step::Pick => {
                 for (i, (id, t, name)) in TARGETS.iter().enumerate() {
                     let mut c = ctl(
                         id,
@@ -326,179 +461,150 @@ pub fn controls(v: &View) -> Vec<Ctl> {
                     out.push(c);
                 }
             }
-            Step::Record => {
-                let (k, id) = rec_kind(&v.target, false);
+            Step::Teach => {
+                for (i, may) in v.chips.iter().enumerate().take(6) {
+                    if *may {
+                        out.push(ctl(
+                            DISCARD_IDS[i],
+                            "",
+                            Cmd::Discard(i),
+                            Look::Chip,
+                            CHIP_COLS[i % 3],
+                            CHIP_ROWS[i / 3],
+                            CHIP,
+                        ));
+                    }
+                }
                 out.push(ctl(
-                    id,
+                    "Teach: example",
                     format!("Record a {noun}"),
-                    Cmd::Rec(k),
+                    Cmd::GuidedRec { near_miss: false },
                     Look::Primary,
                     SLOT_A,
                     Y_ACTIONS,
                     PRIMARY,
                 ));
                 out.push(ctl(
-                    "Rec fit negative",
+                    "Teach: near-miss",
                     "Record a near-miss",
-                    Cmd::Rec(TakeKind::FitNegative),
-                    Look::Secondary,
-                    SLOT_B,
-                    Y_ACTIONS,
-                    SECONDARY,
-                ));
-                let mut g = ctl(
-                    "Ghost guidance",
-                    "Ghost",
-                    Cmd::Guidance,
-                    Look::Secondary,
-                    SLOT_C,
-                    Y_ACTIONS,
-                    TERTIARY,
-                );
-                g.on = v.ghost_on;
-                out.push(g);
-            }
-            Step::Test => {
-                let (k, id) = rec_kind(&v.target, true);
-                out.push(ctl(
-                    id,
-                    format!("Test a {noun}"),
-                    Cmd::Rec(k),
-                    Look::Primary,
-                    SLOT_A,
-                    Y_ACTIONS,
-                    PRIMARY,
-                ));
-                out.push(ctl(
-                    "Rec held-out negative",
-                    "Test a near-miss",
-                    Cmd::Rec(TakeKind::HeldOutNegative),
+                    Cmd::GuidedRec { near_miss: true },
                     Look::Secondary,
                     SLOT_B,
                     Y_ACTIONS,
                     SECONDARY,
                 ));
             }
-            Step::Review => {
-                out.push(ctl(
-                    "Confirm labels",
-                    "Confirm labels",
-                    Cmd::Confirm,
-                    Look::Primary,
-                    SLOT_A,
-                    Y_ACTIONS,
-                    PRIMARY,
-                ));
-                out.push(ctl(
-                    "Exclude last",
-                    "Exclude last",
-                    Cmd::Exclude,
-                    Look::Secondary,
-                    SLOT_B,
-                    Y_ACTIONS,
-                    SECONDARY,
-                ));
-                out.push(ctl(
-                    "Suggest ranges",
-                    "Suggest ranges",
-                    Cmd::SuggestRanges,
-                    Look::Secondary,
-                    SLOT_C,
-                    Y_ACTIONS,
-                    TERTIARY,
-                ));
-                if v.ranges_pending {
+            Step::Try => {
+                if v.pinned {
                     out.push(ctl(
-                        "Next range",
-                        "Next range",
-                        Cmd::NextRange,
-                        Look::Small,
-                        -0.150,
-                        Y_VISUAL - 0.020,
-                        SMALL,
+                        "Try: re-fit",
+                        "Re-fit from takes",
+                        Cmd::Refit,
+                        Look::Secondary,
+                        SLOT_A,
+                        Y_ACTIONS,
+                        PRIMARY,
                     ));
                 }
             }
-            Step::Fit => out.push(ctl(
-                "Fit",
-                "Fit thresholds",
-                Cmd::Fit,
-                Look::Primary,
-                SLOT_A,
-                Y_ACTIONS,
-                PRIMARY,
-            )),
-            Step::Validate => out.push(ctl(
-                "Validate",
-                "Validate",
-                Cmd::Validate,
-                Look::Primary,
-                SLOT_A,
-                Y_ACTIONS,
-                PRIMARY,
-            )),
-            Step::Activate => {
-                // the primary look follows what is next: commit first, then activate
-                let (commit, activate) = if v.activate_next {
-                    (Look::Secondary, Look::Primary)
-                } else if v.live {
-                    (Look::Secondary, Look::Secondary)
-                } else {
-                    (Look::Primary, Look::Secondary)
-                };
-                out.push(ctl(
-                    "Commit",
-                    "Commit",
-                    Cmd::Commit,
-                    commit,
+            Step::Save => match v.save {
+                SaveState::Saved => out.push(ctl(
+                    "Save: play",
+                    "Go play",
+                    Cmd::Goto(Step::Play),
+                    Look::Primary,
                     SLOT_A,
                     Y_ACTIONS,
                     PRIMARY,
-                ));
-                out.push(ctl(
-                    "Activate (all apps)",
-                    "Activate for all apps",
-                    Cmd::Activate,
-                    activate,
-                    SLOT_B,
+                )),
+                SaveState::Problem(fix) => {
+                    out.push(ctl(
+                        "Save",
+                        "Save again",
+                        Cmd::Save,
+                        Look::Secondary,
+                        SLOT_A,
+                        Y_ACTIONS,
+                        PRIMARY,
+                    ));
+                    match fix {
+                        Some(SaveFix::Tighten) => out.push(ctl(
+                            "Fix: tighten",
+                            "Make it stricter",
+                            Cmd::Fix(SaveFix::Tighten),
+                            Look::Primary,
+                            SLOT_B + 0.0125,
+                            Y_ACTIONS,
+                            PRIMARY,
+                        )),
+                        Some(SaveFix::Loosen) => out.push(ctl(
+                            "Fix: loosen",
+                            "Make it looser",
+                            Cmd::Fix(SaveFix::Loosen),
+                            Look::Primary,
+                            SLOT_B + 0.0125,
+                            Y_ACTIONS,
+                            PRIMARY,
+                        )),
+                        Some(SaveFix::RecordChecks) => out.push(ctl(
+                            "Fix: record",
+                            "Record check takes",
+                            Cmd::Goto(Step::Teach),
+                            Look::Primary,
+                            SLOT_B + 0.0125,
+                            Y_ACTIONS,
+                            PRIMARY,
+                        )),
+                        None => {}
+                    }
+                }
+                SaveState::NotTried => out.push(ctl(
+                    "Save",
+                    format!("Save my {noun}"),
+                    Cmd::Save,
+                    Look::Primary,
+                    SLOT_A,
                     Y_ACTIONS,
-                    SECONDARY,
-                ));
-                out.push(ctl(
-                    "Undo",
-                    "Undo",
-                    Cmd::Undo,
-                    Look::Secondary,
-                    SLOT_C,
-                    Y_ACTIONS,
-                    TERTIARY,
-                ));
-            }
+                    PRIMARY,
+                )),
+            },
+            Step::Play => out.push(ctl(
+                "Play: reset",
+                "Reset the blocks",
+                Cmd::PlayReset,
+                Look::Secondary,
+                SLOT_A,
+                Y_ACTIONS,
+                PRIMARY,
+            )),
         }
     }
     if v.inspector {
-        let y = WING_Y.0 + 0.050;
-        let mut d = ctl(
-            "Delete last take",
-            "Delete last take",
-            Cmd::DeleteLast,
-            Look::Danger,
-            -0.065,
-            y,
-            SMALL,
-        );
-        d.surface = WING_R;
-        let mut e = ctl(
-            "Export takes",
-            "Export takes",
-            Cmd::Export,
-            Look::Small,
-            0.065,
-            y,
-            SMALL,
-        );
-        e.surface = WING_R;
-        out.extend([d, e]);
+        for (i, (id, caption, cmd, look)) in expert(v).into_iter().enumerate() {
+            let (surface, j) = if i < 2 * EXPERT_ROWS_L {
+                (WING_L, i)
+            } else {
+                (WING_R, i - 2 * EXPERT_ROWS_L)
+            };
+            let rows = if surface == WING_L {
+                EXPERT_ROWS_L
+            } else {
+                EXPERT_ROWS_R
+            };
+            let row = rows - 1 - j / 2;
+            let mut c = ctl(
+                id,
+                caption,
+                cmd,
+                look,
+                EXPERT_COLS[j % 2],
+                EXPERT_ROW0 + EXPERT_PITCH * row as f32,
+                SMALL,
+            );
+            c.surface = surface;
+            c.on = cmd == Cmd::Guidance && v.ghost_on;
+            out.push(c);
+        }
     }
     out
 }
@@ -510,17 +616,24 @@ pub fn dials(v: &View) -> Vec<DialSpec> {
         x,
         y: Y_VISUAL,
     };
-    match v.step {
-        _ if v.recording => vec![],
-        Step::Fit => match v.target.as_str() {
-            "index_pinch" => vec![d("Pinch enter", DIAL_TURN_X)],
-            "palm_up_hold" => vec![d("Palm-up hold", DIAL_TURN_X)],
-            _ => vec![],
-        },
-        Step::Review if v.ranges_pending => vec![
+    if v.recording || v.done_open {
+        return vec![];
+    }
+    if v.ranges_pending {
+        return vec![
             d("Range start", DIAL_RANGE_START_X),
             d("Range end", DIAL_RANGE_END_X),
-        ],
+        ];
+    }
+    match v.step {
+        Step::Try => match v.target.as_str() {
+            "index_pinch" => vec![d("Pinch enter", DIAL_TURN_X)],
+            "palm_up_hold" => vec![
+                d("Palm-up enter", DIAL_TURN2_X),
+                d("Palm-up hold", DIAL_TURN_X),
+            ],
+            _ => vec![d("Open-hand enter", DIAL_TURN_X)],
+        },
         _ => vec![],
     }
 }
@@ -530,54 +643,78 @@ pub fn dials(v: &View) -> Vec<DialSpec> {
 pub fn homes() -> Vec<(&'static str, &'static str, &'static str)> {
     let mut h = vec![
         ("Inspector", "", ""),
+        ("Done", "", ""),
+        ("Close lab", "Done", ""),
+        ("Done: back", "Done", ""),
         ("Stop take", "", "shown only while recording"),
     ];
     for s in Step::ALL {
         h.push((s.chip(), "", ""));
     }
-    for (id, t, _) in TARGETS {
-        let _ = t;
-        h.push((id, Step::Choose.chip(), ""));
+    for (id, _, _) in TARGETS {
+        h.push((id, Step::Pick.chip(), ""));
     }
-    for (t, _, _) in [
-        ("index_pinch", 0, 0),
-        ("palm_up_hold", 0, 0),
-        ("open_hand", 0, 0),
-    ] {
-        h.push((rec_kind(t, false).1, Step::Record.chip(), t));
-        h.push((rec_kind(t, true).1, Step::Test.chip(), t));
+    for id in DISCARD_IDS {
+        h.push((
+            id,
+            Step::Teach.chip(),
+            "a take in that slot that may be discarded",
+        ));
+    }
+    for t in ["index_pinch", "palm_up_hold", "open_hand"] {
+        h.push((rec_kind(t, false).1, "Inspector", t));
+        h.push((rec_kind(t, true).1, "Inspector", t));
     }
     h.extend([
-        ("Rec fit negative", Step::Record.chip(), ""),
-        ("Ghost guidance", Step::Record.chip(), ""),
-        ("Rec held-out negative", Step::Test.chip(), ""),
-        ("Confirm labels", Step::Review.chip(), ""),
-        ("Exclude last", Step::Review.chip(), ""),
-        ("Suggest ranges", Step::Review.chip(), ""),
+        ("Teach: example", Step::Teach.chip(), ""),
+        ("Teach: near-miss", Step::Teach.chip(), ""),
         (
-            "Next range",
-            Step::Review.chip(),
-            "shown once ranges are suggested",
+            "Try: re-fit",
+            Step::Try.chip(),
+            "shown after a manual nudge",
+        ),
+        ("Save", Step::Save.chip(), ""),
+        (
+            "Save: play",
+            Step::Save.chip(),
+            "shown after a successful Save",
         ),
         (
-            "Range start",
-            Step::Review.chip(),
-            "shown once ranges are suggested",
+            "Fix: tighten",
+            Step::Save.chip(),
+            "shown when Save found false triggers",
         ),
         (
-            "Range end",
-            Step::Review.chip(),
-            "shown once ranges are suggested",
+            "Fix: loosen",
+            Step::Save.chip(),
+            "shown when Save found misses",
         ),
-        ("Fit", Step::Fit.chip(), ""),
-        ("Pinch enter", Step::Fit.chip(), "index_pinch"),
-        ("Palm-up hold", Step::Fit.chip(), "palm_up_hold"),
-        ("Validate", Step::Validate.chip(), ""),
-        ("Commit", Step::Activate.chip(), ""),
-        ("Activate (all apps)", Step::Activate.chip(), ""),
-        ("Undo", Step::Activate.chip(), ""),
-        ("Delete last take", "Inspector", ""),
+        (
+            "Fix: record",
+            Step::Save.chip(),
+            "shown when Save needs fresh check takes",
+        ),
+        ("Play: reset", Step::Play.chip(), ""),
+        ("Pinch enter", Step::Try.chip(), "index_pinch"),
+        ("Palm-up enter", Step::Try.chip(), "palm_up_hold"),
+        ("Palm-up hold", Step::Try.chip(), "palm_up_hold"),
+        ("Open-hand enter", Step::Try.chip(), "open_hand"),
+        ("Next range", "", "shown once ranges are suggested"),
+        ("Range start", "", "shown once ranges are suggested"),
+        ("Range end", "", "shown once ranges are suggested"),
+        ("Rec fit negative", "Inspector", ""),
+        ("Rec held-out negative", "Inspector", ""),
+        ("Confirm labels", "Inspector", ""),
+        ("Exclude last", "Inspector", ""),
+        ("Fit", "Inspector", ""),
+        ("Validate", "Inspector", ""),
+        ("Commit", "Inspector", ""),
+        ("Activate (all apps)", "Inspector", ""),
+        ("Undo", "Inspector", ""),
+        ("Ghost guidance", "Inspector", ""),
+        ("Suggest ranges", "Inspector", ""),
         ("Export takes", "Inspector", ""),
+        ("Delete last take", "Inspector", ""),
     ]);
     h
 }
@@ -614,21 +751,32 @@ mod tests {
         let mut v = Vec::new();
         for step in Step::ALL {
             for target in ["index_pinch", "palm_up_hold", "open_hand"] {
-                for (recording, ranges_pending, inspector) in [
-                    (false, false, false),
-                    (true, false, true),
-                    (false, true, true),
+                for (recording, ranges_pending, inspector, done_open) in [
+                    (false, false, false, false),
+                    (true, false, true, false),
+                    (false, true, true, false),
+                    (false, false, true, true),
                 ] {
-                    v.push(View {
-                        step,
-                        inspector,
-                        target: target.into(),
-                        recording,
-                        ranges_pending,
-                        ghost_on: false,
-                        activate_next: false,
-                        live: false,
-                    });
+                    for save in [
+                        SaveState::NotTried,
+                        SaveState::Saved,
+                        SaveState::Problem(Some(SaveFix::Tighten)),
+                        SaveState::Problem(Some(SaveFix::RecordChecks)),
+                        SaveState::Problem(None),
+                    ] {
+                        v.push(View {
+                            step,
+                            inspector,
+                            target: target.into(),
+                            recording,
+                            ranges_pending,
+                            ghost_on: false,
+                            chips: vec![true; 6],
+                            pinned: true,
+                            save,
+                            done_open,
+                        });
+                    }
                 }
             }
         }

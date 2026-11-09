@@ -255,9 +255,11 @@ impl HandPath {
                 w(0.0, z(0.05)),
                 w(300.0, z(0.05)),
                 w(650.0, z(-0.012)),
-                w(850.0, z(-0.012)),
-                w(1200.0, z(0.05)),
-                w(1400.0, z(0.05)),
+                // held 500 ms at depth: a loaded test host runs the sim and the lab at ~10 fps,
+                // and a 200 ms hold could fall between two lab frames (Measured, load 40)
+                w(1150.0, z(-0.012)),
+                w(1500.0, z(0.05)),
+                w(1700.0, z(0.05)),
             ],
         }
     }
@@ -325,7 +327,7 @@ mod hand_path_tests {
     #[test]
     fn poke_crosses_the_plane_once_and_returns() {
         let p = HandPath::poke([0.1, -0.2, -0.45]);
-        let zs: Vec<f32> = (0..=140)
+        let zs: Vec<f32> = (0..=170)
             .map(|i| p.at(i as f64 * 10.0).0[2] + 0.45)
             .collect();
         let crossings = zs
