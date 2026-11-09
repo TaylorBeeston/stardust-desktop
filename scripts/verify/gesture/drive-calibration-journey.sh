@@ -43,10 +43,21 @@ rc=0
   step "advanced dial: pinch enter, -90 deg (clockwise = +2.5 mm)"
                                     run "$H" turn "Pinch enter" -90 || rc=1; sleep 1; run "$H" shot dial-turned >/dev/null
   step "commit without revalidation (must be refused)"; run "$H" press "Commit" || rc=1
+  step "validate rev2 candidate on already-viewed held-out takes (must not pass)"; run "$H" press "Validate" || rc=1
+  step "record FRESH held-out takes for the new candidate"
+  for k in "held-out pinch:pinch" "held-out pinch:pinch" "held-out negative:near-miss"; do
+    b=${k%%:*}; s=${k##*:}
+    run "$H" press "Rec $b" || rc=1; run "$H" hands play "$s" || rc=1; run "$H" press "Stop take" || rc=1
+  done
+  run "$H" press "Confirm labels" || rc=1
   step "validate + commit rev2";    run "$H" press "Validate" || rc=1; run "$H" press "Commit" || rc=1
   step "undo";                      run "$H" press "Undo" || rc=1
   step "activate HEAD in lab preview"; run "$H" press "Activate" || rc=1
   step "pinch under the activated profile"; run "$H" hands play rest || rc=1; run "$H" hands play pinch || rc=1
+  sleep 1;                          run "$H" shot after-activate >/dev/null
+  step "restart the lab process on the same data dir (reload from disk)"
+                                    run "$H" restart-lab || rc=1
+                                    run "$H" hands play rest || rc=1; run "$H" hands play pinch || rc=1
   sleep 1;                          run "$H" shot after >/dev/null
   step "read-only inspection + replay equality"
                                     run "$H" lab inspect > "$E/inspect-final.json"
@@ -58,8 +69,10 @@ python3 -I - "$E" <<'PY' || rc=1
 import json, re, sys
 from pathlib import Path
 E = Path(sys.argv[1])
-log = (E / "lab-before-down.log").read_text(errors="replace")
-events = [json.loads(m) for m in re.findall(r"LAB_EVENT (\{.*\})", log)]
+sessions = sorted(E.glob("lab-session-*.log"))
+logs = [p.read_text(errors="replace") for p in sessions] + [(E / "lab-before-down.log").read_text(errors="replace")]
+per_session = [[json.loads(m) for m in re.findall(r"LAB_EVENT (\{.*\})", l)] for l in logs]
+events = [e for es in per_session for e in es]
 def ev(name): return [e for e in events if e.get("event") == name]
 inspect = json.loads((E / "inspect-final.json").read_text())
 after_commit = json.loads((E / "inspect-after-commit.json").read_text())
@@ -71,12 +84,16 @@ checks = {}
 def check(name, ok, detail=""):
     checks[name] = {"ok": bool(ok), "detail": detail}
 check("empty start", before["profile"]["head"] == 0 and before["takes"] == [], f"head={before['profile']['head']} takes={len(before['takes'])}")
-check("6 sealed takes", len(inspect["takes"]) == 6, str(len(inspect["takes"])))
+check("9 sealed takes", len(inspect["takes"]) == 9, str(len(inspect["takes"])))
+syn = {"kind": "reported", "value": "gesture-sim-hands SYNTHETIC"}
+check("every take declares the SYNTHETIC source", all(t.get("declared_source") == syn for t in inspect["takes"]), json.dumps([t.get("declared_source") for t in inspect["takes"]]))
 check("fit refused on unconfirmed labels", len(fits) >= 1 and fits[0]["detail"]["outcome"] == "insufficient_evidence", json.dumps(fits[0]["detail"].get("reasons")) if fits else "no fit event")
 check("labels human-confirmed", all(t.get("label_origin") == "user_confirmed" for t in inspect["takes"]), "")
 check("fit produced explainable candidate", len(fits) >= 2 and fits[1]["detail"]["outcome"] == "candidate", json.dumps(fits[1]["detail"].get("changed")) if len(fits) > 1 else "")
 vals = ev("validate")
-check("held-out validation passed", any(v["detail"]["verdict"]["kind"] == "passed" for v in vals), json.dumps([v["detail"]["verdict"] for v in vals]))
+kinds_v = [v["detail"]["verdict"]["kind"] for v in vals]
+check("held-out validation passed", kinds_v.count("passed") == 2, json.dumps(kinds_v))
+check("viewed held-out takes refused for the new candidate", "insufficient_evidence" in kinds_v[kinds_v.index("passed") + 1:], json.dumps(kinds_v))
 check("commit -> rev1 persisted", after_commit["profile"]["head"] == 1 and len(after_commit["profile"]["history"]) == 1, json.dumps(after_commit["profile"]["history"]))
 enter1 = after_commit["profile"]["history"][0]["changed_from_starter"].get("pose.index_pinch.gap.enter_m")
 check("rev1 carries the fitted enter", enter1 is not None and fits and abs(enter1 - fits[1]["detail"]["changed"][0][2]) < 1e-9, f"rev1 enter={enter1}")
@@ -91,7 +108,17 @@ enter2 = hist[1]["changed_from_starter"].get("pose.index_pinch.gap.enter_m") if 
 check("rev2 differs by the dial edit", enter2 is not None and enter1 is not None and enter2 > enter1, f"rev2 enter={enter2}")
 act = inspect["profile"]["active"]
 check("activation is separate and explicit", act is not None and act["revision"] == 3 and after_commit["profile"]["active"] is None, json.dumps(act))
-check("replay equals live for every take", len(replay) == 6 and all(r.get("equal") for r in replay), json.dumps([(r.get("take_id"), r.get("equal"), r.get("live_events")) for r in replay]))
+check("every revision declares the SYNTHETIC source", all(h.get("declared_source") == syn for h in hist), json.dumps([h.get("declared_source") for h in hist]))
+first = per_session[0]
+ai = max((i for i, e in enumerate(first) if e.get("event") == "activate"), default=None)
+post = [e.get("detail", {}) for e in first[ai + 1:]] if ai is not None else []
+check("pinch completes after activation under rev3/epoch2", any(d.get("gesture") == "index_pinch" and d.get("transition") == "completed" and d.get("epoch") == 2 and d.get("profile_revision") == 3 for d in post if isinstance(d, dict)), json.dumps([d for d in post if isinstance(d, dict) and d.get("transition") == "completed"]))
+second = per_session[-1]
+opens = [e["detail"] for e in second if e.get("event") == "session_open"]
+rev3 = hist[2]["definition_hash"] if len(hist) > 2 else None
+check("reload after lab restart: HEAD 3, active 3, preview rebuilt from disk", len(per_session) == 2 and opens and opens[0]["head"] == 3 and opens[0]["active"] == 3 and opens[0]["preview_revision"] == 3 and opens[0]["preview_hash"] == rev3 and opens[0]["draft_hash"] == rev3, json.dumps(opens))
+check("reloaded profile recognises a fresh pinch", any(e.get("event") == "preview_gesture" and e["detail"]["transition"] == "completed" and e["detail"]["profile_revision"] == 3 and e["detail"]["definition_hash"] == rev3 for e in second), "")
+check("replay equals live for every take", len(replay) == 9 and all(r.get("equal") for r in replay), json.dumps([(r.get("take_id"), r.get("equal"), r.get("live_events")) for r in replay]))
 check("replay exit 0", (E / "replay-exit.txt").read_text().strip() == "replay_exit=0")
 summary = {"checks": checks, "passed": all(c["ok"] for c in checks.values())}
 (E / "journey-summary.json").write_text(json.dumps(summary, indent=1) + "\n")

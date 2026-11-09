@@ -23,6 +23,8 @@ pub struct SuisAdapter {
     last_at: HashMap<TrackKey, SampleTime>,
     space: SpaceEpoch,
     pub rejected: u64,
+    /// Latest self-declaration (datamap `source` string) of any routed hand source.
+    pub declared: Option<String>,
 }
 
 fn ns(t: Timestamp) -> i128 {
@@ -39,7 +41,7 @@ fn native(datamap: &HashMap<String, DatamapData>, key: &str) -> Availability<f32
 
 impl SuisAdapter {
     pub fn new() -> Self {
-        SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0 }
+        SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0, declared: None }
     }
     fn time(&mut self, t: Timestamp) -> SampleTime {
         let n = ns(t);
@@ -61,8 +63,14 @@ impl SuisAdapter {
             let side = if h.chirality == Chirality::Left { Side::Left } else { Side::Right };
             let key = TrackKey { stream: self.stream, epoch: SourceEpoch(epoch), hand: HandId(side as u64) };
             let at = self.time(snap.time);
+            let declared = match snap.semantic.datamap.get("source") {
+                Some(DatamapData::String { value }) => Some(value.clone()),
+                _ => None,
+            };
+            let family = format!("{FAMILY} (declared: {})", declared.as_deref().unwrap_or("unavailable"));
+            self.declared = declared;
             let prov = Provenance {
-                source: SourceDescriptor { family: FAMILY.into(), adapter_version: env!("CARGO_PKG_VERSION").into(), metric_semantics: METRIC_SEMANTICS.into() },
+                source: SourceDescriptor { family, adapter_version: env!("CARGO_PKG_VERSION").into(), metric_semantics: METRIC_SEMANTICS.into() },
                 clock: ClockBasis::SourceDeclared,
                 timing_uncertainty_ns: Availability::Unknown(MissingReason::UnknownClock),
             };

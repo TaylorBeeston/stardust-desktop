@@ -23,10 +23,12 @@ Preconditions:
 
 - **Commit.** Run `lab-harness.sh press "Commit"`. `LAB_EVENT commit {"revision":1,"parent":null}`; panel `committed revision 1 … NOT active until you press Activate`. `lab inspect` → `head: 1`, `active: null`.
 - **Refused commit.** Run `lab-harness.sh turn "Pinch enter" -90` then `lab-harness.sh press "Commit"`. No new commit event; message `draft changed since validation; validate again`.
-- **Second revision.** Run `lab-harness.sh press "Validate"` and `lab-harness.sh press "Commit"`. `revision 2, parent 1`, enter larger than rev 1.
+- **Second revision.** Record fresh held-out takes (see held-out-validation), then `lab-harness.sh press "Validate"` and `lab-harness.sh press "Commit"`. `revision 2, parent 1`, enter larger than rev 1.
 - **Undo.** Run `lab-harness.sh press "Undo"`. `LAB_EVENT undo {"revision":3,"kind":{"kind":"restore","restored_from":1}}`; rev 3 definition hash equals rev 1.
 - **Activate.** Run `lab-harness.sh press "Activate"`. `LAB_EVENT activate {"epoch":2,"revision":3}`; preview header `profile rev 3 (activated) epoch 2`; `lab inspect` → `active.revision: 3`.
-- **Proof.** `inspect-after-commit.json` vs `inspect-final.json`, `final-data/profiles/local-user/{revisions,HEAD,ACTIVE}`.
+- **Rearm under the activated profile.** Run `lab-harness.sh hands play rest` then `hands play pinch`. `LAB_EVENT preview_gesture` `completed` with `epoch 2`, `profile_revision 3`.
+- **Reload.** Run `lab-harness.sh restart-lab`, then `hands play rest` and `hands play pinch`. The new log's `session_open` has `head 3`, `active 3`, `preview_revision 3` and `preview_hash` = `draft_hash` = rev 3 `definition_hash`; a `preview_gesture completed` with revision 3 follows.
+- **Proof.** `inspect-after-commit.json` vs `inspect-final.json`, `lab-session-1.log` vs final log, `final-data/profiles/local-user/{revisions,HEAD,ACTIVE,draft.json}`.
 
 ## Gotchas
 

@@ -29,7 +29,7 @@ Preconditions:
 - **Review before confirming.** Run `lab-harness.sh shot review-unconfirmed`. Rows read `[Fit] UNCONFIRMED min gap 9.0 mm` (pinch) and `30.0 mm` (near-miss).
 - **Fit refuses unconfirmed data.** Run `lab-harness.sh press "Fit"`. `LAB_EVENT fit` outcome `insufficient_evidence` with `have 0` confirmed takes.
 - **Confirm.** Run `lab-harness.sh press "Confirm labels"`. `LAB_EVENT labels_confirmed {"count":N}`; rows change to `confirmed`.
-- **Proof.** Run `lab-harness.sh lab inspect`: every take has `label_origin: "user_confirmed"`, `label_revisions: 2`, a `seal` with `inputs_hash`, and the requested `partition`.
+- **Proof.** Run `lab-harness.sh lab inspect`: every take has `label_origin: "user_confirmed"`, `label_revisions: 2`, a `seal` with `inputs_hash`, the requested `partition`, and `declared_source: {"kind":"reported","value":"gesture-sim-hands SYNTHETIC"}`.
 - **Exclude.** Run `lab-harness.sh press "Exclude last"`; `inspect` lists the take under `excluded` and its label log grows by one revision.
 
 ## Gotchas

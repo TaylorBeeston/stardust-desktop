@@ -26,6 +26,7 @@ fn tmp(name: &str) -> PathBuf {
 fn fingerprint() -> SourceFingerprint {
     SourceFingerprint {
         source_family: synthetic::FAMILY.into(),
+        declared_source: Metadata::Reported("lab test SYNTHETIC".into()),
         hardware_model: Metadata::NotApplicable,
         tracker_runtime: Metadata::NotApplicable,
         firmware: Metadata::NotApplicable,
@@ -131,9 +132,22 @@ fn full_lifecycle_capture_confirm_fit_validate_commit_undo_reload() {
     assert_eq!(h, 1);
     assert_eq!(p.value(ids::PINCH_GAP_ENTER), enter);
 
-    // Second accepted revision via advanced dial, then undo restores revision 1's values.
+    // Second accepted revision via advanced dial. The sealed takes were already viewed when
+    // validating revision 1's candidate, so they no longer count: fresh held-out takes needed.
     s2.set_param(ids::PALM_UP_HOLD_MS, 450.0);
     s2.validate();
+    let r = s2.last_validation().unwrap();
+    assert!(matches!(r.verdict, Verdict::InsufficientEvidence(_)), "{r:#?}");
+    assert!(r.excluded.iter().all(|(_, why)| why.contains("already viewed")) && r.excluded.len() == 3, "{:?}", r.excluded);
+    s2.commit();
+    assert_eq!(s2.store().head().unwrap(), 1, "no commit without untouched held-out data");
+    let mut f2 = Feeder { t: 0.0, obs: 0 };
+    f2.take(&mut s2, TakeKind::HeldOutPinch, "pinch");
+    f2.take(&mut s2, TakeKind::HeldOutPinch, "pinch");
+    f2.take(&mut s2, TakeKind::HeldOutNegative, "near-miss");
+    s2.confirm_labels();
+    s2.validate();
+    assert_eq!(s2.last_validation().unwrap().verdict, Verdict::Passed);
     s2.commit();
     assert_eq!(s2.store().head().unwrap(), 2);
     s2.undo();
@@ -329,4 +343,25 @@ fn codec_preserves_missing_versus_zero() {
     assert_eq!(back.native(NativeMetric::PinchStrength), Availability::Known(0.0));
     assert_eq!(back.native(NativeMetric::GrabStrength), Availability::Unknown(MissingReason::NotPublished));
     assert_eq!(back.up(), Availability::Unknown(MissingReason::NoContext));
+}
+
+#[test]
+fn synthetic_declared_source_is_never_compatible_with_another_source() {
+    let dir = tmp("declared");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
+    f.take(&mut s, TakeKind::HeldOutPinch, "pinch");
+    f.take(&mut s, TakeKind::HeldOutNegative, "near-miss");
+    s.confirm_labels();
+    drop(s);
+    let mut real = fingerprint();
+    real.declared_source = Metadata::Unavailable; // e.g. a real hand that declares nothing
+    let mut s2 = CalibrationSession::open(&dir, "taylor-local", "s2", real).unwrap();
+    s2.validate();
+    let r = s2.last_validation().unwrap();
+    assert!(matches!(r.verdict, Verdict::InsufficientEvidence(_)), "{r:#?}");
+    assert_eq!(r.excluded.len(), 3);
+    assert!(r.excluded.iter().all(|(_, why)| why.starts_with("unsupported") && why.contains("declared_source")), "{:?}", r.excluded);
+    std::fs::remove_dir_all(&dir).ok();
 }

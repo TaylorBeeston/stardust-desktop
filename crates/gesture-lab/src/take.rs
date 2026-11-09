@@ -24,6 +24,9 @@ pub enum Metadata {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFingerprint {
     pub source_family: String,
+    /// What the input method itself declared (datamap `source`), Unavailable if nothing.
+    /// A SYNTHETIC simulator declares itself here, so its data can never pass as a real hand.
+    pub declared_source: Metadata,
     pub hardware_model: Metadata,
     pub tracker_runtime: Metadata,
     pub firmware: Metadata,

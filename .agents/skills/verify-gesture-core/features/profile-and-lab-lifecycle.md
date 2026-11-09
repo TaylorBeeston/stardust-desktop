@@ -15,6 +15,8 @@ Profiles validate instead of silently fixing; the lab domain keeps raw takes imm
 - `exclusion`: excluded/unconfirmed takes never enter the dataset.
 - `cas`: stale writer rejected.
 - `activation`: activation during held pinch cancels and needs fresh release.
+- `viewed-takes`: held-out takes viewed for another candidate are excluded (lifecycle test).
+- `declared-source`: a SYNTHETIC-declared take is unsupported for a source that declares otherwise.
 
 ## How to get to it (user POV)
 
@@ -33,6 +35,7 @@ Preconditions:
 - **Integrity.** Run `core-verify.sh tampered_raw_take`, `core-verify.sh lineage_leak`, `core-verify.sh excluded_and_unconfirmed`. `ok`.
 - **Honest fitting.** Run `core-verify.sh inseparable_examples` and `core-verify.sh failed_validation_retires`. `ok`.
 - **Store/activation.** Run `core-verify.sh store_compare_and_swap` and `core-verify.sh activation_during_a_held_pinch`. `ok`.
+- **Source identity.** Run `core-verify.sh synthetic_declared_source`. `ok`.
 
 ## Gotchas
 

@@ -21,6 +21,7 @@
 #   press "<button>"        click a lab button by its label (UI_TARGET from the lab log); waits for UI_PRESSED
 #   turn "<dial>" <deg> [start_deg]  press dial centre, drag to 3x radius, sweep <deg> (+ = ccw)
 #   hands <command>         sim-hand client: play <script> | hide | show | side left|right
+#   restart-lab             stop only the lab (verified pid) and relaunch it on the same data dir
 #   lab <args...>           run the lab CLI (inspect/replay) against this run's data dir
 #   down                    stop owned processes, verify none survive, compare live baseline
 #   evidence                print the evidence dir of the current run
@@ -117,6 +118,27 @@ envrun() {  # envrun RUN cmd... : run with ONLY the allowlisted env
   env -i "${e[@]}" "$@"
 }
 
+start_lab() {
+  local run="$1"
+  launch lab "$run/logs/lab.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
+    GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=gesture_lab=info \
+    "$run/prefix/bin/gesture-lab" ui
+}
+
+# Restart ONLY the lab process (verified pid) on the same data dir: proves reload from disk.
+cmd_restart_lab() {
+  local run; run=$(run_dir); local evid; evid=$(evid_dir)
+  local n; n=$(find "$evid" -maxdepth 1 -name 'lab-session-*.log' | wc -l); n=$((n+1))
+  cp "$run/logs/lab.log" "$evid/lab-session-$n.log"
+  stop_one "$run" lab
+  sleep 0.5
+  start_lab "$run"
+  for _ in $(seq 1 150); do grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" 2>/dev/null && break; owned_alive lab || break; sleep 0.1; done
+  grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" || { tail -20 "$run/logs/lab.log" >&2; die "lab not ready after restart"; }
+  echo "$(date -Iseconds) restart-lab (previous log kept as lab-session-$n.log)" >> "$evid/actions.log"
+  echo "lab restarted; previous log: lab-session-$n.log"
+}
+
 cmd_up() {
   local id; id="$(date +%Y%m%d-%H%M%S)-$$"
   local run; run=$(mktemp -d /tmp/glr.XXXXXX)
@@ -183,9 +205,7 @@ cmd_up() {
   owned_alive server || { tail -30 "$run/logs/server.log" >&2; die "server died after publishing $inst"; }
 
   if [[ "${GESTURE_SERVER_ONLY:-0}" != 1 ]]; then
-    launch lab "$run/logs/lab.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
-      GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=gesture_lab=info \
-      "$run/prefix/bin/gesture-lab" ui
+    start_lab "$run"
     mkfifo -m 600 "$run/hands.fifo"
     launch hands "$run/logs/hands.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
       GESTURE_SIM_FIFO="$run/hands.fifo" RUST_LOG=gesture_sim_hands=info \
@@ -412,6 +432,7 @@ case "${1:-}" in
   circle) shift; cmd_circle "$@" ;;
   hands) shift; cmd_hands "$@" ;;
   press) shift; cmd_press "$@" ;;
+  restart-lab) shift; cmd_restart_lab "$@" ;;
   turn) shift; cmd_turn "$@" ;;
   lab) shift; cmd_lab "$@" ;;
   down) shift; cmd_down "$@" ;;

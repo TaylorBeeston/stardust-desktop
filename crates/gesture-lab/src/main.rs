@@ -102,9 +102,10 @@ impl Migrate for Lab {
     type Old = Self;
 }
 
-fn source_fingerprint() -> SourceFingerprint {
+fn source_fingerprint(declared: Option<&str>) -> SourceFingerprint {
     SourceFingerprint {
         source_family: adapter::FAMILY.into(),
+        declared_source: declared.map(|d| Metadata::Reported(d.into())).unwrap_or(Metadata::Unavailable),
         hardware_model: Metadata::Unavailable,
         tracker_runtime: Metadata::Unavailable,
         firmware: Metadata::Unavailable,
@@ -170,6 +171,8 @@ impl Lab {
                     rt.last_tick = Some(*t);
                 }
             }
+            let fp = source_fingerprint(rt.adapter.declared.as_deref());
+            rt.session.set_source(fp);
             let frames = rt.session.ingest(&inputs);
             if let Some(f) = frames.into_iter().rev().find(|f| !f.poses.is_empty()) {
                 rt.last = Some(f);
@@ -222,7 +225,11 @@ fn evidence_text(rt: &Runtime) -> String {
         if rt.session.store().active().is_some() { "activated" } else { "starter; nothing activated" },
         rt.session.preview_events().last().map(|e| e.recognition_epoch.0).unwrap_or(1)
     ));
-    out.push_str(&format!("source {} | clock: method-declared | up: +Y assumed\nhands routed to this lab's field: {}  (no global feed)\n", adapter::FAMILY, rt.hands.len()));
+    let declared = match &rt.session.source().declared_source {
+        Metadata::Reported(d) => d.clone(),
+        _ => "unavailable".into(),
+    };
+    out.push_str(&format!("source {} | declared: {declared}\nclock: method-declared | up: +Y assumed | hands routed to this lab's field: {}\n", adapter::FAMILY, rt.hands.len()));
     let Some(f) = &rt.last else {
         out.push_str("\nNo hand routed to the observation zone.\n");
         return out;
@@ -417,7 +424,7 @@ impl ClientState for Lab {
         let data = gesture_lab::data_dir();
         std::fs::create_dir_all(&data).expect("create data dir");
         let session_id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
-        let session = CalibrationSession::open(&data, "local-user", &session_id, source_fingerprint()).expect("open calibration session");
+        let session = CalibrationSession::open(&data, "local-user", &session_id, source_fingerprint(None)).expect("open calibration session");
         tracing::info!(target: "gesture_lab", "data_dir={}", data.display());
         tracing::info!(target: "gesture_lab", "gesture_lab_build version={} git={GIT_REV} feature={FEATURE_ALGORITHM_VERSION} engine={ENGINE_VERSION}", env!("CARGO_PKG_VERSION"));
         for (label, _, x, y) in BUTTONS {
@@ -461,6 +468,7 @@ fn inspect() -> i32 {
                     "live_events": t.live_events.len(),
                     "profile_definition_hash": t.header.profile_definition_hash,
                     "source_family": t.header.source.source_family,
+                    "declared_source": t.header.source.declared_source,
                 }));
             }
             Err(e) => takes.push(serde_json::json!({"take": id, "error": e})),
@@ -474,7 +482,7 @@ fn inspect() -> i32 {
         .into_iter()
         .map(|r| {
             let changed: serde_json::Map<String, serde_json::Value> = r.values.iter().filter(|(k, v)| (starter.value(k) - **v).abs() > 1e-12).map(|(k, v)| (k.clone(), serde_json::json!(v))).collect();
-            serde_json::json!({"revision": r.revision, "parent": r.parent, "kind": r.kind, "definition_hash": r.definition_hash, "changed_from_starter": changed, "feature_version": r.feature_version, "engine_version": r.engine_version})
+            serde_json::json!({"revision": r.revision, "parent": r.parent, "kind": r.kind, "definition_hash": r.definition_hash, "declared_source": r.source_requirements.declared_source, "changed_from_starter": changed, "feature_version": r.feature_version, "engine_version": r.engine_version})
         })
         .collect();
     let excluded: Vec<_> = take::list_takes(&data).iter().filter(|id| matches!(dataset::latest_annotation(&data, id).map(|a| a.intended), Some(IntendedClass::Exclude { .. }))).cloned().collect();

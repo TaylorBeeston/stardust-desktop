@@ -84,24 +84,28 @@ pub fn compatibility(take: &SourceFingerprint, current: &SourceFingerprint) -> S
     }
     let mut diffs = Vec::new();
     if take.source_family != current.source_family { diffs.push("source_family"); }
+    if take.declared_source != current.declared_source { diffs.push("declared_source"); }
     if take.joint_schema != current.joint_schema { diffs.push("joint_schema"); }
     if take.metric_semantics != current.metric_semantics { diffs.push("metric_semantics"); }
     if take.coordinate_convention != current.coordinate_convention { diffs.push("coordinate_convention"); }
     if take.time_semantics != current.time_semantics { diffs.push("time_semantics"); }
     if take.adapter_build != current.adapter_build { diffs.push("adapter_build"); }
     if take.hardware_model != current.hardware_model || take.tracker_runtime != current.tracker_runtime || take.firmware != current.firmware { diffs.push("hardware/runtime/firmware"); }
-    if diffs.iter().any(|d| ["source_family", "joint_schema", "metric_semantics", "coordinate_convention"].contains(d)) {
+    if diffs.iter().any(|d| ["source_family", "declared_source", "joint_schema", "metric_semantics", "coordinate_convention"].contains(d)) {
         format!("unsupported: {}", diffs.join(","))
     } else {
         format!("needs_validation: {}", diffs.join(","))
     }
 }
 
+/// `viewed`: take id → definition hash of a DIFFERENT candidate whose validation already
+/// looked at that take. Such takes are no longer untouched and are excluded.
 pub fn validate(
     candidate: &Profile,
     dataset: &FrozenDataset,
     current_source: &SourceFingerprint,
     policy: &AcceptancePolicy,
+    viewed: &std::collections::BTreeMap<String, String>,
     load: &dyn Fn(&str) -> Result<Take, String>,
 ) -> Result<(ValidationReport, Option<ValidatedCandidate>), String> {
     let mut per_take = Vec::new();
@@ -116,6 +120,12 @@ pub fn validate(
         if e.prompt.is_assisted() || !matches!(e.prompt, PromptCondition::ValidationNoCue | PromptCondition::NaturalNoCue) {
             excluded.push((e.take_id.clone(), format!("assisted/prompted condition {:?} cannot validate", e.prompt)));
             continue;
+        }
+        if let Some(other) = viewed.get(&e.take_id) {
+            if other != candidate.definition_hash() {
+                excluded.push((e.take_id.clone(), format!("already viewed when validating candidate {other}; no longer untouched")));
+                continue;
+            }
         }
         let take = load(&e.take_id)?;
         let c = compatibility(&take.header.source, current_source);

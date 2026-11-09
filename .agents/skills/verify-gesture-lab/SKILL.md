@@ -70,10 +70,12 @@ guess.
 | Play a hand script | `lab-harness.sh hands play pinch` | waits for `SCRIPT_DONE play pinch`; scripts: `pinch`, `near-miss`, `deep-near-miss`, `rest`, `palm-up-hold`, `pinch-dropout` |
 | Tracking loss | `lab-harness.sh hands hide` / `show` | hand stops being published (`Missing`) |
 | Screenshot | `lab-harness.sh shot <label>` | `evidence/NN-<label>.png` + `.meta.json` (fails on blank frames) |
+| Reload from disk | `lab-harness.sh restart-lab` | stops only the verified lab pid, relaunches on the same data dir, keeps the old log as `lab-session-N.log`; new `session_open` shows head/active/preview/draft hashes |
 | Read state | `lab-harness.sh lab inspect` | JSON: takes, labels, partitions, seals, revisions, draft, active |
 | Replay equality | `lab-harness.sh lab replay` | one JSON line per take, exit 1 on any mismatch |
 
-Full journey (the canonical proof; every step above, with assertions):
+Full journey (the canonical proof; 9 takes, two validated commits with fresh held-out takes for
+the second, undo, activation + rearm, lab restart + reload, replay equality; 22 assertions):
 ```bash
 scripts/verify/gesture/drive-calibration-journey.sh
 ```
@@ -108,9 +110,23 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 
 | Helper | Invocation |
 |---|---|
-| `scripts/verify/gesture/lab-harness.sh` | `up`, `doctor`, `status`, `press "<label>"`, `turn "<dial>" <deg> [start_deg]`, `hands <cmd>`, `shot <label>`, `click <x> <y>`, `drag <x> <y> <x2> <y2> [steps]`, `lab inspect`, `lab replay [--take ID]`, `evidence`, `down` |
+| `scripts/verify/gesture/lab-harness.sh` | `up`, `doctor`, `status`, `restart-lab`, `press "<label>"`, `turn "<dial>" <deg> [start_deg]`, `hands <cmd>`, `shot <label>`, `click <x> <y>`, `drag <x> <y> <x2> <y2> [steps]`, `lab inspect`, `lab replay [--take ID]`, `evidence`, `down` |
 | `scripts/verify/gesture/drive-calibration-journey.sh` | no args; exit 0 only if all journey checks pass and live state is unchanged |
 | `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |
+
+## Stand-in differences (what this proof does that the real target will not)
+
+- A private copy of the patched `stardust-xr-server-verify` in flatscreen mode, not the live
+  `stardust-xr-server -s` session on WiVRn/OpenXR.
+- lavapipe software Vulkan, not the NVIDIA GPU the live session uses.
+- Buttons and dials are operated by the server's flatscreen mouse pointer (`select`) via
+  XTEST. The hand path into them (TouchPlane poke, Dial `pinch_strength() > 0.5`) is untested.
+- Hands come from `gesture-sim-hands` with its own routing policy (only fields ≤3 cm from the
+  palm, never grants captures), not from the server's `oxr_hand` routing, which may order,
+  capture or withhold hands differently.
+- Fixed camera at the origin: no head pose, no recenter, no reference-space changes.
+- Data is SYNTHETIC and declares itself (`declared_source`), so it can never validate a
+  profile for a real source.
 
 ## Unverified here (needs Taylor + headset)
 

@@ -104,7 +104,10 @@ impl CalibrationSession {
             review_cache: std::cell::RefCell::new(None),
         };
         s.revalidate_draft();
-        s.log("session_open", json!({"head": head_rev, "data_dir": data, "takes": take_seq}));
+        let preview = (s.preview.profile().revision(), s.preview.profile().definition_hash().to_string());
+        let draft_hash = s.draft_profile().map(|p| p.definition_hash().to_string());
+        let active = s.store.active().map(|a| a.revision);
+        s.log("session_open", json!({"head": head_rev, "head_hash": head.definition_hash(), "active": active, "preview_revision": preview.0, "preview_hash": preview.1, "draft_hash": draft_hash, "data_dir": data, "takes": take_seq}));
         Ok(s)
     }
 
@@ -174,6 +177,9 @@ impl CalibrationSession {
             }
             match self.preview.push(i.clone()) {
                 Ok(f) => {
+                    for e in &f.gestures {
+                        tracing::info!(target: "gesture_lab", "LAB_EVENT {}", json!({"event": "preview_gesture", "detail": {"gesture": e.gesture_name, "transition": crate::codec::transition_name(e.transition), "epoch": e.recognition_epoch.0, "profile_revision": e.profile_revision, "definition_hash": e.definition_hash, "instance": e.instance}}));
+                    }
                     self.preview_events.extend(f.gestures.iter().cloned());
                     if self.preview_events.len() > 64 {
                         let n = self.preview_events.len() - 64;
@@ -375,7 +381,8 @@ impl CalibrationSession {
                 return;
             }
         };
-        let res = validate::validate(&candidate, &ds, &self.source, &AcceptancePolicy::default(), &self.loader());
+        let viewed = self.viewed_takes();
+        let res = validate::validate(&candidate, &ds, &self.source, &AcceptancePolicy::default(), &viewed, &self.loader());
         match res {
             Ok((report, validated)) => {
                 let bytes = serde_json::to_vec_pretty(&report).unwrap_or_default();
@@ -402,6 +409,38 @@ impl CalibrationSession {
             }
             Err(e) => self.say(format!("validation error: {e}")),
         }
+    }
+
+    /// take id → candidate hash of the earliest validation report that looked at it.
+    fn viewed_takes(&self) -> BTreeMap<String, String> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(self.data.join("reports"))
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("validation-"))).collect())
+            .unwrap_or_default();
+        files.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        let mut out = BTreeMap::new();
+        for f in files {
+            let Ok(r) = std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<ValidationReport>(&t).map_err(|e| e.to_string())) else { continue };
+            for t in &r.per_take {
+                out.entry(t.take_id.clone()).or_insert_with(|| r.candidate_definition_hash.clone());
+            }
+        }
+        out
+    }
+
+    /// The adapter learned what the source declares about itself. Takes started from now on
+    /// carry it; a change mid-take is noted (that take's header keeps the old value).
+    pub fn set_source(&mut self, source: SourceFingerprint) {
+        if source == self.source {
+            return;
+        }
+        if self.recording.is_some() {
+            self.say("source identity changed during a take; review that take");
+        }
+        self.log("source", json!({"declared_source": source.declared_source, "family": source.source_family}));
+        self.source = source;
+    }
+    pub fn source(&self) -> &SourceFingerprint {
+        &self.source
     }
 
     /// Commit requires a passing validation of exactly the current draft.
