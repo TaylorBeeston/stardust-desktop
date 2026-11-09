@@ -3,7 +3,7 @@
 
 use crate::codec::{self, EventDto};
 use crate::take::Take;
-use hand_gestures::{Engine, Profile};
+use hand_gestures::{Engine, EngineInput, PoseId, PoseLatch, Profile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -67,4 +67,32 @@ pub fn compare_with_live(take: &Take) -> Result<ReplayComparison, String> {
             )
         }),
     })
+}
+
+/// Times (ns) at which `pose` latched Active, per track rising edge, replaying the take under
+/// `profile`. For pose-level recipes (open hand), whose "completion" is the pose turning on.
+pub fn pose_activations(take: &Take, profile: &Profile, pose: PoseId) -> Result<Vec<u64>, String> {
+    let mut e = Engine::new(profile.clone());
+    let mut active = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (i, input) in take.inputs.iter().enumerate() {
+        let at = match input {
+            EngineInput::Observed(s) => s.at(),
+            EngineInput::Missing { at, .. }
+            | EngineInput::Tick(at)
+            | EngineInput::Discontinuity { at, .. } => *at,
+        };
+        let f = e
+            .push_ref(input)
+            .map_err(|err| format!("input {i}: {err}"))?;
+        for st in f.latches.iter().filter(|l| l.pose == pose) {
+            let on = st.latch == PoseLatch::Active;
+            if on && active.insert(st.track) {
+                out.push(at.0);
+            } else if !on {
+                active.remove(&st.track);
+            }
+        }
+    }
+    Ok(out)
 }

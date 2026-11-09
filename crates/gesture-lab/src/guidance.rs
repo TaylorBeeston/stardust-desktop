@@ -189,6 +189,7 @@ fn sample_rel(s: &hand_gestures::HandSample) -> Option<Vec<[f32; 3]>> {
 fn apex(take: &take::Take, gesture: &str) -> Option<(hand_gestures::HandSample, f64)> {
     let (feature, better): (Feature, fn(f64, f64) -> bool) = match gesture {
         "palm_up_hold" => (Feature::PalmUpAlignment, |a, b| a > b),
+        "open_hand" => (Feature::FingertipSpread, |a, b| a > b),
         _ => (Feature::IndexThumbGap, |a, b| a < b),
     };
     let mut best: Option<(hand_gestures::HandSample, f64)> = None;
@@ -222,10 +223,10 @@ pub fn personal_ghost(data: &Path, gesture: &str) -> Result<Ghost, String> {
         let Some(joints) = sample_rel(&s) else {
             continue;
         };
-        let feature = if gesture == "palm_up_hold" {
-            "palm-up alignment"
-        } else {
-            "thumb-index gap m"
+        let feature = match gesture {
+            "palm_up_hold" => "palm-up alignment",
+            "open_hand" => "fingertip spread m",
+            _ => "thumb-index gap m",
         };
         return Ok(Ghost {
             source: GhostSource::Personal {
@@ -254,6 +255,14 @@ pub fn generic_ghost(gesture: &str, live_size: Option<f32>) -> Ghost {
         "palm_up_hold" => (
             PoseParams::PALM_UP_OPEN,
             "synthetic-skeleton-v1 PALM_UP_OPEN",
+        ),
+        "open_hand" => (
+            PoseParams {
+                pinch_gap_m: 0.075,
+                palm_up: -0.2,
+                spread_m: 0.098,
+            },
+            "synthetic-skeleton-v1 OPEN_HAND (spread 98 mm)",
         ),
         _ => (PoseParams::PINCH, "synthetic-skeleton-v1 PINCH"),
     };

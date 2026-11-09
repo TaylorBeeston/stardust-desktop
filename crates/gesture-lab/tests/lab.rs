@@ -831,14 +831,9 @@ fn changed_parameters_without_a_recipe_block_validation() {
     d.set(&ParameterId::new(ids::MAX_GAP_MS), 200.0).unwrap();
     let cand = d.validate().unwrap();
     let (g, blocked) = gesture_lab::validate::changed_gestures(&cand, &head);
-    assert!(g.is_empty());
-    assert_eq!(
-        blocked,
-        vec![
-            ids::MAX_GAP_MS.to_string(),
-            ids::OPEN_SPREAD_ENTER.to_string()
-        ]
-    );
+    // open hand has a (pose-level) recipe since milestone 5; engine settings still have none
+    assert_eq!(g, vec!["open_hand".to_string()]);
+    assert_eq!(blocked, vec![ids::MAX_GAP_MS.to_string()]);
 }
 
 // ---------------- time-range labels ----------------
@@ -1108,4 +1103,84 @@ fn walk(d: &std::path::Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[test]
+fn open_hand_fit_separates_a_half_open_hand_and_validates_on_pose_activations() {
+    let dir = tmp("openfit");
+    let mut s = session(&dir);
+    let mut f = Feeder { t: 0.0, obs: 0 };
+    f.take(&mut s, TakeKind::FitOpenHand, "open-hand");
+    f.take(&mut s, TakeKind::FitOpenHand, "open-hand");
+    f.take(&mut s, TakeKind::FitNegative, "half-open");
+    f.take(&mut s, TakeKind::FitNegative, "rest");
+    f.take(&mut s, TakeKind::FitPinch, "pinch"); // another gesture = negative for open hand
+    s.confirm_labels();
+    s.cycle_target();
+    s.cycle_target();
+    assert_eq!(s.target(), "open_hand");
+    // held-out data first, so the STARTER can be validated against it (first-commit rule)
+    f.take(&mut s, TakeKind::HeldOutOpenHand, "open-hand");
+    f.take(&mut s, TakeKind::HeldOutOpenHand, "open-hand");
+    f.take(&mut s, TakeKind::HeldOutNegative, "half-open");
+    s.confirm_labels();
+    s.validate();
+    let starter = s.last_validation().unwrap().clone();
+    assert!(
+        starter.required_gestures.contains(&"open_hand".to_string()),
+        "{:?}",
+        starter.required_gestures
+    );
+    let g = &starter.per_gesture["open_hand"];
+    assert!(
+        g.false_events >= 1 && !g.passed,
+        "the starter's 80 mm enter opens on a half-open hand: {g:?}"
+    );
+    // fit: enter between the widest negative (84 mm) and the narrowest open hand (98 mm)
+    s.fit();
+    let Some(FitOutcome::Candidate {
+        changed,
+        explanation,
+        per_take,
+        ..
+    }) = s.last_fit()
+    else {
+        panic!("{:?}", s.last_fit())
+    };
+    assert_eq!(changed[0].0, ids::OPEN_SPREAD_ENTER);
+    let enter = changed[0].2;
+    assert!(
+        (0.086..0.096).contains(&enter),
+        "fitted open-hand enter {enter}; {explanation:?}"
+    );
+    assert!(s.draft_values()[ids::OPEN_SPREAD_EXIT] <= enter - 0.002);
+    assert!(per_take.iter().all(|t| t.peak_spread_m.is_some()));
+    // fresh held-out takes (the first ones were viewed by the starter's validation)
+    f.take(&mut s, TakeKind::HeldOutOpenHand, "open-hand");
+    f.take(&mut s, TakeKind::HeldOutOpenHand, "open-hand");
+    f.take(&mut s, TakeKind::HeldOutNegative, "half-open");
+    f.take(&mut s, TakeKind::HeldOutNegative, "rest");
+    s.confirm_labels();
+    s.validate();
+    let r = s.last_validation().unwrap().clone();
+    assert_eq!(r.required_gestures, vec!["open_hand".to_string()]);
+    let g = &r.per_gesture["open_hand"];
+    assert!(
+        matches!(r.verdict, Verdict::Passed),
+        "{:?} {g:?}",
+        r.verdict
+    );
+    assert_eq!(
+        (
+            g.recalled,
+            g.missed,
+            g.false_events,
+            g.duplicate_completions
+        ),
+        (2, 0, 0, 0),
+        "{g:?}"
+    );
+    s.commit();
+    assert_eq!(s.store().head().unwrap(), 1);
+    std::fs::remove_dir_all(&dir).ok();
 }

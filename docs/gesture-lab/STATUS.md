@@ -40,14 +40,37 @@ Evidence: `.verify-evidence/gesture-lab/20261109-005913-2302088/`.
 
 **Limits:** SYNTHETIC kinematics (a perfectly straight poke, a perfect circle) and the sim's own routing, not `oxr_hand`. Real pokes and pinches need the headset.
 
-### 2. Open-hand fitting: NOT STARTED in code (usage limit reached)
-Design decided, nothing implemented:
-- **A pose-level recipe, not a new gesture.** Adding an `open_hand_hold` gesture would change the definition hash: every saved revision would fail to load, and `Gesture::any()` apps would get a new event.
-- **Fit:** a `fit_open_hand` recipe that takes enter/exit from the peak `FingertipSpread`, like `fit_pinch` uses the peak gap. Bounded ±15 mm, ≥4 mm separation, exit keeps the baseline width (defaults 80/70 mm). Positives are takes intended `open_hand`.
-- **Validation:** `replay::pose_activations` counts rising edges of the `open_hand` latch. Recalls on positive held-out takes, false activations on negatives. Add `"open_hand"` to `VALIDATABLE`, and map `pose.open_hand.*` in `changed_gestures`.
-- **Lab:** `TakeKind::{FitOpenHand, HeldOutOpenHand}`; target cycle pinch → palm-up → open hand; sim script `open-hand`.
-- **Layout:** a 4th button row (fit row / held-out row); session line budget 34 → 31.
-- **Then:** a test and a real-renderer drive. Items 3 (take management) and 4 (HEADSET-SESSION update) are not started either.
+### 2. Open-hand fitting (Measured unless marked)
+**Why a pose-level recipe, not a new gesture (Inferred trade-off):** open hand is a kernel pose with no temporal gesture. Adding an `open_hand_hold` gesture would change the profile's definition hash, so every saved revision would refuse to load, and `Gesture::any()` apps would start receiving a new event. Whether to add one is left to Taylor.
+
+**What was built:**
+- **Fit:** `fit::fit_open_hand` fits enter/exit from the **peak fingertip spread**, the same bounded way pinch fits from the minimum gap: enter maximises clearance between the widest negative and the narrowest positive, within ±15 mm of baseline with ≥4 mm separation; exit keeps the baseline width. It reports conflicts and insufficient evidence instead of guessing.
+- **Validation:** `replay::pose_activations` counts rising edges of the open-hand latch in each held-out take, used as recalls on positives and false activations on negatives. `pose.open_hand.*` changes now map to `open_hand`, not "no recipe"; engine settings still block a pass.
+- **Lab:**
+  - **Takes:** `Rec fit open hand` / `Rec held-out open hand`; review rows show the peak spread.
+  - **Target:** `Target gesture` now cycles pinch → palm-up → open hand.
+  - **Target-aware features:** ghost apex, a generic open-hand exemplar, and range suggestions (spread ≥ 85 mm).
+  - **Layout:** buttons now sit in four rows (fit takes, held-out takes, review + profile, guide + ranges), with columns lined up by gesture. The session text budget dropped from 34 to 31 lines to stay above the taller button block.
+- **Sim scripts:** `open-hand` (~98 mm) and `half-open` (~84 mm, a confuser above the starter's 80 mm enter).
+
+**Test:** `open_hand_fit_separates_a_half_open_hand_and_validates_on_pose_activations`. The starter fails (one false activation on the half-open hand); the fitted enter lands in 86–96 mm; fresh held-out takes then give 2/2 recalled, 0 false, 0 duplicates; commit. Takes the starter's validation had already viewed were excluded (2, not 4, recalls).
+- `changed_parameters_without_a_recipe_block_validation` now expects `open_hand` as a recipe and the engine parameter still blocked; this is the intended behaviour change.
+- Lab tests: 26.
+
+**Real renderer:** `drive-open-hand-fit.sh` 8/8.
+- **Starter:** validated on open hand and failed (1 false activation in 2.7 s of negative time).
+- **Fit:** enter 80 → 91 mm.
+- **Fitted profile:** passed 2/2 recalled with 0 false; only `open_hand` was required; rev 1 carries the fitted enter.
+- **Replay:** all 11 takes equal.
+
+Evidence: `.verify-evidence/gesture-lab/20261109-032703-2699935/`.
+
+**Regressions on this build:** core-verify passes; hand-path 11/11, journey 26/26, ghost 11/11, palm-up 8/8, ranges 9/9, gravity 10/10, robustness 7/7, examples 8/8.
+
+**Limits:**
+- Apps still get no open-hand *event*: it is a tunable, validated pose that the lab shows, not a gesture.
+- Peak spread is the evidence, so a one-frame spike counts (Inferred risk for jittery real tracking).
+- Synthetic spreads are exact; real hands need the headset.
 
 ## Milestone 4 (2026-11-08 overnight): polish
 

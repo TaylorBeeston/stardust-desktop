@@ -34,6 +34,8 @@ pub enum TakeKind {
     HeldOutNegative,
     FitPalmUp,
     HeldOutPalmUp,
+    FitOpenHand,
+    HeldOutOpenHand,
 }
 impl TakeKind {
     fn intent(self) -> (TakeIntent, Partition, PromptCondition) {
@@ -49,6 +51,11 @@ impl TakeKind {
         };
         let palm = |d: &str| TakeIntent {
             gesture: "palm_up_hold".into(),
+            expected_count: 1,
+            description: d.into(),
+        };
+        let open = |d: &str| TakeIntent {
+            gesture: fit::OPEN_HAND.into(),
             expected_count: 1,
             description: d.into(),
         };
@@ -83,6 +90,16 @@ impl TakeKind {
                 Partition::SealedValidation,
                 PromptCondition::ValidationNoCue,
             ),
+            TakeKind::FitOpenHand => (
+                open("open the hand once (fingers spread), then relax"),
+                Partition::Fit,
+                PromptCondition::NaturalNoCue,
+            ),
+            TakeKind::HeldOutOpenHand => (
+                open("open the hand once (held-out, no cue)"),
+                Partition::SealedValidation,
+                PromptCondition::ValidationNoCue,
+            ),
         }
     }
     pub fn label(self) -> &'static str {
@@ -93,6 +110,8 @@ impl TakeKind {
             TakeKind::HeldOutNegative => "held-out negative",
             TakeKind::FitPalmUp => "fit palm-up",
             TakeKind::HeldOutPalmUp => "held-out palm-up",
+            TakeKind::FitOpenHand => "fit open hand",
+            TakeKind::HeldOutOpenHand => "held-out open hand",
         }
     }
 }
@@ -481,6 +500,11 @@ impl CalibrationSession {
                     .0
                     .map(|v| format!("held palm-up {v:.2}"))
                     .unwrap_or_else(|| "palm-up unknown".into())
+            } else if t.header.intent.gesture == fit::OPEN_HAND {
+                fit::peak_spread_of(&crate::ranges::observed(&t))
+                    .0
+                    .map(|v| format!("peak spread {:.1} mm", v * 1e3))
+                    .unwrap_or_else(|| "spread unknown".into())
             } else {
                 g.min_gap_m
                     .map(|m| format!("min gap {:.1} mm", m * 1e3))
@@ -495,7 +519,7 @@ impl CalibrationSession {
                 })
                 .count();
             rows.push(format!(
-                "{}  {} [{}] {}  {}  live completions {}",
+                "{}  {} [{}] {}  {}  {}",
                 id.split('-').take(2).collect::<Vec<_>>().join("-"),
                 t.header
                     .intent
@@ -507,7 +531,11 @@ impl CalibrationSession {
                 part,
                 label,
                 feature,
-                completions
+                if t.header.intent.gesture == fit::OPEN_HAND {
+                    "pose (validated by activations)".to_string()
+                } else {
+                    format!("live completions {completions}")
+                }
             ));
         }
         rows
@@ -702,6 +730,8 @@ impl CalibrationSession {
         };
         let out = if self.target == "palm_up_hold" {
             fit::fit_palm_up(&ds, &baseline, &FitPolicy::default(), &self.loader())
+        } else if self.target == fit::OPEN_HAND {
+            fit::fit_open_hand(&ds, &baseline, &FitPolicy::default(), &self.loader())
         } else {
             fit::fit_pinch(&ds, &baseline, &FitPolicy::default(), &self.loader())
         };
@@ -906,10 +936,10 @@ impl CalibrationSession {
     }
     /// Switch the gesture that Fit, the ghost and the "most limiting" hint focus on.
     pub fn cycle_target(&mut self) {
-        self.target = if self.target == "index_pinch" {
-            "palm_up_hold".into()
-        } else {
-            "index_pinch".into()
+        self.target = match self.target.as_str() {
+            "index_pinch" => "palm_up_hold".into(),
+            "palm_up_hold" => fit::OPEN_HAND.into(),
+            _ => "index_pinch".into(),
         };
         self.guidance.off();
         self.personal_ghost = None;

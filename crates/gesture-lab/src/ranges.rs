@@ -8,7 +8,7 @@ use crate::dataset::IntervalLabel;
 use crate::take::Take;
 use hand_gestures::{Availability, EngineInput, Feature, HandSample, PoseModel};
 
-pub const SUGGESTER: &str = "feature-trace-suggester-v1 (pinch: gap<=40 mm, palm-up: alignment>=0.5; merge<150 ms; pad 200 ms)";
+pub const SUGGESTER: &str = "feature-trace-suggester-v1 (pinch: gap<=40 mm, palm-up: alignment>=0.5, open hand: spread>=85 mm; merge<150 ms; pad 200 ms)";
 const MERGE_NS: u64 = 150_000_000;
 const PAD_NS: u64 = 200_000_000;
 const MIN_SPAN_NS: u64 = 30_000_000;
@@ -18,6 +18,10 @@ fn candidate(gesture: &str, s: &HandSample) -> Option<bool> {
     match gesture {
         "palm_up_hold" => match PoseModel::feature(s, Feature::PalmUpAlignment).value {
             Availability::Known(v) => Some(v >= 0.5),
+            Availability::Unknown(_) => None,
+        },
+        "open_hand" => match PoseModel::feature(s, Feature::FingertipSpread).value {
+            Availability::Known(v) => Some(v >= 0.085),
             Availability::Unknown(_) => None,
         },
         _ => match PoseModel::feature(s, Feature::IndexThumbGap).value {

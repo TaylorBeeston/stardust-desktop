@@ -30,6 +30,8 @@ pub const NAMES: &[&str] = &[
     "palm-up-brief",
     "palm-tilt",
     "pinch-x3",
+    "open-hand",
+    "half-open",
 ];
 
 /// Named scripts. Durations are a few seconds so a take is short and low-effort.
@@ -68,6 +70,24 @@ pub fn script(name: &str) -> Option<Vec<Key>> {
             Key::Pose(0.0, relaxed),
             Key::Pose(1000.0, p(55.0, -0.25, 74.0)),
             Key::Pose(2000.0, relaxed),
+        ],
+        // open the hand wide (fingertip spread ~98 mm) for half a second, then relax
+        "open-hand" => vec![
+            Key::Pose(0.0, relaxed),
+            Key::Pose(400.0, relaxed),
+            Key::Pose(650.0, p(75.0, -0.2, 98.0)),
+            Key::Pose(1150.0, p(75.0, -0.2, 98.0)),
+            Key::Pose(1400.0, relaxed),
+            Key::Pose(1800.0, relaxed),
+        ],
+        // confuser: fingers part to ~84 mm (above the starter's 80 mm enter) without opening
+        "half-open" => vec![
+            Key::Pose(0.0, relaxed),
+            Key::Pose(400.0, relaxed),
+            Key::Pose(650.0, p(65.0, -0.2, 84.0)),
+            Key::Pose(1150.0, p(65.0, -0.2, 84.0)),
+            Key::Pose(1400.0, relaxed),
+            Key::Pose(1800.0, relaxed),
         ],
         "palm-up-hold" => vec![
             Key::Pose(0.0, relaxed),

@@ -44,6 +44,9 @@ pub struct TakeGapSummary {
     /// palm-up fits: the best alignment held for the whole hold window
     #[serde(default)]
     pub sustained_palm_up: Option<f64>,
+    /// open-hand fits: the widest fingertip spread reached (metres)
+    #[serde(default)]
+    pub peak_spread_m: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,6 +104,7 @@ pub fn gap_summary_of(id: &str, class: &str, samples: &[&HandSample]) -> TakeGap
         min_gap_m: min_gap,
         max_gap_after_min_m: after,
         sustained_palm_up: None,
+        peak_spread_m: None,
     }
 }
 
@@ -204,6 +208,7 @@ pub fn fit_palm_up(
                 min_gap_m: None,
                 max_gap_after_min_m: None,
                 sustained_palm_up: v,
+                peak_spread_m: None,
             };
             if v.is_none() {
                 // a too-short negative run cannot hold a palm-up at all: nothing to learn from it
@@ -513,3 +518,190 @@ pub fn fit_pinch(
         manifest_hash: dataset.manifest().hash.clone(),
     })
 }
+
+/// The widest fingertip spread in `samples`, with known/unknown counts.
+pub fn peak_spread_of(samples: &[&HandSample]) -> (Option<f64>, usize, usize) {
+    let mut best: Option<f64> = None;
+    let mut unknown = 0;
+    for s in samples {
+        match PoseModel::feature(s, Feature::FingertipSpread).value {
+            Availability::Known(v) => best = Some(best.map_or(v as f64, |b| b.max(v as f64))),
+            Availability::Unknown(_) => unknown += 1,
+        }
+    }
+    (best, samples.len() - unknown, unknown)
+}
+
+/// Fit the open-hand POSE thresholds (fingertip spread enter/exit) from whole Fit-partition
+/// takes, the same bounded way as the pinch recipe. Open hand is a pose without a temporal
+/// gesture, so positives are takes intended `open_hand` and the evidence is the widest
+/// spread reached; negatives are every other take (they must never open the hand that far).
+pub fn fit_open_hand(
+    dataset: &FrozenDataset,
+    baseline: &Profile,
+    policy: &FitPolicy,
+    load: &dyn Fn(&str) -> Result<Take, String>,
+) -> Result<FitOutcome, String> {
+    let (mut pos, mut neg, mut unobservable) = (Vec::new(), Vec::new(), Vec::new());
+    let mut assisted_pos = 0usize;
+    for e in dataset.entries(Partition::Fit) {
+        let take = load(&e.take_id)?;
+        for (is_pos, id, samples) in segments(e, &take, OPEN_HAND) {
+            let (v, known, unknown) = peak_spread_of(&samples);
+            let s = TakeGapSummary {
+                take_id: id.clone(),
+                class: if is_pos { "positive" } else { "negative" }.into(),
+                known_samples: known,
+                unknown_samples: unknown,
+                min_gap_m: None,
+                max_gap_after_min_m: None,
+                sustained_palm_up: None,
+                peak_spread_m: v,
+            };
+            if v.is_none() {
+                unobservable.push(id);
+                continue;
+            }
+            if is_pos && e.prompt.is_assisted() {
+                assisted_pos += 1;
+            }
+            if is_pos { pos.push(s) } else { neg.push(s) }
+        }
+    }
+    let mut per_take: Vec<TakeGapSummary> = pos.iter().chain(neg.iter()).cloned().collect();
+    per_take.sort_by(|a, b| a.take_id.cmp(&b.take_id));
+    if pos.is_empty() && neg.is_empty() && !unobservable.is_empty() {
+        return Ok(FitOutcome::Unobservable {
+            takes: unobservable,
+        });
+    }
+    let mut reasons = Vec::new();
+    if pos.len() < policy.min_positive_takes {
+        reasons.push(format!(
+            "need ≥{} confirmed open-hand takes in Fit, have {}",
+            policy.min_positive_takes,
+            pos.len()
+        ));
+    }
+    if neg.len() < policy.min_negative_takes {
+        reasons.push(format!(
+            "need ≥{} confirmed negative/other-gesture takes in Fit, have {}",
+            policy.min_negative_takes,
+            neg.len()
+        ));
+    }
+    if !reasons.is_empty() {
+        return Ok(FitOutcome::InsufficientEvidence { reasons, per_take });
+    }
+    // open = spread AT LEAST enter: the narrowest positive peak must clear the widest negative
+    let p_weakest = pos
+        .iter()
+        .filter_map(|s| s.peak_spread_m)
+        .fold(f64::MAX, f64::min);
+    let n_widest = neg
+        .iter()
+        .filter_map(|s| s.peak_spread_m)
+        .fold(f64::MIN, f64::max);
+    if n_widest + policy.min_separation_m > p_weakest {
+        return Ok(FitOutcome::ConflictingIntents {
+            positives: pos
+                .iter()
+                .filter(|s| s.peak_spread_m.unwrap() < n_widest + policy.min_separation_m)
+                .map(|s| s.take_id.clone())
+                .collect(),
+            negatives: neg
+                .iter()
+                .filter(|s| s.peak_spread_m.unwrap() + policy.min_separation_m > p_weakest)
+                .map(|s| s.take_id.clone())
+                .collect(),
+            detail: format!(
+                "the narrowest open hand spread {:.1} mm but a negative reached {:.1} mm (need {:.1} mm clearance): spread alone cannot separate these; record clearer examples",
+                p_weakest * 1e3,
+                n_widest * 1e3,
+                policy.min_separation_m * 1e3
+            ),
+            per_take,
+        });
+    }
+    let enter_d = baseline.parameter(ids::OPEN_SPREAD_ENTER).unwrap().clone();
+    let exit_d = baseline.parameter(ids::OPEN_SPREAD_EXIT).unwrap().clone();
+    let base = enter_d.current;
+    let lo = n_widest.max(enter_d.min).max(base - policy.max_change_m);
+    let hi = p_weakest.min(enter_d.max).min(base + policy.max_change_m);
+    if lo >= hi {
+        return Ok(FitOutcome::InsufficientEvidence {
+            reasons: vec![format!(
+                "bounded range empty: separating band [{:.1}, {:.1}] mm lies outside ±{:.1} mm of baseline {:.1} mm",
+                n_widest * 1e3,
+                p_weakest * 1e3,
+                policy.max_change_m * 1e3,
+                base * 1e3
+            )],
+            per_take,
+        });
+    }
+    let mut best = (f64::MIN, f64::MAX, lo);
+    for k in 0..=policy.budget {
+        let x = lo + (hi - lo) * k as f64 / policy.budget as f64;
+        let clearance = (p_weakest - x).min(x - n_widest);
+        let dist = (x - base).abs();
+        if clearance > best.0 + 1e-12 || ((clearance - best.0).abs() <= 1e-12 && dist < best.1) {
+            best = (clearance, dist, x);
+        }
+    }
+    let enter = (best.2 * 10_000.0).round() / 10_000.0;
+    let width = (base - exit_d.current).max(0.002);
+    let exit = (enter - width).clamp(exit_d.min, enter - 0.002);
+    let mut explanation = vec![
+        format!(
+            "{} open-hand takes ({} natural, {} ghost-assisted): narrowest peak spread {:.1} mm",
+            pos.len(),
+            pos.len() - assisted_pos,
+            assisted_pos,
+            p_weakest * 1e3
+        ),
+        format!(
+            "{} negative/other-gesture takes: widest spread {:.1} mm",
+            neg.len(),
+            n_widest * 1e3
+        ),
+        format!(
+            "enter {:.1} mm leaves {:.1} mm clearance to both; exit keeps the baseline hysteresis width {:.1} mm",
+            enter * 1e3,
+            best.0 * 1e3,
+            width * 1e3
+        ),
+        "open hand is a pose (no hold/rearm recipe): validation counts pose activations".into(),
+    ];
+    if !unobservable.is_empty() {
+        explanation.push(format!(
+            "ignored (spread never observable): {}",
+            unobservable.join(", ")
+        ));
+    }
+    let mut values: BTreeMap<String, f64> = baseline
+        .values()
+        .iter()
+        .map(|(k, v)| (k.0.clone(), *v))
+        .collect();
+    values.insert(ids::OPEN_SPREAD_ENTER.into(), enter);
+    values.insert(ids::OPEN_SPREAD_EXIT.into(), exit);
+    let typed: BTreeMap<ParameterId, f64> = values
+        .iter()
+        .map(|(k, v)| (ParameterId(k.clone()), *v))
+        .collect();
+    Profile::from_values(0, &typed).map_err(|e| e.to_string())?;
+    Ok(FitOutcome::Candidate {
+        changed: vec![
+            (ids::OPEN_SPREAD_ENTER.into(), base, enter),
+            (ids::OPEN_SPREAD_EXIT.into(), exit_d.current, exit),
+        ],
+        values,
+        explanation,
+        per_take,
+        manifest_hash: dataset.manifest().hash.clone(),
+    })
+}
+
+/// Name used for open-hand takes, targets and validation (the kernel's pose name).
+pub const OPEN_HAND: &str = "open_hand";

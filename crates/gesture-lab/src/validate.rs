@@ -140,7 +140,7 @@ pub fn compatibility(take: &SourceFingerprint, current: &SourceFingerprint) -> S
 }
 
 /// Gestures the lab has held-out recipes for.
-pub const VALIDATABLE: &[&str] = &["index_pinch", "palm_up_hold"];
+pub const VALIDATABLE: &[&str] = &["index_pinch", "palm_up_hold", crate::fit::OPEN_HAND];
 
 /// Which validatable gestures a candidate changes relative to `baseline`, and which changed
 /// parameters no held-out recipe covers (those block a pass rather than slipping through).
@@ -156,6 +156,8 @@ pub fn changed_gestures(candidate: &Profile, baseline: &Profile) -> (Vec<String>
             gestures.insert("index_pinch".to_string());
         } else if id.starts_with("pose.palm_up.") || id.starts_with("gesture.palm_up_hold.") {
             gestures.insert("palm_up_hold".to_string());
+        } else if id.starts_with("pose.open_hand.") {
+            gestures.insert(crate::fit::OPEN_HAND.to_string());
         } else {
             blocked.push(id.to_string());
         }
@@ -244,7 +246,28 @@ pub fn validate(
         if c != "exact" {
             compat = c;
         }
-        let events = replay::replay(&take, candidate)?;
+        let mut events = replay::replay(&take, candidate)?;
+        if required.iter().any(|g| g == crate::fit::OPEN_HAND) {
+            // a pose-level recipe: each rising edge of the open-hand latch counts as a completion
+            for at_ns in replay::pose_activations(&take, candidate, hand_gestures::ids::OPEN_HAND)?
+            {
+                events.push(crate::codec::EventDto {
+                    recognition_epoch: 0,
+                    gesture: crate::fit::OPEN_HAND.into(),
+                    definition_hash: candidate.definition_hash().into(),
+                    profile_revision: candidate.revision(),
+                    track: crate::codec::TrackDtoEq {
+                        stream: 0,
+                        source_epoch: 0,
+                        hand: 0,
+                    },
+                    observation: None,
+                    at_ns,
+                    instance: 0,
+                    transition: "completed".into(),
+                });
+            }
+        }
         for g in required {
             let ranges: Vec<&crate::dataset::IntervalLabel> =
                 e.intervals.iter().filter(|r| &r.gesture == g).collect();

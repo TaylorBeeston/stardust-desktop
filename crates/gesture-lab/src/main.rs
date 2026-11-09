@@ -51,7 +51,7 @@ const BTN_H: f32 = 0.048;
 /// columns above the button grid (≈10 px per line at 1280×720).
 const EVIDENCE_WRAP: usize = 110;
 const SESSION_WRAP: usize = 72;
-const SESSION_MAX_LINES: usize = 34;
+const SESSION_MAX_LINES: usize = 31;
 const FOV_Y_DEG: f32 = 100.0;
 const SCREEN: (f32, f32) = (1280.0, 720.0);
 
@@ -82,60 +82,77 @@ enum Cmd {
 
 /// Button grid: one row per step of the workflow, left to right in the order they're used.
 const COL: [f32; 7] = [-0.64, -0.48, -0.32, -0.16, 0.0, 0.16, 0.32];
-const ROW_CAPTURE: f32 = -0.195;
-const ROW_REVIEW: f32 = -0.258;
-const ROW_GUIDE: f32 = -0.321;
-const ROWS: [(&str, f32, Color); 3] = [
-    ("CAPTURE", ROW_CAPTURE, rgba_linear!(1.0, 0.55, 0.35, 1.0)),
+const ROW_FIT: f32 = -0.150;
+const ROW_HELDOUT: f32 = -0.205;
+const ROW_REVIEW: f32 = -0.260;
+const ROW_GUIDE: f32 = -0.315;
+const CAPTURE_TINT: Color = rgba_linear!(1.0, 0.55, 0.35, 1.0);
+const ROWS: [(&str, f32, Color); 4] = [
+    ("CAPTURE: FIT", ROW_FIT, CAPTURE_TINT),
+    ("CAPTURE: HELD-OUT", ROW_HELDOUT, CAPTURE_TINT),
     (
         "REVIEW + PROFILE",
         ROW_REVIEW,
         rgba_linear!(0.4, 0.75, 1.0, 1.0),
     ),
+    // not magenta: reserved for the ghost
     (
         "GUIDE + RANGES",
         ROW_GUIDE,
         rgba_linear!(0.3, 0.85, 0.75, 1.0),
-    ), // not magenta: reserved for the ghost
+    ),
 ];
+/// Columns line up by gesture across the two capture rows: pinch, palm-up, open hand, negative.
 const BUTTONS: &[(&str, Cmd, f32, f32)] = &[
     (
         "Rec fit pinch",
         Cmd::Rec(TakeKind::FitPinch),
         COL[0],
-        ROW_CAPTURE,
+        ROW_FIT,
+    ),
+    (
+        "Rec fit palm-up",
+        Cmd::Rec(TakeKind::FitPalmUp),
+        COL[1],
+        ROW_FIT,
+    ),
+    (
+        "Rec fit open hand",
+        Cmd::Rec(TakeKind::FitOpenHand),
+        COL[2],
+        ROW_FIT,
     ),
     (
         "Rec fit negative",
         Cmd::Rec(TakeKind::FitNegative),
-        COL[1],
-        ROW_CAPTURE,
+        COL[3],
+        ROW_FIT,
     ),
+    ("Stop take", Cmd::Stop, COL[6], ROW_FIT),
     (
         "Rec held-out pinch",
         Cmd::Rec(TakeKind::HeldOutPinch),
+        COL[0],
+        ROW_HELDOUT,
+    ),
+    (
+        "Rec held-out palm-up",
+        Cmd::Rec(TakeKind::HeldOutPalmUp),
+        COL[1],
+        ROW_HELDOUT,
+    ),
+    (
+        "Rec held-out open hand",
+        Cmd::Rec(TakeKind::HeldOutOpenHand),
         COL[2],
-        ROW_CAPTURE,
+        ROW_HELDOUT,
     ),
     (
         "Rec held-out negative",
         Cmd::Rec(TakeKind::HeldOutNegative),
         COL[3],
-        ROW_CAPTURE,
+        ROW_HELDOUT,
     ),
-    (
-        "Rec fit palm-up",
-        Cmd::Rec(TakeKind::FitPalmUp),
-        COL[4],
-        ROW_CAPTURE,
-    ),
-    (
-        "Rec held-out palm-up",
-        Cmd::Rec(TakeKind::HeldOutPalmUp),
-        COL[5],
-        ROW_CAPTURE,
-    ),
-    ("Stop take", Cmd::Stop, COL[6], ROW_CAPTURE),
     ("Confirm labels", Cmd::Confirm, COL[0], ROW_REVIEW),
     ("Exclude last", Cmd::Exclude, COL[1], ROW_REVIEW),
     ("Fit", Cmd::Fit, COL[2], ROW_REVIEW),
