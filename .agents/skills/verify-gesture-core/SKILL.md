@@ -29,9 +29,11 @@ the lab tests create and delete their own `$TMPDIR/gesture-lab-test-*` directori
 
 ```bash
 cargo --version && test -f crates/hand-gestures/Cargo.toml && test -f crates/gesture-lab/Cargo.toml \
-  && cargo metadata --offline --format-version 1 >/dev/null && echo "doctor: ok"
+  && cargo tree --offline -p gesture-lab --depth 0 >/dev/null && echo "doctor: ok"
 ```
-Read-only: toolchain present, crates present, lockfile resolves offline (no network fetch).
+Read-only: toolchain present, crates present, host dependency graph resolves offline (no
+network fetch). Do not use `cargo metadata --offline`: it resolves every target platform and
+fails on crates that were never downloaded (measured: `redox_users`).
 
 ## Drive
 

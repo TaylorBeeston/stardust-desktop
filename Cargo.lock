@@ -1284,6 +1284,8 @@ version = "0.1.0"
 dependencies = [
  "derive-where",
  "glam",
+ "gluon-ipc",
+ "mint",
  "serde",
  "serde_json",
  "stardust-desktop-hand-gestures",
