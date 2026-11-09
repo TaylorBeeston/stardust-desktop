@@ -94,7 +94,7 @@ Behaviour is unchanged: completions are identical (104 / 208).
 3. **Engine recipe loop collected a `Vec` per sample.** Fix: iterate by index.
 4. **Adapter built an intermediate joint list per sample.** Fix: feed the builder directly. In the renderer, adapter median went 26 → 22 µs under load.
 
-**In the real renderer** (private instance, lavapipe; whole `update`, one routed hand): p50 ≈ 37–41 µs, p99 ≈ 77–88 µs. The split by phase was adapter ≈ 22 µs, core ≈ 11 µs, poll ≈ 0.8 µs. The core takes 0.5 µs in the idle bench, so the renderer numbers are inflated ~23× by lavapipe saturating the CPU (Inferred), putting the adapter near 1 µs on an idle CPU (Inferred).
+**In the real renderer** (private instance, lavapipe; whole `update`, one routed hand): p50 ≈ 35–41 µs, p99 ≈ 76–91 µs across the final runs (`library/m4-perf/`). The split by phase was adapter ≈ 22 µs, core ≈ 11 µs, poll ≈ 0.8 µs. The core takes 0.5 µs in the idle bench, so the renderer numbers are inflated ~23× by lavapipe saturating the CPU (Inferred), putting the adapter near 1 µs on an idle CPU (Inferred).
 - Even the inflated p99 is 0.8% of a 90 Hz frame (11.1 ms).
 
 **What's left, and why:** the remaining ~16 allocations per sample are the explanation the engine returns every frame (per-pose evidence, latches, temporal "why"), which the lab and `on_frame` show, plus the sample's own `BTreeMap` and provenance strings. Removing them would mean an opt-out explanation mode or an arena: more API for a cost below a microsecond. Not done; flagged for Taylor.

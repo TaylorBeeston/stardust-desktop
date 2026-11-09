@@ -80,7 +80,7 @@ Measured, on a private Stardust instance (Xvfb + lavapipe, never the live sessio
   - **Stock:** never global; the observer got nothing while the pad held its capture.
   - **Branch:** the pointer delivered `UNRANKED` → global. The observer kept receiving during the capture (the server's own "captured by …" indicator is in the frame). A non-honouring client-side hand reaching the global field made the element tear it down, as designed.
 - **Add-on and lab:** about 70 renderer-free tests (kernel 22, add-on 18, lab 28) plus scripted UI journeys (26 checks) through the real lab buttons and dials. Cross-process hot reload into a separate app. Damaged profile files (truncated or newer format) keep the last good profile and warn. The examples run as real clients.
-- **Cost:** about 0.5 µs per frame for one hand (kernel + profile), 18 allocations (Measured, bench). The whole update including the SUIS adapter is ≈ 40 µs p50 on a CPU saturated by software rendering. That's under 0.5% of a 90 Hz frame.
+- **Cost:** about 0.5 µs per frame for one hand (kernel + profile), 18 allocations (Measured, bench). The whole update including the SUIS adapter is ≈ 40 µs p50 on a CPU saturated by software rendering. That's under 0.5% of a 90 Hz frame at p50 and under 1% at p99.
 
 ## What still needs real hands (not claimed)
 
