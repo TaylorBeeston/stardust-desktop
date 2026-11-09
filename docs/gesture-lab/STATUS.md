@@ -4,6 +4,37 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
+
+Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.
+
+**Live environment changed between milestones (Measured, not by me):** `stardust-session.service` was restarted (MainPID 1444124) and the bootstrap `stardust-xr-server` binary has a new hash (`12ece234…`). That is consistent with the observe-only server going live. I didn't probe or touch it. This milestone's baseline is `.verify-evidence/gesture-baseline/live-m3-start.json`; milestone-wide comparison (`live-invariance-m3.json`): unchanged. The `~/.local` verify binary the harness copies is unchanged (`01b5de18…`).
+
+### What was built
+| Piece | Behaviour (Measured in tests and the real renderer) |
+|---|---|
+| Ghost-hand guidance (`guidance.rs`, `Ghost guidance` button) | **Personal ghost:** the person's own joints at the pose apex of their newest confirmed **natural** take, refused before one exists. **Generic ghost:** a SYNTHETIC exemplar uniformly scaled 0.7–1.3 to the live palm→middle-tip length, labelled GENERIC. **Placement:** the ghost is drawn 16 cm beside the live hand by rigid translation; the self-hand is never moved or warped. **Fade:** 1.0 → 0.6 → 0.3 → off over assisted fit takes. **Held-out takes:** always `validation_no_cue`, with the ghost hidden while they record. **Provenance:** every assisted take stores `cue {mode, source, opacity, placement}`, labels keep the prompt condition, and Fit reports natural vs assisted positives. The evidence column now names the most limiting gate of the target pose |
+| Palm-up fitting (`fit_palm_up`, `Target gesture`, `Rec fit/held-out palm-up`) | **Feature:** per segment, the alignment held continuously for the hold window (unknown samples break windows). **Fit:** enter between the strongest negative and the weakest positive, within ±0.25 of baseline; exit keeps the baseline width; hold time is not fitted (dial). Conflicts are reported. **Validation:** every gesture whose parameters differ from HEAD must pass on its own held-out takes; other-gesture takes count as negatives; changed parameters no recipe covers (open hand, engine) block a pass; before the first commit, every gesture with held-out positives is validated |
+| Time-range labels (`ranges.rs`, `Suggest ranges`, `Range start/end` dials) | **Ranges:** `[start,end)` data-time ranges on label revisions. **Suggestions:** a feature-trace heuristic, stored as `ModelSuggested` and never counted. **Trim:** the dials trim the first pending range. **Confirm:** `Confirm labels` appends `UserConfirmed` with the trim and a count equal to the number of ranges; the suggestion stays in history. **Validation:** recall per range, duplicates within a range, false activations outside ranges, negative exposure = valid time outside ranges, onset-latency median/p95. **Fit:** uses range segments plus the runs outside them |
+
+### Verification at `fbef7cf`
+- **Core (Measured):** `core-verify.sh` → 22 kernel + 7 add-on + 1 adoption + 23 lab tests pass (12 new: 4 ghost, 4 palm-up, 4 ranges), no leftovers, live unchanged. Evidence: `.verify-evidence/gesture-core/20261108-223841-1809727/`. An earlier run flagged 3 leftover test dirs from my own aborted run; I removed exactly those and re-ran.
+- **Real renderer (Measured, private instance, SYNTHETIC sim hand, real XTEST pointer):**
+  - `drive-ghost-guidance.sh` 11/11. Ghost-colour pixel counts per frame: before 0, personal 1054, faded 335, held-out 0, generic 972, off 0. Take prompts are natural / personal_ghost / validation_no_cue; the cue records its source take; fades to 0.6. Evidence: `.verify-evidence/gesture-lab/20261108-224009-1817260/`.
+  - `drive-palm-up-fit.sh` 8/8. Fit enter 0.80→0.76, exit 0.65→0.61 (weakest held 0.97, strongest negative 0.55). Validation passed; rev 1 committed and activated; a fresh palm-up hold completes under rev 1 in the lab **and** the separate demo app; replay equal. Evidence: `…/20261108-224039-1820317/`.
+  - `drive-time-ranges.sh` 7/7. Three ranges suggested; the `Range start` dial trimmed +100 ms; the confirmed revision moved the start by exactly 100 ms; validation passed with 3 range episodes, 0 duplicates, latencies ≈154/252/252 ms (the first shorter by the trim); replay equal. Evidence: `…/20261108-224128-1825150/`.
+  - Regressions: `drive-calibration-journey.sh` 26/26; observe-only A/B control 3/3 and branch 5/5 (ancestry doctor OK).
+- Library: `m3-ghost/`, `m3-palm-up/`, `m3-time-ranges/` (frames + summaries).
+
+### UNVERIFIED / limits
+- **Needs Taylor in the headset:**
+  - whether ghosts help a real person (research supports corrective guidance for static matching, not ghosts specifically);
+  - comfort and viewpoint;
+  - real palm-up alignment with real gravity (the lab assumes +Y up);
+  - real ranges and latencies from human data.
+- **SYNTHETIC caveat:** all lab data is SYNTHETIC; a personal ghost from sim data proves the mechanism only.
+- **Not built:** only the first suggested range is trimmable; other ranges are accepted or the take excluded. Interval editing beyond that, and interval labels for negative takes, are not built.
+
 ## Phase 2 (2026-11-08 evening): gestures as an add-on + observe-only server branch
 
 Brief: `scratch/gesture-foundation-handoff/PHASE2-ADDON-BRIEF.md`. Labels: **Measured** = observed by running or reading source this session; **Inferred** = deduced from it; **Guess** = proposal needing others' agreement.
