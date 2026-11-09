@@ -36,12 +36,45 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE6-VISUAL-DESIGN-BRIEF.md`. L
   4. Meshes far from their origin didn't render, so meshes are built around their own centre.
   5. A `Model` keeps its first resource, so caps are keyed by look.
 6. The private test server sometimes died. The cause was its own audio thread under machine load, not the lab (see "Test-server crashes" below).
+7. **A lab bug the every-control drive caught (Measured, fixed):** at about 9 fps under host load, one poke on a step chip pressed it twice, 60 ms apart, within a single capture grant.
+   - molecules' `pressed()` reports the last input update. When a lagging client runs queued frames back to back, the button's `frame()` sees the same press again.
+   - `PokeButton` now acts only on frames that processed new input.
+   - asteroids' own `Button` has the same pattern, so the pre-M6 lab could double-press under load too (Inferred; worth reporting upstream).
 
 ### Verification
-**Not yet one clean full run on a single build.** Every drive has passed on M6 builds, but each full run lost something to a test-server crash (see "Test-server crashes"):
-- final1 lost examples (it passed 8/8 when re-run);
-- final2 lost the eye-point hero set;
-- final3 lost one gravity variant and hung in every-control after the sim hand died with the server.
+**Final run, on the committed build `899b05e`** (`gesture-lab` sha256 `cb41f8a1…`, frozen at `target/gesture-m6-final5`; Measured). The host was heavily loaded by unrelated jobs (load average 35–50 on 32 cores).
+
+| Drive | Result |
+|---|---|
+| journey | 26/26 |
+| ghost | 11/11 |
+| palm-up | 8/8 |
+| time ranges | 9/9 on re-run |
+| gravity | 10/10 |
+| robustness | 7/7 |
+| examples | 8/8 |
+| hand path | 13/13 on re-run |
+| open hand | 8/8 |
+| take management | 9/9 |
+| **every control** | **8/8**: all 32 buttons poked once each by the sim hand, all 4 dials turned |
+| observe-only A/B, branch | 5/5 |
+| observe-only A/B, control | 3/3 |
+| hero sets | both |
+| core-verify | rc=0 |
+| workspace tests | 201 passed, 0 failed |
+| clippy and rustdoc | `-D warnings` clean |
+| click retries | 0 |
+| test-server deaths | 0 |
+
+**Load-caused misses on the first attempt (all UI checks in those runs passed):**
+- Time ranges missed one held-out pinch episode, and hand path missed the closing pinch. The previous build's run also had one palm-up validation miss.
+- In each, the lab saw **half to a third of the usual hand samples per take** (e.g. 29–85 vs 102–130 for palm-up; 79 vs 220 for the 3-pinch take; Measured), at about 9 fps instead of about 42.
+- Inferred: frame gaps above the engine's 150 ms maximum break holds and pinches in the recorded data.
+- Both re-runs on the same build passed (`20261109-112612-422965`, `…112719-428487`).
+
+**Live session:** each run snapshots it before and after, and every snapshot was unchanged. The live `stardust-session.service` was restarted once during the milestone, at 09:59:43, between two of my runs.
+- The journal shows a clean systemd stop/start; the unit is "started by stardust-vr-start on Quest connect". Inferred: a headset connected.
+- Nothing in this milestone touches systemd or the live server.
 
 **Selectors updated, not weakened:**
 - **Addressing:** drives address controls by id from the lab's `UI_LAYOUT` log and reveal hidden ones through their home chip (`UI_HOME`). They click only after `UI_READY`, with the same input the drive uses.
@@ -77,13 +110,15 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE6-VISUAL-DESIGN-BRIEF.md`. L
   - The lab now creates meshes only after it has received 10 server frames. That is a precaution, not proven.
 
 ### Frame cost (Measured, real renderer, lavapipe, a hand moving)
-| What | p50 | p99 |
+| What | Normal host load (09:00) | Host load ≈ 40 (final run) |
 |---|---|---|
-| Scene build in `reify` (layout, views, hands, ghost) | 0.19 ms | 0.37 ms |
-| `GestureRecognizer::update` | 0.03 ms | 0.07 ms |
-| Whole lab process CPU per frame (incl. asteroids diffing, IPC, tokio) | 0.63–0.83 ms (600-frame windows) | n/a |
+| Scene build in `reify` (layout, views, hands, ghost), p50 | 0.19 ms | 0.17–0.21 ms |
+| Scene build, p99 | 0.37 ms | 0.6–1.7 ms (wall time, includes preemption) |
+| `GestureRecognizer::update`, p50 / p99 | 0.03 / 0.07 ms | 0.03 / 0.08–0.47 ms |
+| Whole lab process CPU per frame (incl. asteroids diffing, IPC, tokio) | 0.63–0.83 ms | 0.65–0.95 ms |
 
-- The lab's own work (scene build + recognizer) is well under 1 ms.
+- The lab's own work (scene build + recognizer) is about 0.2 ms at the median, well under 1 ms.
+- Its wall-time p99 exceeded 1 ms only on the overloaded host, where preemption is counted (Inferred). CPU per frame stayed under 1 ms.
 - The whole-process figure is an upper bound, measured on a CPU also running the software renderer.
 - The static sky and stage geometry are sent once (`CachedLines`), and layout logging skips unchanged frames.
 
