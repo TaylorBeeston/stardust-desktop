@@ -37,17 +37,31 @@ python3 -I - "$E" "$EXPECT" <<'PY' || rc=1
 import json, re, sys
 from pathlib import Path
 E, expect = Path(sys.argv[1]), sys.argv[2]
-ev = [json.loads(m) for m in re.findall(r"DEMO_EVENT (\{.*\})", (E / "demo-before-down.log").read_text(errors="replace"))]
-cap_on = next((i for i, e in enumerate(ev) if e["event"] == "capture_pad" and e["detail"]["captured"]), None)
-cap_off = next((i for i, e in enumerate(ev) if cap_on is not None and i > cap_on and e["event"] == "capture_pad" and not e["detail"]["captured"]), len(ev))
-before = [e["detail"] for e in ev[:cap_on] if e["event"] == "stats"] if cap_on is not None else []
-during = [e["detail"] for e in ev[cap_on:cap_off] if e["event"] == "stats"] if cap_on is not None else []
-stats_at_capture = (during[-1] if during else (before[-1] if before else None))
-pad_orders = [e["detail"] for e in ev if e["event"] == "capture_pad_order"]
-scopes = [e["detail"] for e in ev if e["event"] == "scope"]
+from datetime import datetime
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+ev = []
+for line in (E / "demo-before-down.log").read_text(errors="replace").splitlines():
+    line = ANSI.sub("", line)
+    m = re.match(r"(\S+Z) .*DEMO_EVENT (\{.*\})", line)
+    if m:
+        ts = datetime.fromisoformat(m.group(1).replace("Z", "+00:00")).timestamp()
+        ev.append((ts, json.loads(m.group(2))))
+cap_on = next((t for t, e in ev if e["event"] == "capture_pad" and e["detail"]["captured"]), None)
+cap_off = next((t for t, e in ev if cap_on is not None and t > cap_on and e["event"] == "capture_pad" and not e["detail"]["captured"]), None)
+# state while the capture is held: the last stats line logged at least 0.3 s before release
+# (the release frame itself also logs the element's new stats before the pad's release line)
+mid = (cap_off - 0.3) if cap_off else None
+stats_at_capture = None
+if mid is not None:
+    for t, e in ev:
+        if e["event"] == "stats" and t <= mid:
+            stats_at_capture = e["detail"]
+pad_orders = [e["detail"] for _, e in ev if e["event"] == "capture_pad_order"]
+scopes = [e["detail"] for _, e in ev if e["event"] == "scope"]
 went_global = any(s["global"] for s in scopes)
 after_global = [s for s in scopes[[s["global"] for s in scopes].index(True) + 1:]] if went_global else []
-observer_fed_during_capture = bool(stats_at_capture) and (stats_at_capture["local_methods"] + stats_at_capture["global_methods"]) > 0
+# the pointer is held over the gesture zone during the capture window
+observer_fed_during_capture = bool(stats_at_capture) and (stats_at_capture["local_pointer_methods"] + stats_at_capture["global_pointer_methods"]) > 0
 checks = {"pad captured the pointer": cap_on is not None}
 if expect == "honoured":
     checks["global observation lit up (pointer delivered unranked)"] = went_global
@@ -57,7 +71,7 @@ if expect == "honoured":
 else:
     checks["never went global"] = not went_global
     checks["observer cut off during the pad's capture (stock exclusivity)"] = cap_on is not None and not observer_fed_during_capture
-summary = {"expect": expect, "checks": checks, "passed": all(checks.values()), "stats_at_capture": stats_at_capture, "scopes": scopes, "pad_orders": pad_orders[:6]}
+summary = {"expect": expect, "checks": checks, "passed": all(checks.values()), "capture_window_s": [cap_on, cap_off], "stats_at_capture": stats_at_capture, "scopes": scopes, "pad_orders": pad_orders[:6]}
 (E / "ab-summary.json").write_text(json.dumps(summary, indent=1) + "\n")
 for k, v in checks.items():
     print(("PASS " if v else "FAIL ") + k)

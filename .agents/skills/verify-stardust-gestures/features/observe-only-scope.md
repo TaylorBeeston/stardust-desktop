@@ -27,5 +27,5 @@ Preconditions:
 ## Gotchas
 
 - The flatscreen pointer's beam starts inside the 2.5 m global sphere, so on the branch the global observer receives the pointer wherever it points.
-- Measured on the installed `~/.local/bin/stardust-xr-server-verify` (unknown exact source): the element's own field kept receiving the pointer during the pad's capture. Use the source-built control, not that binary, for the A/B.
+- Sample the capture window by timestamp: in the release frame the element logs its new stats *before* the pad logs its release, so the last stats line before the release line is post-release state (this misled one analysis on 2026-11-08).
 - The sim hand ignores the marker by design; it is the teardown trigger, not a hand-gesture proof.
