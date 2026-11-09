@@ -115,6 +115,17 @@ Behaviour is unchanged: completions are identical (104 / 208).
     - headless-vr / `scripts/verify.sh` / side-harness **not run**: they install into `~/.local`, which this milestone's rules forbid.
 - **Milestone-wide live invariance:** `.verify-evidence/gesture-baseline/live-invariance-m4.json` (M4 start vs now) is unchanged: 6 services, 23 processes, 6 installed binaries. No `/tmp/glr.*` run dirs or test dirs left.
 
+### 8. Core-team pitch (draft, not sent)
+- `docs/gesture-lab/PITCH.md` covers:
+  - the problem (personal thresholds; listening without disturbing ranking or being cut off by captures);
+  - what already works as an add-on with no core changes (app-local);
+  - the observe-only proposal (no schema change; 3 files, +527/−21);
+  - the security trade-off with four gating options; it suggests option B, "no observer delivery during other clients' captures", as a starting point (Guess, for the maintainers);
+  - the evidence (server tests + mutation checks, stock-vs-branch A/B, add-on/lab tests and drives, cost);
+  - what still needs real hands;
+  - three concrete questions.
+- Every claim carries a Measured / Inferred / Guess label. Nothing was sent or posted.
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.
