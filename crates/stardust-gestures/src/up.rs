@@ -21,6 +21,7 @@ pub struct UpTracker {
     reference: SpatialRef,
     latest: Arc<Mutex<Option<[f32; 3]>>>,
     last_query: Option<Instant>,
+    /// Minimum time between background queries (default 250 ms).
     pub interval: Duration,
 }
 
@@ -31,6 +32,7 @@ impl UpTracker {
         let stage = if disabled { None } else { Tracked::stage_spatial().await.ok() };
         UpTracker { stage, reference, latest: Arc::new(Mutex::new(None)), last_query: None, interval: Duration::from_millis(250) }
     }
+    /// Whether a stage reference was found (false = permanent +Y fallback).
     pub fn has_stage(&self) -> bool {
         self.stage.is_some()
     }

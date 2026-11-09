@@ -56,6 +56,23 @@ Reviewed frames from every drive at 1280×720. Problems found, and the fix for e
 - **Before/after pairs:** `.herdr-project/stardust-gestures-t-0001/library/m4-ux-before-after/` (README lists the source runs).
 - **Not done (Guess at value; needs the headset):** text size is unchanged (0.0125 m at 0.45 m ≈ 1.6°). That reads at 1280×720 here, but comfort in the headset is unverified. Buttons are still flat text plates; no icons.
 
+### 5. Developer experience for stardust-gestures (Measured)
+- **`crates/stardust-gestures/README.md`:** both adoption paths, the gesture table and callback meanings, profile behaviour (incl. damaged files), global observation with its privacy note, and "rules that are easy to get wrong".
+- **Rustdoc:** every public item is documented; `#![warn(missing_docs)]` keeps it that way, and `cargo doc -D warnings` is clean (incl. intra-doc links).
+- **Examples** (both build, and run as real clients in the harness):
+  - `examples/gesture_element.rs`: 56 lines; asteroids, counts pinches.
+  - `examples/queue_recognizer.rs`: 54 lines; plain fusion + molecules `InputQueue` → `GestureRecognizer`, with `UpTracker`.
+  - New harness command `lab-harness.sh example <name>` (owned pid, private env, stopped by `down`). `drive-examples.sh` 8/8: the element example counted exactly one pinch and ignored palm-up; the queue example recognised the pinch and the palm-up hold; the demo saw the same pinch (nobody captured); no WARN/ERROR. Evidence: `.verify-evidence/gesture-lab/20261108-235255-2051738/`.
+- **Footguns found and fixed:**
+  - **Misspelled gesture names never fired, silently.** Now there are `gestures::{INDEX_PINCH, PALM_UP_HOLD}`, `gestures::check`, and an error log at element creation naming the known gestures. Test: `gesture_name_constants_match_the_profile_and_typos_are_named`.
+  - **Engine rejections (e.g. a wrong time base) were counted silently.** Now there's one WARN, and the count is read through a getter.
+  - **The `update_from_queue` doc said to call it after `handle_events()`, "as usual".** The molecules idiom updates only when that returns true, which would stop engine time on quiet frames. The docs now say every frame, and the example does it.
+  - **Public mutable counters** (`rejected`, `declared`, `rejected_inputs`) are now private with getters.
+  - **`GestureFrame` docs** had been attached to the wrong fields.
+- **Skill fix:** the verify-gesture-lab build step built only `gesture-lab`, so the harness could copy a stale add-on demo. Both skills now build `-p gesture-lab -p stardust-gestures --bins --examples`.
+- **API size:** the new public surface is the `gestures` module (2 constants + 2 fns), 3 getters and the docs; no new types.
+- **Tests:** add-on 17 + 1 adoption; `core-verify.sh` passes (`.verify-evidence/gesture-core/20261108-235411-2057759/`).
+
 ## Milestone 3 (2026-11-08 night): ghost guidance, palm-up fitting, time-range labels
 
 Labels as in Phase 2 (Measured / Inferred / Guess). Desktop `fbef7cf` (commits `f206998` ghost, `e184120` palm-up, `fbef7cf` ranges). The server branch is unchanged (`3f1a7c3`). Local commits only; nothing installed or restarted.

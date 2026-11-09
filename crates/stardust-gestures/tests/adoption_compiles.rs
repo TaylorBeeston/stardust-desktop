@@ -1,7 +1,7 @@
 //! Compile-checked adoption paths (this file only needs to type-check; nothing runs a server).
 #![allow(dead_code)]
 
-use stardust_gestures::{Gesture, GestureObserver, GestureRecognizer};
+use stardust_gestures::{gestures, Gesture, GestureObserver, GestureRecognizer};
 use stardust_xr_fusion::types::Timestamp;
 use stardust_xr_molecules::input_action::InputQueue;
 
@@ -23,7 +23,7 @@ struct App {
     pinches: u32,
 }
 fn asteroids_element() -> Gesture<App> {
-    Gesture::new("index_pinch").on_complete(|s: &mut App, _| s.pinches += 1)
+    Gesture::new(gestures::INDEX_PINCH).on_complete(|s: &mut App, _| s.pinches += 1)
 }
 
 #[test]

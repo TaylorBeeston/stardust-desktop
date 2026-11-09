@@ -451,3 +451,13 @@ fn another_process_activating_hot_reloads_a_running_recognizer() {
     assert_ne!(child_pid, std::process::id());
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn gesture_name_constants_match_the_profile_and_typos_are_named() {
+    use stardust_gestures::gestures;
+    assert!(gestures::check(gestures::INDEX_PINCH).is_ok());
+    assert!(gestures::check(gestures::PALM_UP_HOLD).is_ok());
+    assert_eq!(gestures::known().len(), 2, "add a constant for every new gesture: {:?}", gestures::known());
+    let e = gestures::check("index_pinc").unwrap_err();
+    assert!(e.contains("unknown gesture 'index_pinc'") && e.contains("index_pinch") && e.contains("palm_up_hold"), "{e}");
+}

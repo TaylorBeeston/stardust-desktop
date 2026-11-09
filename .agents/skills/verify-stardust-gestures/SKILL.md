@@ -28,7 +28,7 @@ Server checkout: `/home/taylor/dev/open-source/stardustxr/repos/server-wt/observ
 1. Clients (private target, offline):
    ```bash
    export CARGO_TARGET_DIR="$PWD/target/gesture-verify"
-   GESTURE_LAB_GIT_REV=$(git rev-parse HEAD) cargo build --offline --release -p gesture-lab -p stardust-gestures
+   GESTURE_LAB_GIT_REV=$(git rev-parse HEAD) cargo build --offline --release -p gesture-lab -p stardust-gestures --bins --examples
    ```
 2. Server variants (only for the A/B). Always rebuilt from the CURRENT PR head:
    ```bash

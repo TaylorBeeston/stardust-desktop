@@ -8,8 +8,14 @@
 //! ACTIVE                  Activation       what every consumer should use
 //! draft.json              lab-private draft values (consumers ignore it)
 //! ```
-//! Reader rules: missing ACTIVE → starter profile; unreadable/unknown-schema/hash-mismatch →
-//! keep the current profile and report an error; an incompatible source → starter, reported.
+//! Reader rules:
+//! * missing ACTIVE → starter profile;
+//! * unreadable, truncated, newer-format, unknown-schema or hash-mismatched files → keep the
+//!   current profile, report [`ProfileStatus::Error`] and log one `WARN` per distinct failure;
+//! * a revision validated for an incompatible source → starter, reported.
+//!
+//! Writer rules: replace mutable files with [`write_atomic`] and create immutable revisions
+//! with [`write_new_atomic`]; both are safe against concurrent writers and crashes.
 
 use hand_gestures::{ParameterId, Profile};
 use serde::{Deserialize, Serialize};
@@ -17,9 +23,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// App id whose XDG data directory holds the profile (the Gesture Lab's).
 pub const APP_DATA_ID: &str = "io.github.TaylorBeeston.GestureLab";
+/// The only user key used today (one person per machine).
 pub const DEFAULT_USER: &str = "local-user";
+/// Schema tag of a revision file (`revisions/NNNNNN.json`).
 pub const PROFILE_SCHEMA: &str = "gesture-lab-profile-revision-v1";
+/// Schema tag of the `ACTIVE` file.
 pub const ACTIVATION_SCHEMA: &str = "stardust-gestures-activation-v1";
 /// Newest on-disk format version this build understands (the `-vN` suffix of the schemas).
 pub const SUPPORTED_FORMAT_VERSION: u32 = 1;
@@ -117,35 +127,52 @@ pub fn profile_dir() -> PathBuf {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+/// A fact about a hand source that may be unknown. Unknown is never guessed.
 pub enum Metadata {
+    /// The source reported this value.
     Reported(String),
+    /// The source could have reported it but did not.
     Unavailable,
+    /// The question does not apply to this source.
     NotApplicable,
 }
 
 /// What we can say about a hand source. Unknown stays unknown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFingerprint {
+    /// How hands reach the recognizer (e.g. `suis-hand-via-inputqueue`).
     pub source_family: String,
     /// The input method's self-declaration (datamap `source`), Unavailable if it gives none.
     /// A SYNTHETIC simulator declares itself here, so its data can never pass as a real hand.
     pub declared_source: Metadata,
+    /// Tracking hardware model, if reported.
     pub hardware_model: Metadata,
+    /// Tracking runtime (e.g. an OpenXR runtime), if reported.
     pub tracker_runtime: Metadata,
+    /// Tracker firmware, if reported.
     pub firmware: Metadata,
+    /// Build of the adapter that turned SUIS data into samples.
     pub adapter_build: String,
+    /// Joint naming/order the adapter produces.
     pub joint_schema: String,
+    /// Units and meaning of measured values (e.g. metres).
     pub metric_semantics: Vec<String>,
+    /// Coordinate frame and up convention of samples.
     pub coordinate_convention: String,
+    /// What sample timestamps mean (clock basis).
     pub time_semantics: String,
+    /// How the tracker is mounted relative to the head, if known.
     pub mount_alignment: Metadata,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Whether a revision validated for one source may be used with another.
 pub enum Compatibility {
+    /// Identical fingerprints.
     Exact,
     /// Same observable semantics; only build/hardware metadata differ. Usable, reported.
     SameSemantics(Vec<&'static str>),
+    /// Observable semantics differ (listed); the revision must not be used for this source.
     Unsupported(Vec<&'static str>),
 }
 
@@ -175,26 +202,48 @@ pub fn compatibility(required: &SourceFingerprint, observed: &SourceFingerprint)
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+/// How a revision came to exist.
 pub enum RevisionKind {
-    AcceptedCandidate { validation_report_hash: String, manifest_hash: String },
-    Restore { restored_from: u64 },
+    /// A fitted/dialled candidate that passed held-out validation.
+    AcceptedCandidate {
+        /// Hash of the validation report that accepted it.
+        validation_report_hash: String,
+        /// Hash of the dataset manifest it was validated on.
+        manifest_hash: String,
+    },
+    /// A copy of an earlier accepted revision (undo is a restore; history is immutable).
+    Restore {
+        /// The revision whose values were restored.
+        restored_from: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// One committed, immutable profile revision (`revisions/NNNNNN.json`).
 pub struct RevisionRecord {
+    /// [`PROFILE_SCHEMA`] or an older `-vN` of it.
     pub schema: String,
+    /// Whose profile this is.
     #[serde(default)]
     pub user_key: String,
+    /// Revision number (1-based; 0 means the starter profile and is never written).
     pub revision: u64,
+    /// The HEAD this revision was committed on top of.
     #[serde(default)]
     pub parent: Option<u64>,
+    /// Accepted candidate or restore.
     pub kind: RevisionKind,
+    /// Commit time.
     #[serde(default)]
     pub created_unix_ms: u64,
+    /// Parameter id → value; rebuilt and re-validated with [`rebuild`] on every load.
     pub values: BTreeMap<String, f64>,
+    /// Hash of the rebuilt definition; a mismatch means the file was edited or corrupted.
     pub definition_hash: String,
+    /// Feature algorithm version that produced the values.
     #[serde(default)]
     pub feature_version: String,
+    /// Kernel engine version that validated the values.
     #[serde(default)]
     pub engine_version: String,
     /// Source this revision was validated for; other sources need revalidation.
@@ -204,12 +253,17 @@ pub struct RevisionRecord {
 /// The single machine-wide "use this revision" record every consumer follows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Activation {
+    /// [`ACTIVATION_SCHEMA`] or an older `-vN` of it.
     #[serde(default = "activation_schema")]
     pub schema: String,
+    /// The revision to use.
     pub revision: u64,
+    /// Must equal that revision's `definition_hash`, or the activation is refused.
     pub definition_hash: String,
+    /// Activation time.
     #[serde(default)]
     pub activated_unix_ms: u64,
+    /// Human-readable statement of who is affected.
     #[serde(default)]
     pub scope: String,
 }
@@ -223,6 +277,7 @@ pub fn rebuild(values: &BTreeMap<String, f64>, revision: u64) -> Result<Profile,
     Profile::from_values(revision, &typed).map_err(|e| e.to_string())
 }
 
+/// Path of revision `r` inside a profile directory.
 pub fn revision_path(dir: &Path, r: u64) -> PathBuf {
     dir.join("revisions").join(format!("{r:06}.json"))
 }
@@ -242,13 +297,38 @@ pub fn load_revision(dir: &Path, r: u64) -> Result<(RevisionRecord, Profile), St
 /// What a consumer is currently using and why.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProfileStatus {
-    Starter { reason: String },
-    Active { revision: u64, definition_hash: String, note: Option<String> },
-    Incompatible { revision: u64, reason: String },
+    /// Using the built-in starter profile.
+    Starter {
+        /// Why (e.g. "nothing activated").
+        reason: String,
+    },
+    /// Using an activated revision.
+    Active {
+        /// The revision in use.
+        revision: u64,
+        /// Its definition hash.
+        definition_hash: String,
+        /// Caveat, e.g. "source not observed yet" or "differs only in adapter_build".
+        note: Option<String>,
+    },
+    /// An activated revision exists but was validated for a different source; using the
+    /// starter profile instead.
+    Incompatible {
+        /// The refused revision.
+        revision: u64,
+        /// Which source semantics differ.
+        reason: String,
+    },
     /// The shared file could not be used; `keeping` describes the profile still in use.
-    Error { reason: String, keeping: String },
+    Error {
+        /// What was wrong with the file.
+        reason: String,
+        /// The last good profile still in use (e.g. "rev 2").
+        keeping: String,
+    },
 }
 impl ProfileStatus {
+    /// One line for status displays and logs.
     pub fn short(&self) -> String {
         match self {
             ProfileStatus::Starter { reason } => format!("starter ({reason})"),
@@ -262,14 +342,18 @@ impl ProfileStatus {
 /// A verified activation ready to apply.
 #[derive(Clone, Debug)]
 pub struct ActiveRevision {
+    /// The revision file as read.
     pub record: RevisionRecord,
+    /// The kernel profile rebuilt from it (hash-checked).
     pub profile: Profile,
 }
 
+/// Result of a [`SharedProfile`] check that saw a change.
 #[derive(Clone, Debug)]
 pub enum SharedUpdate {
     /// Nothing is activated (or the activation was withdrawn).
     Starter,
+    /// A verified revision is activated.
     Activated(ActiveRevision),
     /// The file changed but cannot be used; keep the current profile.
     Unusable(String),
@@ -283,12 +367,15 @@ pub struct SharedProfile {
     /// (e.g. ACTIVE written before its revision file) without repeating the same report.
     failing: Option<String>,
     last_poll: Option<Instant>,
+    /// Minimum time between reads in [`SharedProfile::poll`] (default 500 ms).
     pub interval: Duration,
 }
 impl SharedProfile {
+    /// Watch `dir/ACTIVE` (see [`profile_dir`]). Nothing is read until the first check.
     pub fn new(dir: PathBuf) -> Self {
         SharedProfile { dir, last: None, failing: None, last_poll: None, interval: Duration::from_millis(500) }
     }
+    /// The watched profile directory.
     pub fn dir(&self) -> &Path {
         &self.dir
     }

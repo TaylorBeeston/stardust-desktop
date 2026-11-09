@@ -19,22 +19,34 @@ pub const OBSERVER_INTERFACE: &str = "org.stardustxr.SUIS.Observer";
 /// `SemanticData::order` value an observe-only delivery carries ("not ranked").
 pub const UNRANKED: u32 = u32::MAX;
 
+/// Where a gesture element can see hands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     /// Recognition sees only hands routed to the element's own field.
-    AppLocal { reason: String },
+    AppLocal {
+        /// Why not global (not requested, not honoured yet, or torn down).
+        reason: String,
+    },
     /// A global observer field is live; honouring methods reach it everywhere, even during
     /// other handlers' captures.
-    Global { honoured_by: usize },
+    Global {
+        /// How many input methods delivered `UNRANKED` so far.
+        honoured_by: usize,
+    },
 }
 
+/// What the owner of a [`ScopeDetector`] must do after a delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalAction {
+    /// Nothing.
     None,
+    /// Create the global observer field now.
     Create,
+    /// Drop the global observer field; it will not be recreated.
     TearDown,
 }
 
+/// Per-method observe-only detection (see the module docs). Pure state, no I/O.
 #[derive(Clone, Debug, Default)]
 pub struct ScopeDetector {
     want_global: bool,
@@ -45,6 +57,7 @@ pub struct ScopeDetector {
 }
 
 impl ScopeDetector {
+    /// `want_global`: whether the app asked for global observation at all.
     pub fn new(want_global: bool) -> Self {
         ScopeDetector { want_global, ..Default::default() }
     }
@@ -75,6 +88,7 @@ impl ScopeDetector {
         }
         GlobalAction::None
     }
+    /// The current scope, with the reason when app-local.
     pub fn scope(&self) -> Scope {
         if self.global_live {
             return Scope::Global { honoured_by: self.honoured.len() };
@@ -90,9 +104,11 @@ impl ScopeDetector {
         };
         Scope::AppLocal { reason }
     }
+    /// Methods that delivered `UNRANKED` (honour observe-only).
     pub fn honoured_methods(&self) -> usize {
         self.honoured.len()
     }
+    /// Methods that delivered a normal order (treat the observer as an ordinary handler).
     pub fn not_honoured_methods(&self) -> usize {
         self.not_honoured.len()
     }

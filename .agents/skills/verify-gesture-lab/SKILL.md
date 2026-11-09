@@ -35,7 +35,7 @@ tracked docs, read command lines, or default to the live `stardust-0`.
 1. Build privately (no install, offline, private target dir):
    ```bash
    export CARGO_TARGET_DIR="$PWD/target/gesture-verify"
-   GESTURE_LAB_GIT_REV=$(git rev-parse HEAD) cargo build --offline --release -p gesture-lab
+   GESTURE_LAB_GIT_REV=$(git rev-parse HEAD) cargo build --offline --release -p gesture-lab -p stardust-gestures --bins --examples   # the harness also copies the add-on demo and examples
    ```
 2. Start an empty, isolated instance (Xvfb + private dbus + private server + lab + sim hands):
    ```bash

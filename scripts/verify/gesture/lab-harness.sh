@@ -22,6 +22,7 @@
 #   turn "<dial>" <deg> [start_deg]  press dial centre, drag to 3x radius, sweep <deg> (+ = ccw)
 #   hands <command>         sim-hand client: play <script> | hide | show | side left|right
 #   restart-lab             stop only the lab (verified pid) and relaunch it on the same data dir
+#   example <name>          launch a stardust-gestures example (owned pid; stopped by down)
 #   mouse down|move|up [x y | "<demo target>"]  raw XTEST pointer (capture A/B)
 #   (env) GESTURE_SERVER_BIN  server binary to copy+run (default ~/.local/bin/stardust-xr-server-verify)
 #   (env) GESTURE_LAB_TILT_DEG / GESTURE_UP_SOURCE=assumed  verification switches passed to the lab
@@ -141,6 +142,25 @@ cmd_restart_lab() {
   grep -q 'GESTURE_LAB_READY' "$run/logs/lab.log" || { tail -20 "$run/logs/lab.log" >&2; die "lab not ready after restart"; }
   echo "$(date -Iseconds) restart-lab (previous log kept as lab-session-$n.log)" >> "$evid/actions.log"
   echo "lab restarted; previous log: lab-session-$n.log"
+}
+
+# Launch a stardust-gestures example (built with --examples) as an owned client on this run's
+# server and shared profile dir. Waits for its first "EXAMPLE_EVENT profile" line.
+cmd_example() {
+  local name="${1:?example name}"
+  [[ "$name" =~ ^[a-z_]+$ ]] || die "bad example name: $name"
+  local run; run=$(run_dir)
+  local src="$LAB_BIN_DIR/examples/$name"
+  [[ -x "$src" ]] || die "missing $src; build with: cargo build --offline --release -p stardust-gestures --examples"
+  cp "$src" "$run/prefix/bin/example-$name"
+  echo "example-${name}_sha256=$(sha256sum < "$run/prefix/bin/example-$name" | cut -d' ' -f1)" >> "$(evid_dir)/run.txt"
+  launch "example-$name" "$run/logs/example-$name.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
+    GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=info \
+    "$run/prefix/bin/example-$name"
+  for _ in $(seq 1 600); do grep -q 'EXAMPLE_EVENT profile' "$run/logs/example-$name.log" 2>/dev/null && break; owned_alive "example-$name" || break; sleep 0.1; done
+  grep -q 'EXAMPLE_EVENT profile' "$run/logs/example-$name.log" || { tail -30 "$run/logs/example-$name.log" >&2; die "example $name not ready"; }
+  echo "$(date -Iseconds) example $name" >> "$(evid_dir)/actions.log"
+  grep 'EXAMPLE_EVENT profile' "$run/logs/example-$name.log" | tail -1
 }
 
 cmd_up() {
@@ -421,7 +441,7 @@ stop_one() {
 cmd_down() {
   local run; run=$(run_dir); local evid; evid=$(evid_dir)
   local n
-  for n in demo hands lab server dbus xvfb; do stop_one "$run" "$n"; done
+  for n in $(cd "$run/pids" && ls -1 | grep '^example-' || true) demo hands lab server dbus xvfb; do stop_one "$run" "$n"; done
   sleep 0.5
   # Survivors: any process whose process group is one of our recorded leaders.
   local leaders; leaders=$(for f in "$run"/pids/*; do cut -d' ' -f1 "$f"; done | tr '\n' ' ')
@@ -461,10 +481,11 @@ case "${1:-}" in
   hands) shift; cmd_hands "$@" ;;
   press) shift; cmd_press "$@" ;;
   restart-lab) shift; cmd_restart_lab "$@" ;;
+  example) shift; cmd_example "$@" ;;
   mouse) shift; cmd_mouse "$@" ;;
   turn) shift; cmd_turn "$@" ;;
   lab) shift; cmd_lab "$@" ;;
   down) shift; cmd_down "$@" ;;
   evidence) evid_dir ;;
-  *) sed -n '2,30p' "$0"; exit 2 ;;
+  *) sed -n '2,32p' "$0"; exit 2 ;;
 esac

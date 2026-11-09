@@ -1,7 +1,7 @@
 //! `Gesture`: an asteroids element that recognizes hand gestures with the shared profile.
 //!
 //! ```ignore
-//! Gesture::new("index_pinch").on_complete(|s: &mut State, _| s.pinches += 1).build()
+//! Gesture::new(gestures::INDEX_PINCH).on_complete(|s: &mut State, _| s.pinches += 1).build()
 //! ```
 //! The element owns a small observe-only field (app-local recognition). With `.global(true)`
 //! it adds a large observer field once observe-only delivery is detected (see `scope`), and
@@ -27,19 +27,28 @@ type EventFn<S> = FnWrapper<dyn Fn(&mut S, &GestureEvent) + Send + Sync>;
 /// Per-frame diagnostics handed to `on_frame`.
 #[derive(Debug, Default, Clone)]
 pub struct GestureFrame {
+    /// Engine frames (per-pose evidence) produced this frame.
     pub frames: Vec<RecognitionFrame>,
+    /// Input methods (of any kind) delivering to the element's own field.
     pub local_methods: usize,
-    /// of which pointers (e.g. a mouse beam) / hands
+    /// Of those, pointers (e.g. a mouse beam).
     pub local_pointer_methods: usize,
+    /// Of those, hands.
     pub local_hand_methods: usize,
+    /// Input methods (of any kind) delivering to the global field.
     pub global_methods: usize,
-    /// input methods (of any kind) currently delivering to the global field
+    /// Of those, pointers.
     pub global_pointer_methods: usize,
+    /// Methods seen honouring observe-only (see [`crate::scope::ScopeDetector`]).
     pub honoured_methods: usize,
+    /// Methods seen treating the observer as an ordinary handler.
     pub not_honoured_methods: usize,
+    /// Whether the global observer field is live.
     pub global_live: bool,
 }
 
+/// Asteroids element: recognise hand gestures with the shared profile and call back into
+/// app state. Never captures input and never acts on its own; see the crate docs.
 #[derive_where::derive_where(Debug)]
 pub struct Gesture<State: ValidState> {
     transform: Transform,
@@ -57,7 +66,9 @@ pub struct Gesture<State: ValidState> {
 }
 
 impl<State: ValidState> Gesture<State> {
-    /// Recognize one named gesture from the shared profile (e.g. "index_pinch", "palm_up_hold").
+    /// Recognize one named gesture from the shared profile; use the constants in
+    /// [`crate::gestures`] (e.g. [`crate::gestures::INDEX_PINCH`]). An unknown name logs an
+    /// error when the element is created and never fires.
     pub fn new(gesture: impl Into<String>) -> Self {
         Self::build_with(Some(gesture.into()))
     }
@@ -94,34 +105,44 @@ impl<State: ValidState> Gesture<State> {
         self.global = on;
         self
     }
+    /// Radius (m) of the global observer field (default 2.5 m), centred on the element.
     pub fn global_radius(mut self, r: f32) -> Self {
         self.global_radius = r;
         self
     }
+    /// A gesture began (e.g. the pinch closed). Not every start completes.
     pub fn on_start(mut self, f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static) -> Self {
         self.on_start = Some(FnWrapper(Box::new(f)));
         self
     }
+    /// The gesture is recognised: act here. Fires once per performance.
     pub fn on_complete(mut self, f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static) -> Self {
         self.on_complete = Some(FnWrapper(Box::new(f)));
         self
     }
+    /// A recognised gesture was released.
     pub fn on_end(mut self, f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static) -> Self {
         self.on_end = Some(FnWrapper(Box::new(f)));
         self
     }
+    /// A started gesture will not complete (tracking lost, profile reloaded, …). Undo any
+    /// preview you showed in `on_start`.
     pub fn on_cancel(mut self, f: impl Fn(&mut State, &GestureEvent) + Send + Sync + 'static) -> Self {
         self.on_cancel = Some(FnWrapper(Box::new(f)));
         self
     }
+    /// Scope changed (app-local ↔ global). Called once at startup too.
     pub fn on_scope(mut self, f: impl Fn(&mut State, &Scope) + Send + Sync + 'static) -> Self {
         self.on_scope = Some(FnWrapper(Box::new(f)));
         self
     }
+    /// The profile in use changed (activated, incompatible, unreadable, …). Called once at
+    /// startup too.
     pub fn on_profile(mut self, f: impl Fn(&mut State, &ProfileStatus) + Send + Sync + 'static) -> Self {
         self.on_profile = Some(FnWrapper(Box::new(f)));
         self
     }
+    /// Every frame, with diagnostics. For debugging UIs; keep it cheap.
     pub fn on_frame(mut self, f: impl Fn(&mut State, &GestureFrame) + Send + Sync + 'static) -> Self {
         self.on_frame = Some(FnWrapper(Box::new(f)));
         self
@@ -142,6 +163,7 @@ enum GlobalSlot {
     Live(GestureObserver),
 }
 
+/// Runtime state of a [`Gesture`] (owned by asteroids; not used directly).
 pub struct GestureInner {
     spatial: Spatial,
     field: Field,
@@ -159,6 +181,9 @@ impl<State: ValidState> CustomElement<State> for Gesture<State> {
     type Error = stardust_xr_fusion::Error;
 
     async fn create_inner(&self, context: &Context, info: CreateInnerInfo) -> Result<GestureInner, Self::Error> {
+        if let Some(Err(e)) = self.gesture.as_deref().map(crate::gestures::check) {
+            tracing::error!(target: "stardust_gestures", "Gesture element: {e}; this element will never fire");
+        }
         let spatial = info.child_space;
         spatial.set_local_transform(self.transform)?;
         let field = Field::new(&context.stardust_client, &spatial, Shape::Sphere { radius: self.radius }).await?.0;

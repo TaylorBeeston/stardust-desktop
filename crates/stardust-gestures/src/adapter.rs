@@ -13,13 +13,21 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::profile::{Metadata, SourceFingerprint};
 
+/// [`SourceFingerprint::source_family`] of every sample this adapter produces.
 pub const FAMILY: &str = "suis-hand-via-inputqueue";
+/// [`SourceFingerprint::joint_schema`].
 pub const JOINT_SCHEMA: &str = "suis-0.53-hand (26 joints, no validity flags)";
+/// [`SourceFingerprint::coordinate_convention`].
 pub const COORDINATES: &str = "consumer handler space, metres; up per sample (stage reference, else +Y assumed)";
+/// [`SourceFingerprint::time_semantics`].
 pub const TIME_SEMANTICS: &str = "input-method declared Timestamp (acquisition unknown)";
+/// [`SourceFingerprint::adapter_build`].
 pub const ADAPTER_BUILD: &str = concat!("stardust-gestures ", env!("CARGO_PKG_VERSION"));
+/// [`SourceFingerprint::metric_semantics`].
 pub const METRIC_SEMANTICS: &str = "SUIS 0.53 joints (no per-joint validity); datamap pinch_strength/grab_strength only if published";
 
+/// Converts routed SUIS hand snapshots into kernel [`EngineInput`]s, one track per method
+/// and hand, with explicit missing data and per-sample up provenance.
 pub struct SuisAdapter {
     stream: StreamId,
     epochs: HashMap<InputMethod, u64>,
@@ -28,9 +36,8 @@ pub struct SuisAdapter {
     seen: BTreeSet<TrackKey>,
     last_at: HashMap<TrackKey, SampleTime>,
     space: SpaceEpoch,
-    pub rejected: u64,
-    /// Latest self-declaration (datamap `source` string) of any routed hand source.
-    pub declared: Option<String>,
+    rejected: u64,
+    declared: Option<String>,
     /// Stage +Y in the consumer's space, if known (see [`crate::up::UpTracker`]).
     up: Option<[f32; 3]>,
 }
@@ -80,6 +87,15 @@ impl SuisAdapter {
         if self.up.is_some() { UpSource::StageReference } else { UpSource::AssumedSpaceConvention }
     }
 
+    /// Snapshots that could not become samples (e.g. non-finite joints), counted not hidden.
+    pub fn rejected(&self) -> u64 {
+        self.rejected
+    }
+    /// Latest self-declaration (datamap `source` string) of any routed hand source.
+    pub fn declared(&self) -> Option<&str> {
+        self.declared.as_deref()
+    }
+    /// A fresh adapter: no tracks, time origin set by the first snapshot.
     pub fn new() -> Self {
         SuisAdapter { stream: StreamId(1), epochs: HashMap::new(), next_epoch: 1, origin_ns: None, seen: BTreeSet::new(), last_at: HashMap::new(), space: SpaceEpoch(1), rejected: 0, declared: None, up: None }
     }
