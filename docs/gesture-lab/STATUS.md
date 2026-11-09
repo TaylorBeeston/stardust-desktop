@@ -35,7 +35,7 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE6-VISUAL-DESIGN-BRIEF.md`. L
   3. Tangent text recedes behind a concave plate, so the panels are flat facets.
   4. Meshes far from their origin didn't render, so meshes are built around their own centre.
   5. A `Model` keeps its first resource, so caps are keyed by look.
-6. **OPEN BLOCKER: the private test server sometimes dies while the M6 lab runs** (see "Test-server crashes" below).
+6. The private test server sometimes died. The cause was its own audio thread under machine load, not the lab (see "Test-server crashes" below).
 
 ### Verification
 **Not yet one clean full run on a single build.** Every drive has passed on M6 builds, but each full run lost something to a test-server crash (see "Test-server crashes"):
@@ -60,13 +60,21 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE6-VISUAL-DESIGN-BRIEF.md`. L
   - Inferred cause: molecules grants a press only to a pointer seen hovering in an earlier input update, and the old 0.15 s dwell could fall inside one slow lab update.
   - The final run logged 0 retries.
 
-### Test-server crashes (OPEN, Measured)
-- **Rate:** the private verify server (stock `2c22107` + the screenshot patch, run from a copy) died **4 times in about 75 lab runs this milestone, against 0 in 112 runs before it.** So the M6 lab's traffic triggers it.
-- **Two signatures:**
-  - `Option::unwrap()` on `None` at the server's `model.rs:800`, i.e. `LOAD_MODEL.send()` found no live receiver. Runs `20261109-090808-3741203` and `…093121-3886673`, both on the lab's first frame.
-  - `memory allocation of 1414130282994335512 bytes failed` (`0x139FFFFFFFFFFF18`; the second time `…FFF8`). Runs `…093821-3923969` (lab start-up) and `…094241-3952264` (mid-poke).
-- **Mesh delay:** meshes now wait for 10 server frames. That is an **untested precaution**, not a fix: two crashes happened with it in place.
-- **Live risk (Inferred):** the same thing could end a live session.
+### Test-server crashes (root cause found; Measured unless marked)
+- **What happened:** the private verify server (stock `2c22107` + the screenshot patch, run from a copy) died 7 times in about 180 runs on this machine. All 7 came after 09:08 today; 0 in the 112 runs before.
+- **The new lab is not the cause:**
+  - **The old lab crashes too.** The pre-milestone-6 lab build (`target/gesture-before-m6`) crashed the server the same way (`…100849-4074114`).
+  - **Load:** the shared machine was heavily loaded by unrelated jobs (load average ≈ 28 on 32 cores).
+- **Main signature, audio:** `memory allocation of 1414130282994335xxx bytes failed`.
+  - A **debug-info build** of the same server source (built in a scratch worktree, nothing installed) gave the backtrace (`…101240-4101392`).
+  - It is the **server's audio output thread**: `cpal 0.15.3` ALSA backend, `poll_descriptors_and_prepare_buffer` (`host/alsa/mod.rs:772`), resizing a byte buffer to an absurd size.
+  - The server opens that stream through `bevy_audio` → rodio → cpal → the host's default ALSA device. Inferred: under heavy load, ALSA reports an error or underrun, and cpal turns it into a buffer size.
+- **Fix in the harness (verification only):** each private instance now gets a null ALSA default device (`$run/alsa.conf`, `ALSA_CONFIG_PATH`). That also keeps the test server off the host's sound hardware.
+- **Live session (Inferred):** the live server uses real audio, so this cpal/ALSA failure could hit it under heavy load with **any** client. It is worth reporting upstream (cpal / Stardust); not touched here.
+- **Second signature, `model.rs:800`:** `Option::unwrap()` on `None` from `LOAD_MODEL.send()`.
+  - Seen twice, each on the lab's first frame while I was compiling heavily. Never reproduced with the debug server.
+  - Inferred: a load-dependent start-up race, where a client creates models before the server's Bevy app has initialised its model loader.
+  - The lab now creates meshes only after it has received 10 server frames. That is a precaution, not proven.
 
 ### Frame cost (Measured, real renderer, lavapipe, a hand moving)
 | What | p50 | p99 |
@@ -92,7 +100,7 @@ In the project library at `m6-visual/`:
 - **Sim hand pose.** It now faces forward-left (45°) for legible frames. Recognition is yaw-invariant (Inferred from the features; every drive passed).
 
 ### Decisions for Taylor (new; Milestone 4's open decisions are untouched)
-- **Before the headset session:** the test-server crash above. Until it's understood, run the headset session with the Milestone 5 build (`7c89c2b`), or on a session you're willing to lose.
+- **Upstream report:** whether to report the server's cpal/ALSA audio abort (and the `model.rs:800` unwrap) upstream. Neither is caused by the lab, but either could end a live session.
 - **Touch distance:** 0.46 m (Meta's 42–46 cm for direct touch) instead of the brief's 0.5–0.8 m.
 - **Ghost placement:** the ghost is pinned in the stage (you move into it) instead of floating 16 cm beside your hand.
 - **Stage position:** the stage sits below the panel (palm 31° below eye level). Confirm in the headset that it's comfortable for a minute.

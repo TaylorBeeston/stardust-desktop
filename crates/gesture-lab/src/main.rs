@@ -289,6 +289,11 @@ impl Lab {
     }
     fn feel(&mut self, id: &'static str, f: Feel) {
         self.with_mut(|rt| {
+            // verification hook: drives press only once the control itself reports a hover,
+            // which is what molecules needs before it accepts a press (at any frame rate)
+            if f.hover && !rt.ui.feel.get(id).is_some_and(|p| p.hover) {
+                tracing::info!(target: "gesture_lab", "UI_HOVER \"{id}\"");
+            }
             rt.ui.feel.insert(id, f);
         });
     }
@@ -876,11 +881,62 @@ fn build_frame(rt: &mut Runtime) -> Frame {
         })
         .collect();
     log_layout(rt, &view, &controls);
+    check_finite(&scene, &hands);
     Frame {
         scene,
         controls,
         dials,
         hands,
+    }
+}
+
+/// Diagnostic: every number handed to the server must be finite. The server drops
+/// non-finite line *positions* but not a non-finite radius, colour, text size or transform.
+/// Logs `UI_NONFINITE` once per kind of offender.
+fn check_finite(scene: &views::Scene, hands: &[stardust_xr_fusion::drawable::Line]) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static SEEN: AtomicU8 = AtomicU8::new(0);
+    let report = |bit: u8, what: String| {
+        if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            tracing::warn!(target: "gesture_lab", "UI_NONFINITE {what}");
+        }
+    };
+    let t_ok = |t: &Transform| {
+        let v = |x: Option<mint::Vector3<f32>>| {
+            x.is_none_or(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
+        };
+        v(Some(t.translation))
+            && v(Some(t.scale))
+            && [t.rotation.v.x, t.rotation.v.y, t.rotation.v.z, t.rotation.s]
+                .iter()
+                .all(|f| f.is_finite())
+    };
+    for (which, lines) in [("static", &scene.lines), ("live", &scene.live)]
+        .into_iter()
+        .chain([("hands", &hands.to_vec())])
+    {
+        for l in lines.iter() {
+            for p in &l.points {
+                let c = p.color;
+                if !(p.point.x.is_finite() && p.point.y.is_finite() && p.point.z.is_finite())
+                    || !p.thickness.is_finite()
+                    || p.thickness < 0.0
+                    || ![c.c.r, c.c.g, c.c.b, c.a].iter().all(|f| f.is_finite())
+                {
+                    report(1, format!("{which} line point {:?}", p));
+                }
+            }
+        }
+    }
+    for (k, t) in &scene.texts {
+        if !t.size.is_finite() || !t_ok(&t.transform) {
+            report(2, format!("text {k} size {} {:?}", t.size, t.transform));
+        }
+    }
+    for (k, _, _, t) in &scene.models {
+        if !t_ok(t) {
+            report(4, format!("model {k} {:?}", t));
+        }
     }
 }
 

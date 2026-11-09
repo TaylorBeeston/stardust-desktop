@@ -155,7 +155,7 @@ Sources:
 4. **Meshes far from their own origin didn't render (Measured; cause not established).** Every mesh is now built around its own centre and placed with a transform.
 5. **Model resources are fixed at creation too (Measured):** asteroids ignores a resource change on an existing `Model`, so Commit kept its amber cap after it became secondary. Caps are keyed by id and look.
 6. **Text colour is fixed at creation** (asteroids `Text` has no colour setter). Coloured labels are keyed by colour, so a colour change recreates them.
-7. **The test server crashes sometimes (OPEN).** It happened 4 times in about 75 runs with the M6 lab, against 0 in 112 before it, with two signatures (`model.rs:800` unwrap and an absurd allocation). See STATUS.md, "Test-server crashes".
+7. **Test-server crashes were not the lab.** The pre-M6 lab crashed the server the same way. A debug-info server build put the cause in its audio thread (cpal ALSA backend under machine load). The harness now gives private instances a null audio device. See STATUS.md, "Test-server crashes".
 8. **The flatscreen window is 1280×720** whatever the X display size (Measured). For the detail hero frames the harness moves the flatscreen camera instead (`GESTURE_CAM`); the lab projects its click targets from the same position.
 
 ## Iterations (renders reviewed, then fixed)

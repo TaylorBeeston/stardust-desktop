@@ -116,6 +116,7 @@ GDK_BACKEND=x11
 DBUS_SESSION_BUS_ADDRESS=unix:path=$run/bus
 STARDUST_RES_PREFIXES=$BOOT/prefix/usr/share:/usr/share
 RUST_BACKTRACE=1
+ALSA_CONFIG_PATH=$run/alsa.conf
 EOF
   if [[ "$VK_MODE" == lavapipe ]]; then
     echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json"
@@ -205,6 +206,13 @@ cmd_up() {
     cp "$LAB_BIN_DIR/$b" "$run/prefix/bin/$b"
     echo "${b}_sha256=$(sha256sum < "$run/prefix/bin/$b" | cut -d' ' -f1)" >> "$evid/run.txt"
   done
+
+  # Private, silent audio: the server opens an ALSA output stream (bevy_audio -> rodio ->
+  # cpal). With the host's default device, cpal 0.15.3's ALSA worker aborted the server under
+  # heavy CPU load ("memory allocation of ~1.4e18 bytes failed" in
+  # poll_descriptors_and_prepare_buffer, Measured 2026-11-09 with a debug-info build). A null
+  # device removes that and keeps the test server off the host's sound hardware.
+  printf 'pcm.!default { type null }\npcm.null { type null }\n' > "$run/alsa.conf"
 
   # Private startup script (no-op) so the server never runs ~/.config/stardust/startup.
   printf '#!/bin/sh\necho startup-ran > "%s/startup.ran"\n' "$run" > "$run/startup"; chmod 755 "$run/startup"
@@ -425,17 +433,33 @@ reveal() {
   echo "$(date -Iseconds) reveal \"$id\" via $via chip \"$chip\"" >> "$(evid_dir)/actions.log"
 }
 
+# hover_click "<id>" x y: move there, wait until the lab reports UI_HOVER for that control
+# (molecules accepts a press only from a pointer it already saw hovering), then click.
+hover_click() {
+  local id="$1" x="$2" y="$3" log; log="$(run_dir)/logs/lab.log"
+  local h0; h0=$(grep -c "UI_HOVER \"$id\"" "$log" || true)
+  xd mousemove "$x" "$y"
+  for _ in $(seq 1 50); do [[ $(grep -c "UI_HOVER \"$id\"" "$log" || true) -gt $h0 ]] && break; sleep 0.1; done
+  # one more frame's worth after the hover is known, then press and hold long enough for the
+  # capture grant to come back (molecules counts a press only once its capture is granted)
+  sleep 0.15; xd mousedown 1; sleep 0.5; xd mouseup 1; sleep 0.3
+  echo "$(date -Iseconds) click $x $y (after UI_HOVER $id)" >> "$(evid_dir)/actions.log"
+}
+
 press_shown() {
   local c; c=$(ctl "$1"); [[ -n "$c" ]] || die "\"$1\" is not shown"
   local kind x y; read -r kind x y _ <<< "$c"
   local n0; n0=$(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true)
-  cmd_click "$x" "$y" >/dev/null
+  # a pointer already resting on the control produces no new hover: nudge off it first
+  xd mousemove 2 2; sleep 0.2
+  hover_click "$1" "$x" "$y"
   for _ in $(seq 1 30); do [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] && break; sleep 0.1; done
   if [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -eq $n0 ]]; then
     # one visible retry: logged as RETRY so a missed click is never silent
     echo "$(date -Iseconds) RETRY press \"$1\" at $x,$y (no UI_PRESSED after 3 s)" >> "$(evid_dir)/actions.log"
     log "RETRY press \"$1\" (no UI_PRESSED after 3 s)"
-    cmd_click "$x" "$y" >/dev/null
+    xd mousemove 2 2; sleep 0.3
+    hover_click "$1" "$x" "$y"
     for _ in $(seq 1 30); do [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] && break; sleep 0.1; done
   fi
   [[ $(grep -c 'UI_PRESSED' "$(run_dir)/logs/lab.log" || true) -gt $n0 ]] || die "press \"$1\" at $x,$y produced no UI_PRESSED"
@@ -474,7 +498,11 @@ import math,sys
 cx,cy,r,a0,d=map(float,sys.argv[1:]); n=max(8,int(abs(d)/6))
 for i in range(n+1):
     a=math.radians(a0+d*i/n); print(round(cx+r*math.cos(a)), round(cy-r*math.sin(a)))' "$x" "$y" "$rr" "$start" "$deg")
-  xd mousemove "$x" "$y"; sleep 0.2; xd mousedown 1; sleep 0.3
+  xd mousemove 2 2; sleep 0.2
+  local h0; h0=$(grep -c "UI_HOVER \"$1\"" "$(run_dir)/logs/lab.log" || true)
+  xd mousemove "$x" "$y"
+  for _ in $(seq 1 50); do [[ $(grep -c "UI_HOVER \"$1\"" "$(run_dir)/logs/lab.log" || true) -gt $h0 ]] && break; sleep 0.1; done
+  sleep 0.15; xd mousedown 1; sleep 0.3
   local first; first=$(head -1 <<< "$pts")
   xd mousemove $first; sleep 0.3
   while read -r px py; do xd mousemove "$px" "$py"; sleep 0.06; done <<< "$pts"

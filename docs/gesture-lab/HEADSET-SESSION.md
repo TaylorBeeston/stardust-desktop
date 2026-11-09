@@ -2,9 +2,7 @@
 
 Everything so far was verified with a SYNTHETIC hand in a private flatscreen server. This session answers what only real hands in the headset can.
 
-> **Known risk (milestone 6; Inferred for the live server).** The redesigned lab made the private *test* server crash 4 times in about 75 runs: `model.rs:800` unwrap and an absurd memory allocation (STATUS.md, "Test-server crashes"). A server crash ends the whole Stardust session. Until this is resolved, either:
-> - run this session with the milestone 5 build (`git checkout 7c89c2b` in a separate worktree; the old layout matches the old instructions in git history), or
-> - run it at a time when losing the session is fine.
+> **Known server risk (Inferred).** During milestone 6 the private *test* server aborted under heavy machine load. The cause is in its audio thread (cpal ALSA backend), not the lab: the old lab build triggered it too. The live server uses real audio, so a very loaded machine could in principle hit it with any app. Avoid running big builds during the session. See STATUS.md, "Test-server crashes".
 
 Work top to bottom. Each block has a time box, steps, and **what to record**. A failed step is a result too: write it down and move on. If time runs short, §1, §2, §4 and §6 matter most; §4b and §6b are quick extras added in milestone 5, and §1 grew in milestone 6 (the redesign).
 

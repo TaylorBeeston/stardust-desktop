@@ -21,8 +21,9 @@ The lab's live preview is the stardust-gestures add-on recognizer reading the sh
 add-on consumer on the machine, not just the lab.
 
 Isolation: every run gets its own `/tmp/glr.XXXXXX` (mode 700) with private `HOME`, `XDG_*`,
-D-Bus session bus, X display (first free of :141–199), Stardust instance socket and a
-hash-checked *copy* of the verify server. Processes are launched with `env -i` + allowlist.
+D-Bus session bus, X display (first free of :141–199), Stardust instance socket, a
+null ALSA audio device (`$run/alsa.conf`: the server's cpal audio thread aborted under host load
+with the real default device) and a hash-checked *copy* of the verify server. Processes are launched with `env -i` + allowlist.
 Parallel runs are fine (each picks its own display and run dir) but `current-run` is one
 pointer per checkout: run one journey per worktree at a time.
 
@@ -126,6 +127,7 @@ name or port, never touch WiVRn/WayVR/GNOME/dashboards/grok-bot/live Stardust.
 | `scripts/verify/gesture/drive-every-control.sh` | no args; every button and dial operated by the SIMULATED HAND only |
 | `scripts/verify/gesture/drive-hero-shots.sh` | `[--before]`; design-review frames; `GESTURE_NO_DEMO=1`, `GESTURE_CAM=x,y,z` |
 | `scripts/verify/gesture/contact-sheet.py` | `BEFORE AFTER OUT.png`; before/after grid of hero frames |
+| `scripts/verify/gesture/stress-server.sh` | `<cycles>`; lab restart + UI churn per cycle, fails if the private server dies (`STRESS_CONTROL=1` for the pre-M6 build) |
 | `scripts/verify/gesture/live-snapshot.py` | `snapshot OUT.json`; `compare BEFORE AFTER [REPORT]` (reads systemd user props, /proc comm/stat/exe hashes, binary hashes; never cmdlines/environ) |
 
 ## Stand-in differences (what this proof does that the real target will not)
