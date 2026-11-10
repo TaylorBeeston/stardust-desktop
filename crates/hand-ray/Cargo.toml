@@ -9,11 +9,20 @@ publish = false
 [lib]
 name = "hand_ray"
 
+[[bin]]
+name = "hand-ray"
+path = "src/main.rs"
+
+[[example]]
+name = "ray_target"
+path = "examples/ray_target.rs"
+
 [dependencies]
 glam = { version = "0.33.7", features = ["mint"] }
 mint = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
+gluon-ipc = "0.1.1"
 tokio = { version = "1.22.0", default-features = false, features = ["rt", "macros", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

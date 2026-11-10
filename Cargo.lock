@@ -1448,6 +1448,7 @@ name = "hand-ray"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "gluon-ipc",
  "mint",
  "serde",
  "serde_json",

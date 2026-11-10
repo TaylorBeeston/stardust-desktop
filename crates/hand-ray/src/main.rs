@@ -1,0 +1,585 @@
+//! `hand-ray`: distance pinch for Stardust XR (M10; M9-SCOPE.md slice 1a).
+//!
+//! One client, no server or core changes:
+//! * **hand source:** a [`GestureObserver`] on a 25 m sphere around the user receives the
+//!   routed hands (it never requests a capture). The hands go through the M8 pose engine and
+//!   `MotionEngine`, whose pinch clutch decides press and release.
+//! * **one beam input method per hand** (molecules `InputMethod::new_beam`), its spatial moved
+//!   to the hand's ray every frame. It sends an `InputDataType::Pointer` with `select` and
+//!   `grab` = 1 while locked, which is what `Grabbable`s (protostar, battery, desk toys) and
+//!   panels already react to.
+//! * **near-reach sensing:** a points query (sends nothing) at each pinch point.
+//! * **a drawn ray and hit marker** per hand.
+//!
+//! Usage:
+//!   hand-ray                         run (needs STARDUST_INSTANCE set explicitly)
+//!   hand-ray mode shoulder|palm|toggle|show   switch the live ray origin (bind to a key)
+//! Logs `RAY_READY`, `RAY_MODE`, `RAY_EVENT {json}` (locked / released / press_ignored /
+//! visibility) and `RAY_STATE {json}` (twice a second per tracked hand).
+
+#![allow(
+    clippy::mutable_key_type,
+    reason = "InputMethod / InputHandler (gluon Ref proxies) hash by their stable ref identity; molecules keys its maps the same way"
+)]
+
+use glam::{Quat, Vec3};
+use gluon_ipc::{Liveness as _, Node};
+use hand_ray::controller::is_near;
+use hand_ray::mode::{mode_path, read_mode, write_mode};
+use hand_ray::{
+    Event, FrameIn, HandGeom, HeadPose, Hit, Out, Phase, RayController, RayMode, RaySmoother,
+    Settings, rank_hits, ray_for,
+};
+use serde_json::json;
+use stardust_gestures::GestureObserver;
+use stardust_gestures::adapter::SuisAdapter;
+use stardust_gestures::hand_gestures::motion::ClutchState;
+use stardust_gestures::hand_gestures::{
+    Engine, EngineInput, MotionEngine, Profile, Side, TrackKey, TrajectoryPoint,
+};
+use stardust_gestures::profile::{SharedProfile, SharedUpdate, profile_dir};
+use stardust_xr_fusion::{
+    client::{Client, DefaultHandler},
+    drawable::{Line, LinePoint, Lines, LinesExt as _},
+    fields::{Field, FieldExt as _, FieldSample, RayMarchResult, Shape},
+    query::QueryableId,
+    spatial::{Spatial, SpatialExt as _, SpatialRef, Transform},
+    spatial_query::{BeamQueryHandle, Point, PointsQueryHandle},
+    suis::{DatamapData, InputDataType, InputHandler, Pointer},
+    tracked::{Tracked, TrackedExt as _},
+    types::{Color, Posef, Timestamp, rgba_linear},
+};
+use stardust_xr_molecules::input_method::{
+    CachedHandler, DatamapBuilder, InputMethod, InputMethodHelper,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{info, warn};
+
+/// Radius of the hand-source sphere around the user (see `Settings::own_field_depth_m`).
+const SOURCE_RADIUS_M: f32 = 25.0;
+
+/// What a hand's beam publishes this frame (written by the frame loop, read by SUIS).
+#[derive(Default)]
+struct Publish {
+    emit: bool,
+    send_to: Vec<u64>,
+    locked: Option<u64>,
+    pressed: bool,
+    mode: &'static str,
+}
+
+struct Beam {
+    shared: Arc<Mutex<Publish>>,
+}
+
+impl InputMethodHelper for Beam {
+    type QueryValue = RayMarchResult;
+
+    async fn order_handlers_and_captures(
+        &self,
+        handlers: &HashMap<QueryableId, CachedHandler<RayMarchResult>>,
+        capture_requests: &HashSet<InputHandler>,
+    ) -> (Vec<InputHandler>, Option<InputHandler>) {
+        let p = self.shared.lock().unwrap();
+        let get = |id: u64| handlers.get(&QueryableId { id }).map(|e| e.handler.clone());
+        let order = p.send_to.iter().filter_map(|id| get(*id)).collect();
+        // the locked target may hold a capture for as long as it is locked
+        let capture = p
+            .locked
+            .and_then(get)
+            .filter(|h| capture_requests.contains(h));
+        (order, capture)
+    }
+
+    async fn input_data(&self, _time: Timestamp) -> Option<InputDataType> {
+        // the beam's own spatial is the ray: origin at its origin, direction its −Z
+        self.shared
+            .lock()
+            .unwrap()
+            .emit
+            .then(|| InputDataType::Pointer {
+                data: Pointer {
+                    pose: Posef {
+                        position: [0.0; 3].into(),
+                        orientation: Quat::IDENTITY.into(),
+                    },
+                    deepest_point: 0.0,
+                },
+            })
+    }
+
+    async fn datamap(&self) -> HashMap<String, DatamapData> {
+        let p = self.shared.lock().unwrap();
+        let v = if p.pressed { 1.0 } else { 0.0 };
+        DatamapBuilder::default()
+            .f32("select", v)
+            .f32("grab", v)
+            .f32("context", 0.0)
+            .vec2("scroll_continuous", [0.0, 0.0])
+            .vec2("scroll_discrete", [0.0, 0.0])
+            .string("source", format!("hand-ray {}", p.mode))
+            .build()
+    }
+}
+
+/// A points query that never sends: only its cache (fields near the pinch point) is read.
+struct Sense;
+
+impl InputMethodHelper for Sense {
+    type QueryValue = FieldSample;
+    async fn order_handlers_and_captures(
+        &self,
+        _handlers: &HashMap<QueryableId, CachedHandler<FieldSample>>,
+        _capture_requests: &HashSet<InputHandler>,
+    ) -> (Vec<InputHandler>, Option<InputHandler>) {
+        (Vec::new(), None)
+    }
+    async fn input_data(&self, _time: Timestamp) -> Option<InputDataType> {
+        None
+    }
+    async fn datamap(&self) -> HashMap<String, DatamapData> {
+        HashMap::new()
+    }
+}
+
+struct HandRig {
+    side: Side,
+    ctl: RayController,
+    smoother: RaySmoother,
+    shared: Arc<Mutex<Publish>>,
+    beam: Node<InputMethod<Beam>>,
+    beam_spatial: Spatial,
+    sense: Node<InputMethod<Sense>>,
+    sense_spatial: Spatial,
+    lines: Lines,
+    /// The query handles: dropping one ends its query.
+    _queries: (BeamQueryHandle, PointsQueryHandle),
+    /// Parent of the lines.
+    _draw: Spatial,
+    drawn: bool,
+    last_ms: Option<f64>,
+    frames: u64,
+}
+
+fn side_name(s: Side) -> &'static str {
+    if s == Side::Left { "left" } else { "right" }
+}
+
+fn lp(p: Vec3, thickness: f32, color: Color) -> LinePoint {
+    LinePoint {
+        point: p.into(),
+        thickness,
+        color,
+    }
+}
+
+/// The ray (to the hit, or 1.5 m) and, on a hit, a three-axis marker.
+fn ray_lines(out: &Out) -> Vec<Line> {
+    let Some(r) = out.ray.filter(|_| out.visible) else {
+        return Vec::new();
+    };
+    let color = match (out.locked, out.hit_point) {
+        (Some(_), _) => rgba_linear!(1.0, 0.55, 0.1, 1.0),
+        (None, Some(_)) => rgba_linear!(0.3, 0.9, 1.0, 0.9),
+        (None, None) => rgba_linear!(0.9, 0.9, 1.0, 0.45),
+    };
+    let end = out.hit_point.unwrap_or_else(|| r.at(1.5));
+    let mut lines = vec![Line {
+        points: vec![lp(r.origin, 0.002, color), lp(end, 0.004, color)],
+        cyclic: false,
+    }];
+    if let Some(h) = out.hit_point {
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            lines.push(Line {
+                points: vec![
+                    lp(h - axis * 0.012, 0.004, color),
+                    lp(h + axis * 0.012, 0.004, color),
+                ],
+                cyclic: false,
+            });
+        }
+    }
+    lines
+}
+
+fn mode_cli(args: &[String]) -> ! {
+    let path = mode_path();
+    let (current, _) = read_mode(&path);
+    let next = match args.first().map(String::as_str) {
+        Some("toggle") => current.toggled(),
+        Some("show") | None => {
+            println!("{} ({})", current.as_str(), path.display());
+            std::process::exit(0)
+        }
+        Some(m) => match RayMode::parse(m) {
+            Some(m) => m,
+            None => {
+                eprintln!("usage: hand-ray mode shoulder|palm|toggle|show");
+                std::process::exit(2)
+            }
+        },
+    };
+    if let Err(e) = write_mode(&path, next) {
+        eprintln!("cannot write {}: {e}", path.display());
+        std::process::exit(1)
+    }
+    println!("{} ({})", next.as_str(), path.display());
+    std::process::exit(0)
+}
+
+async fn new_rig(
+    client: &Client<DefaultHandler>,
+    root: &SpatialRef,
+    side: Side,
+    settings: Settings,
+) -> stardust_xr_fusion::Result<HandRig> {
+    let shared = Arc::new(Mutex::new(Publish::default()));
+    let (beam_spatial, beam_ref) = Spatial::new(client, root, Transform::IDENTITY).await?;
+    let (beam, _proxy, beam_query) = InputMethod::new_beam(
+        client,
+        Beam {
+            shared: shared.clone(),
+        },
+        beam_ref,
+        [0.0, 0.0, 0.0].into(),
+        [0.0, 0.0, -1.0].into(),
+        settings.max_length_m,
+        0.0,
+    )
+    .await?;
+    let (sense_spatial, sense_ref) = Spatial::new(client, root, Transform::IDENTITY).await?;
+    let (sense, _proxy, sense_query) = InputMethod::new_points(
+        client,
+        Sense,
+        sense_ref,
+        vec![Point {
+            point: [0.0, 0.0, 0.0].into(),
+            margin: settings.near_m,
+        }],
+    )
+    .await?;
+    let (draw, _) = Spatial::new(client, root, Transform::IDENTITY).await?;
+    let lines = Lines::new(client, &draw, Vec::new()).await?;
+    Ok(HandRig {
+        side,
+        ctl: RayController::new(settings),
+        smoother: RaySmoother::default(),
+        shared,
+        beam,
+        beam_spatial,
+        sense,
+        sense_spatial,
+        lines,
+        _queries: (beam_query, sense_query),
+        _draw: draw,
+        drawn: false,
+        last_ms: None,
+        frames: 0,
+    })
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("mode") {
+        mode_cli(&args[1..]);
+    }
+    tracing_subscriber::fmt()
+        .compact()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("hand_ray=info".parse().unwrap()),
+        )
+        .init();
+    if std::env::var_os("STARDUST_INSTANCE").is_none() {
+        panic!("refusing to guess a server: set STARDUST_INSTANCE explicitly");
+    }
+    let debug_hits = std::env::var_os("HAND_RAY_DEBUG_HITS").is_some();
+    let settings = Settings::default();
+    let (client, root) = Client::connect(&[] as &[&std::path::Path])
+        .await
+        .expect("connect to the stardust server");
+
+    // hand source: an observe-only handler on a sphere around the user
+    let (src_spatial, _) = Spatial::new(&client, &root, Transform::IDENTITY)
+        .await
+        .expect("source spatial");
+    let (field, _) = Field::new(
+        &client,
+        &src_spatial,
+        Shape::Sphere {
+            radius: SOURCE_RADIUS_M,
+        },
+    )
+    .await
+    .expect("source field");
+    let observer = GestureObserver::new(&client, src_spatial.clone(), field.clone(), root.clone())
+        .await
+        .expect("hand-source observer");
+
+    let mut rigs = Vec::new();
+    for side in [Side::Left, Side::Right] {
+        rigs.push(
+            new_rig(&client, &root, side, settings)
+                .await
+                .expect("hand rig"),
+        );
+    }
+
+    let hmd = Tracked::hmd_spatial().await.ok();
+    let mode_file = mode_path();
+    let (mut mode, from_file) = read_mode(&mode_file);
+    let mut shared_profile = SharedProfile::new(profile_dir());
+    let mut profile = Profile::starter();
+    let mut profile_rev: Option<u64> = None;
+    let mut engine = Engine::new(profile.clone());
+    let mut motion = MotionEngine::new(&profile);
+    let mut adapter = SuisAdapter::new();
+    let start = Instant::now();
+    info!(
+        "RAY_READY mode={} mode_file={} (set={from_file}) hmd={} profile_dir={}",
+        mode.as_str(),
+        mode_file.display(),
+        if hmd.is_some() {
+            "tracked"
+        } else {
+            "unavailable"
+        },
+        shared_profile.dir().display()
+    );
+
+    let mut frames = client.frame_receiver();
+    let mut n: u64 = 0;
+    let mut head = HeadPose::ASSUMED;
+    let mut head_src = "assumed";
+    loop {
+        let info = tokio::select! {
+            f = frames.recv() => match f {
+                Ok(info) => info,
+                Err(RecvError::Lagged(k)) => { warn!(k, "lagged"); continue; }
+                Err(RecvError::Closed) => break,
+            },
+            _ = client.server().death_notification() => break,
+        };
+        n += 1;
+        let now_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+        // live mode switch and profile hot reload
+        if n.is_multiple_of(15) {
+            let (m, _) = read_mode(&mode_file);
+            if m != mode {
+                info!("RAY_MODE {} (was {})", m.as_str(), mode.as_str());
+                mode = m;
+                for r in &mut rigs {
+                    r.smoother.reset();
+                }
+            }
+        }
+        if let Some(update) = shared_profile.poll(Instant::now()) {
+            match update {
+                SharedUpdate::Activated(a) => {
+                    profile = a.profile.clone();
+                    profile_rev = Some(a.record.revision);
+                }
+                SharedUpdate::Starter => {
+                    profile = Profile::starter();
+                    profile_rev = None;
+                }
+                SharedUpdate::Unusable(why) => warn!("profile unusable, keeping current: {why}"),
+            }
+            engine = Engine::new(profile.clone());
+            motion = MotionEngine::new(&profile);
+            adapter = SuisAdapter::new();
+            info!("RAY_PROFILE revision={profile_rev:?}");
+        }
+
+        // head pose (for the shoulder estimate)
+        if let Some(h) = &hmd
+            && !n.is_multiple_of(2)
+        {
+            match client
+                .spatial_interface()
+                .get_relative_transform(root.clone(), h.clone())
+                .await
+            {
+                Ok(Ok(t)) => {
+                    head = HeadPose {
+                        position: Vec3::from(t.translation),
+                        orientation: Quat::from(t.rotation),
+                    };
+                    head_src = "tracked";
+                }
+                _ => head_src = "assumed",
+            }
+        }
+
+        // routed hands → clutch
+        let snaps = observer.input();
+        let inputs = adapter.frame(
+            snaps.iter().map(|(m, s)| (m, s.as_ref())),
+            info.predicted_display_time,
+        );
+        let mut seen: HashMap<Side, (TrackKey, TrajectoryPoint)> = HashMap::new();
+        for input in &inputs {
+            let Ok(frame) = engine.push(input.clone()) else {
+                continue;
+            };
+            motion.push(input, &frame);
+            if let EngineInput::Observed(s) = input {
+                seen.entry(s.side())
+                    .or_insert((s.track(), TrajectoryPoint::from_sample(s)));
+            }
+        }
+
+        for rig in &mut rigs {
+            rig.frames += 1;
+            let dt_s = rig.last_ms.map_or(0.0, |l| ((now_ms - l) / 1000.0) as f32);
+            rig.last_ms = Some(now_ms);
+            let sample = seen.get(&rig.side);
+            let clutch = sample.and_then(|(k, _)| motion.clutch(*k));
+            let geom = sample.and_then(|(_, p)| {
+                Some(HandGeom {
+                    right: rig.side == Side::Right,
+                    pinch: Vec3::from(p.pinch_point()?),
+                    palm: Vec3::from(p.palm_position()?),
+                    palm_normal: Vec3::from(p.palm_normal()?),
+                })
+            });
+            let tracked = geom.is_some();
+            let ray = match geom.and_then(|g| ray_for(mode, &g, &head)) {
+                Some(raw) => Some(rig.smoother.push(raw, dt_s)),
+                None => {
+                    rig.smoother.reset();
+                    None
+                }
+            };
+            if let Some(g) = geom {
+                let _ = rig
+                    .sense_spatial
+                    .set_local_transform(Transform::from_translation(g.pinch));
+            }
+            let sensed: Vec<(u64, f32)> = rig
+                .sense
+                .handler()
+                .cache()
+                .handlers()
+                .await
+                .iter()
+                .map(|(id, e)| (id.id, e.value.distance))
+                .collect();
+            let near = tracked && sensed.iter().any(|(_, d)| is_near(*d, &rig.ctl.settings));
+            let raw_hits: Vec<Hit> = rig
+                .beam
+                .handler()
+                .cache()
+                .handlers()
+                .await
+                .iter()
+                .filter(|(_, e)| e.spatial.is_some())
+                .map(|(id, e)| Hit {
+                    target: id.id,
+                    min_distance: e.value.min_distance,
+                    deepest: e.value.deepest_point_distance,
+                })
+                .collect();
+            if debug_hits && rig.frames.is_multiple_of(45) && tracked {
+                info!(
+                    "RAY_HITS {}",
+                    json!({"side": side_name(rig.side), "hits": raw_hits.iter().map(|h| json!([h.target, h.min_distance, h.deepest])).collect::<Vec<_>>(), "sensed": sensed})
+                );
+            }
+            let ranked = rank_hits(raw_hits, &rig.ctl.settings);
+            let out = rig.ctl.step(FrameIn {
+                at_ms: now_ms,
+                tracked,
+                held: matches!(clutch, Some(ClutchState::Held { .. })),
+                suppressed: matches!(clutch, Some(ClutchState::Suppressed(_))),
+                near,
+                ray,
+                ranked: ranked.clone(),
+            });
+            // the beam always follows the live ray (hidden or not) so its hits stay current;
+            // a lock's final frame uses the last ray
+            if let Some(r) = out.ray.or(ray) {
+                let _ = rig
+                    .beam_spatial
+                    .set_local_transform(Transform::from_translation_rotation(
+                        r.origin,
+                        r.orientation(),
+                    ));
+            }
+            {
+                let mut p = rig.shared.lock().unwrap();
+                p.emit = !out.send_to.is_empty() && out.ray.is_some();
+                p.send_to = out.send_to.clone();
+                p.locked = out.locked;
+                p.pressed = out.pressed;
+                p.mode = mode.as_str();
+            }
+            let lines = ray_lines(&out);
+            if !lines.is_empty() || rig.drawn {
+                rig.drawn = !lines.is_empty();
+                let _ = rig.lines.set_lines(lines);
+            }
+            for ev in &out.events {
+                let base = json!({
+                    "side": side_name(rig.side),
+                    "mode": mode.as_str(),
+                    "head": head_src,
+                    "at_ms": now_ms.round(),
+                });
+                let detail = match ev {
+                    Event::Locked {
+                        target, distance, ..
+                    } => json!({"event": "locked", "target": target, "distance_m": distance}),
+                    Event::Released {
+                        target,
+                        reason,
+                        held_ms,
+                    } => {
+                        json!({"event": "released", "target": target, "reason": format!("{reason:?}"), "held_ms": held_ms.round()})
+                    }
+                    Event::PressIgnored { reason } => {
+                        json!({"event": "press_ignored", "reason": format!("{reason:?}")})
+                    }
+                    Event::Visibility { visible, why } => {
+                        json!({"event": "visibility", "visible": visible, "why": why})
+                    }
+                };
+                let mut m = base.as_object().unwrap().clone();
+                m.extend(detail.as_object().unwrap().clone());
+                info!("RAY_EVENT {}", serde_json::Value::Object(m));
+            }
+            if tracked && rig.frames.is_multiple_of(30) {
+                let phase = match rig.ctl.phase() {
+                    Phase::Idle => "idle",
+                    Phase::Locked { .. } => "locked",
+                    Phase::NearOwned => "near_owned",
+                    Phase::EmptyPinch => "empty_pinch",
+                };
+                info!(
+                    "RAY_STATE {}",
+                    json!({
+                        "side": side_name(rig.side),
+                        "mode": mode.as_str(),
+                        "head": head_src,
+                        "phase": phase,
+                        "visible": out.visible,
+                        "near": near,
+                        "held": matches!(clutch, Some(ClutchState::Held { .. })),
+                        "origin": ray.map(|r| r.origin.to_array()),
+                        "dir": ray.map(|r| r.dir.to_array()),
+                        "top": ranked.first().map(|h| json!([h.target, h.min_distance, h.deepest])),
+                        "hits": ranked.len(),
+                    })
+                );
+            }
+            rig.beam.handler().send(info.predicted_display_time).await;
+        }
+    }
+    drop(observer);
+    drop(field);
+}
