@@ -46,7 +46,7 @@ The expert pipeline is unchanged and keeps its ids in the Inspector:
 
 Drives and power users keep it, and nobody has to see it.
 
-**Auto-fit and the pin rule (decision for Taylor).**
+**Auto-fit and the pin rule (adopted as the default in milestone 8; flip `NUDGE_HOLDS_UNTIL_REFIT` in `session.rs`, or revert that commit, to reopen).**
 - Auto-fit runs after every Teach take *unless the band is pinned*.
 - Turning a Try dial pins it ("manual: your nudge is kept until Re-fit"), and new takes no longer move it.
 - "Re-fit from takes" unpins it.

@@ -1348,6 +1348,11 @@ pub fn count_of(n: usize, noun: &str) -> String {
 pub const NEED_FIT: (usize, usize) = (2, 1);
 pub const NEED_CHECK: (usize, usize) = (2, 1);
 
+/// Adopted default (milestone 8; Taylor can flip it): a manual nudge (a Try dial or a Save fix)
+/// holds until "Re-fit from takes". `false` = new takes always win: the next take unpins and
+/// re-fits, silently replacing the nudge.
+pub const NUDGE_HOLDS_UNTIL_REFIT: bool = true;
+
 impl CalibrationSession {
     fn noun(&self) -> &'static str {
         match self.target.as_str() {
@@ -1482,11 +1487,19 @@ impl CalibrationSession {
         true
     }
 
-    /// Fit automatically once there are enough fit takes, unless a manual nudge pinned it.
+    /// Fit automatically once there are enough fit takes, unless a manual nudge pinned it
+    /// (see [`NUDGE_HOLDS_UNTIL_REFIT`]).
     fn auto_fit(&mut self) {
         let (fp, fneg, _, _) = self.pool_counts();
-        if self.pinned || fp < NEED_FIT.0 || fneg < NEED_FIT.1 {
+        if fp < NEED_FIT.0 || fneg < NEED_FIT.1 {
             return;
+        }
+        if self.pinned {
+            if NUDGE_HOLDS_UNTIL_REFIT {
+                return;
+            }
+            self.pinned = false;
+            self.log("unpinned", json!({"by": "new take"}));
         }
         self.fit();
     }
