@@ -164,6 +164,26 @@ pub fn sample(
     space: SpaceEpoch,
     p: PoseParams,
 ) -> HandSample {
+    sample_from(
+        track,
+        side,
+        obs,
+        at_ms,
+        space,
+        &skeleton(side, p, [0.0, 1.0, -0.4]),
+    )
+}
+
+/// A synthetic [`HandSample`] from any skeleton (e.g. [`skeleton`] at another palm position,
+/// then moved, twisted or with fingers curled by the caller).
+pub fn sample_from(
+    track: TrackKey,
+    side: Side,
+    obs: u64,
+    at_ms: f64,
+    space: SpaceEpoch,
+    joints: &[SkeletonJoint],
+) -> HandSample {
     let mut b = HandSample::builder(
         track,
         side,
@@ -172,7 +192,7 @@ pub fn sample(
         space,
         provenance(),
     );
-    for j in skeleton(side, p, [0.0, 1.0, -0.4]) {
+    for j in joints {
         b = b.joint(
             j.id,
             Availability::Known(Joint {
