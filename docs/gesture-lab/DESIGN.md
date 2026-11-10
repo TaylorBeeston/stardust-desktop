@@ -52,7 +52,7 @@ Drives and power users keep it, and nobody has to see it.
 - "Re-fit from takes" unpins it.
 - Alternative: let new takes always win, at the cost of silently discarding the person's nudge. Guess: pinning is less surprising.
 
-**Check takes (decision for Taylor).**
+**Check takes (adopted as the default in milestone 8; revert that commit to reopen).**
 - A check take shows as a chip ("kept for the Save check") but gets no verdict, so tuning against it stays blind.
 - It can't be discarded unless tracking dropped out (more than 25 % unknown), so it can't be cherry-picked.
 - A failed Save *retires* its check takes: they were seen, so they no longer count as fresh.

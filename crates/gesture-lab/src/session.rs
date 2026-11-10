@@ -1443,7 +1443,9 @@ impl CalibrationSession {
 
     /// Discard one take (an exclusion: the raw data stays, it never reaches fit or checks).
     /// Check takes may only be discarded for a threshold-free reason (tracking dropped), so
-    /// nobody can delete the check takes that would fail a Save.
+    /// nobody can delete the check takes that would fail a Save. Adopted default (milestone 8):
+    /// check takes are visible, verdict-less (see [`Self::card_verdict`]) and not discardable;
+    /// revert that commit to reopen the decision.
     pub fn discard_take(&mut self, full_id: &str) -> bool {
         let Some(card) = self.take_cards().into_iter().find(|c| c.full_id == full_id) else {
             return false;
@@ -1538,7 +1540,9 @@ impl CalibrationSession {
         }
     }
 
-    /// What Teach shows for a take, judged against the CURRENT draft (fit takes only).
+    /// What Teach shows for a take, judged against the CURRENT draft (fit takes only). A check
+    /// take always shows [`CardVerdict::Check`] and no verdict, so tuning against it stays blind
+    /// (adopted default, milestone 8).
     pub fn card_verdict(&self, c: &TakeCard) -> CardVerdict {
         if !c.counts() {
             return CardVerdict::Discarded;

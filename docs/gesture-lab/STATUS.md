@@ -146,7 +146,7 @@ The harness logs `instance=stardust-0` too. That is the private server's own nam
 ### Decisions for Taylor (new; M4 and M6 decisions are untouched)
 - **Demo clips from your hands are in the repo** (`crates/gesture-lab/assets/demo/`, commit `2e10c3c`): palm-relative joint positions only, from takes 0008, 0001 and 0017. If you'd rather not, they can be re-recorded from another hand, or replaced by synthetic clips from the sim (less natural). Same format, same tests.
 - **Auto-fit vs a manual nudge:** a nudge pins the band until Re-fit. **Adopted as the default in M8** (`NUDGE_HOLDS_UNTIL_REFIT = true`; `false` = new takes always win).
-- **Check-take visibility:** check takes show as chips with no verdict and can't be discarded (unless tracking dropped), so Save stays an honest held-out check. A failed Save retires them.
+- **Check-take visibility:** check takes show as chips with no verdict and can't be discarded (unless tracking dropped), so Save stays an honest held-out check. A failed Save retires them. **Adopted as the default in M8.** The alternative (verdicts and discard on check takes) is deliberately not built, because it would make Save a check on seen data.
 - **Open hand:** redefine the feature (it does not separate on your hands), or drop the gesture. This decides whether the playground's push works for you on the starter profile.
 
 ## Milestone 6 (2026-11-09 morning): make the Gesture Lab beautiful
