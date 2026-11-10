@@ -12,7 +12,8 @@
 //! * **a drawn ray and hit marker** per hand.
 //!
 //! Usage:
-//!   hand-ray                         run (needs STARDUST_INSTANCE set explicitly)
+//!   hand-ray                         run (needs STARDUST_INSTANCE set explicitly;
+//!                                    HAND_RAY_NEAR_M=0.03..0.5 overrides near reach, 0.15 m)
 //!   hand-ray mode shoulder|palm|toggle|show   switch the live ray origin (bind to a key)
 //! Logs `RAY_READY`, `RAY_MODE`, `RAY_EVENT {json}` (locked / released / press_ignored /
 //! visibility) and `RAY_STATE {json}` (twice a second per tracked hand).
@@ -298,7 +299,16 @@ async fn main() {
         panic!("refusing to guess a server: set STARDUST_INSTANCE explicitly");
     }
     let debug_hits = std::env::var_os("HAND_RAY_DEBUG_HITS").is_some();
-    let settings = Settings::default();
+    // near reach is tunable without a rebuild (the wrist menu's field sits ~15 cm from the
+    // left pinch point, right at the default)
+    let mut settings = Settings::default();
+    if let Some(m) = std::env::var("HAND_RAY_NEAR_M")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|m| (0.03..=0.5).contains(m))
+    {
+        settings.near_m = m;
+    }
     let (client, root) = Client::connect(&[] as &[&std::path::Path])
         .await
         .expect("connect to the stardust server");
@@ -340,8 +350,9 @@ async fn main() {
     let mut adapter = SuisAdapter::new();
     let start = Instant::now();
     info!(
-        "RAY_READY mode={} mode_file={} (set={from_file}) hmd={} profile_dir={}",
+        "RAY_READY mode={} near_m={} mode_file={} (set={from_file}) hmd={} profile_dir={}",
         mode.as_str(),
+        settings.near_m,
         mode_file.display(),
         if hmd.is_some() {
             "tracked"
