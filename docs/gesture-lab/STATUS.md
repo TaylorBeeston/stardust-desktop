@@ -66,7 +66,7 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE7-FLOW-AND-PLAYGROUND-BRIEF.
 **Drives on the build at `a44b53d` (the playground commit).**
 - Each drive ran one at a time, through the simulated hand or the pointer, at host load 30–41 on 32 cores from unrelated jobs (Measured).
 - **0 RETRY lines in all 13 drives.**
-- Commits after it (`491a79f` drive scripts, `0add6c6` docs, `99c2e1f` two lint-only changes) don't change the lab's behaviour. The final renders and the A/B ran on `99c2e1f`.
+- **Builds:** after `a44b53d`, the only code changes are in `ui/play.rs` plus one type alias in `ui/views.rs` (`git diff --stat a44b53d..b4d54a0 -- crates/`; Measured). They come from `99c2e1f` (lint), `00e11de` (hold and push timing) and `b4d54a0` (palm-up label). So the 12 older drives below ran on `a44b53d` and were not rerun. The A/B, stress and hero renders ran on `99c2e1f`. Guided flow, every control and the playground were rerun on `b4d54a0` (below).
 
 | Drive | Result |
 |---|---|
@@ -97,10 +97,15 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE7-FLOW-AND-PLAYGROUND-BRIEF.
 
 Every run's own before/after live snapshot compares unchanged.
 
+The harness logs `instance=stardust-0` too. That is the private server's own name inside its private `XDG_RUNTIME_DIR` (`/tmp/glr.*/xdg`), which the harness checks is not under `/run/user`. It isn't the live `stardust-0`.
+
 **Earlier failed attempts, kept for the record (Measured):**
 - **Playground on `99c2e1f` (15:10): 7/9.** The light hold and "all done" failed. At about 7 fps the hold counted frame time clamped for physics, so 2 s of wall time never added up. Fixed in `00e11de` (hold on wall time; the push waits for palm-up) and `b4d54a0` (the palm-up row keeps its label mid-hold).
-- **Guided flow and every control (15:17–15:27): the third Save failed in both** ("2 of 2 pinches weren't recognised"; every control then lacked `Save: play`). The candidate band was fine (enter 19.7 mm against pinches at 9.1 mm). The sim hand's samples in those check takes came **115–162 ms apart at the median, with 2–14 gaps over the engine's 150 ms `max_gap_ms`**; the passing run had 36 ms and none. The recorded pinches therefore read as tracking breaks. The same build passed both drives at 16:49–16:58.
-- **Starved host, not a lab bug (Inferred):** the live session had just been restarted (15:14:03), and the starved frame rate matches that. A real headset runs at 72–90 Hz, so this needs no change to the lab.
+- **Guided flow and every control (15:17–15:27): the third Save failed in both** ("2 of 2 pinches weren't recognised"; every control then lacked `Save: play`).
+  - **Measured:** the candidate band was fine (enter 19.7 mm against pinches at 9.1 mm). The sim hand's samples in those check takes came 115–162 ms apart at the median, with 2–14 gaps over the engine's 150 ms `max_gap_ms`. The passing run had 36 ms and no such gaps. The same build passed both drives at 16:49–16:58.
+  - **Inferred:** those gaps made the engine read each pinch as a tracking break.
+  - **Unknown:** what starved the sim then. Load average doesn't separate the runs: the passing reruns saw 34–49, the failing ones 30–41. The 15:10 playground run was already at about 7 fps, before the live session came back at 15:14.
+  - **Inferred:** a lab whose own loop runs at headset rate (72–90 Hz) never sees 150 ms gaps, so the lab needs no change; only the drives can fail this way.
 
 **Code checks (on `99c2e1f`):**
 - **Workspace tests:** 219 pass, 0 fail, 1 ignored (192+ required). gesture-lab has 60 (bin 20, lib 5, lab 32, real-data 3 env-gated; they skip without the env var).
@@ -134,7 +139,7 @@ Every run's own before/after live snapshot compares unchanged.
 - **White text:** text renders white in the flatscreen captures whatever its colour (Measured; true at M6 too). The design never relies on text colour alone. Headset check: HEADSET-SESSION §1.
 - **Missed pokes under load (Measured, load ≈ 40):** at a 200 ms hold the sim poke could press nothing. Now it holds 500 ms, with one logged RETRY. Real hands are not affected (Inferred).
 - **Starter open-hand band:** with enter 80 mm and exit 70 mm, it keeps the sim's relaxed (75 mm) hand latched after one opening (Measured). On Taylor's hands the starter latch should be on nearly always (Inferred from the spreads above): one push as his hand enters the stage, then none. Part of the open-hand decision.
-- **A starved sim hand drops recorded pinches:** below about 8 fps the samples come more than 150 ms apart, and the engine treats the gaps as tracking breaks (Measured, see the failed attempts above). The drives can fail for this reason alone; the evidence to check is the take sample spacing.
+- **A starved sim hand loses recorded pinches:** at about 7–8 fps the samples come more than 150 ms apart (Measured). The engine then treats the gaps as tracking breaks (Inferred; see the failed attempts above). The drives can fail for this reason alone; the evidence to check is the take sample spacing.
 - **The score label can be blank in a capture:** it's missing in `hero-playground-light.png` and back as `score 82` in the next frame (Measured). Cause: it's keyed by value, so each change re-meshes it, like the palm-up row did (Inferred). It's cosmetic; I left it as is.
 - **Palm-up spreads the fingers too,** so the playground's push is gated on palm not up. Otherwise every light would also push (Measured with the sim; his palm-up takes reach 127.8 mm).
 

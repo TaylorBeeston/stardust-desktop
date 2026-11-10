@@ -81,6 +81,8 @@ Poke `Step: Try`.
 
    > **Expect the open hand to misbehave on the starter profile (Inferred from your own data).** In your first session, your near-miss takes reached 121 mm of spread and your palm-up takes 128 mm, far over the starter's 80 mm, so the open-hand latch may already be on as your hand arrives. You'd get one push as your hand enters the stage, then nothing. Teaching open hand first (§6) should help, if it separates at all. See STATUS.md, Milestone 7.
 
+   - Watch the **score** at the top right as it goes up: does it flicker or vanish for a moment? It went blank in one flatscreen capture.
+
 **Record:** was Play fun? Which challenge was hardest, and why: the gesture, the physics, or seeing where things are? Any block that was impossible to reach?
 
 ## 6. Optional: palm-up and open hand (≈4 min)
