@@ -794,13 +794,19 @@ fn real_static_fixture_gap_sanity() {
 fn motion_parameters_leave_existing_definition_hashes_unchanged() {
     assert_eq!(Profile::starter().definition_hash(), "741a8fb2a9be0b78");
     let mut d = Profile::starter().edit();
-    d.set(&ParameterId::new(ids::PINCH_GAP_ENTER), 0.0197).unwrap();
-    d.set(&ParameterId::new(ids::PINCH_GAP_EXIT), 0.0297).unwrap();
-    d.set(&ParameterId::new(ids::PALM_UP_HOLD_MS), 450.0).unwrap();
+    d.set(&ParameterId::new(ids::PINCH_GAP_ENTER), 0.0197)
+        .unwrap();
+    d.set(&ParameterId::new(ids::PINCH_GAP_EXIT), 0.0297)
+        .unwrap();
+    d.set(&ParameterId::new(ids::PALM_UP_HOLD_MS), 450.0)
+        .unwrap();
     let tuned = d.revision(4).validate().unwrap();
     assert_eq!(tuned.definition_hash(), "665c69f451037c8e");
     assert!(
-        !tuned.values().keys().any(|k| k.as_str().starts_with("motion.")),
+        !tuned
+            .values()
+            .keys()
+            .any(|k| k.as_str().starts_with("motion.")),
         "motion values at their default are not stored"
     );
 }
@@ -810,7 +816,10 @@ fn a_motion_parameter_is_stored_and_hashed_only_away_from_its_default() {
     let starter = Profile::starter();
     let default = starter.value(ids::FLICK_MIN_SPEED);
     assert_eq!(starter.motion().flick_min_speed_mps, default as f32);
-    assert!(starter.parameter(ids::FLICK_MIN_SPEED).is_some(), "catalogued for editors");
+    assert!(
+        starter.parameter(ids::FLICK_MIN_SPEED).is_some(),
+        "catalogued for editors"
+    );
 
     let mut d = starter.edit();
     d.set(&ParameterId::new(ids::FLICK_MIN_SPEED), 1.2).unwrap();
@@ -818,20 +827,30 @@ fn a_motion_parameter_is_stored_and_hashed_only_away_from_its_default() {
     assert_ne!(tuned.definition_hash(), starter.definition_hash());
     assert_eq!(tuned.value(ids::FLICK_MIN_SPEED), 1.2);
     let again = Profile::from_values(0, tuned.values()).unwrap();
-    assert_eq!(again.definition_hash(), tuned.definition_hash(), "round trip");
+    assert_eq!(
+        again.definition_hash(),
+        tuned.definition_hash(),
+        "round trip"
+    );
 
     // back to the default: the key goes away and the hash returns exactly
     let mut d = tuned.edit();
-    d.set(&ParameterId::new(ids::FLICK_MIN_SPEED), default).unwrap();
+    d.set(&ParameterId::new(ids::FLICK_MIN_SPEED), default)
+        .unwrap();
     let back = d.validate().unwrap();
     assert_eq!(back.definition_hash(), starter.definition_hash());
     assert_eq!(back.values(), starter.values());
 
     // range checks and cross-checks apply to motion values too
     let mut d = starter.edit();
-    assert!(d.set(&ParameterId::new(ids::ROLL_START_DEG), 500.0).is_err());
-    d.set(&ParameterId::new(ids::CIRCLE_MIN_RADIUS_M), 0.09).unwrap();
-    d.set(&ParameterId::new(ids::CIRCLE_MAX_RADIUS_M), 0.06).unwrap();
+    assert!(
+        d.set(&ParameterId::new(ids::ROLL_START_DEG), 500.0)
+            .is_err()
+    );
+    d.set(&ParameterId::new(ids::CIRCLE_MIN_RADIUS_M), 0.09)
+        .unwrap();
+    d.set(&ParameterId::new(ids::CIRCLE_MAX_RADIUS_M), 0.06)
+        .unwrap();
     assert!(d.validate().is_err(), "min radius must stay below max");
     assert!((starter.motion().roll_start_rad - 15f32.to_radians()).abs() < 1e-6);
     assert_eq!(starter.motion().max_gap_ms, 150.0);
