@@ -603,7 +603,7 @@ async fn main() {
                 let mut p = rig.shared.lock().unwrap();
                 p.emit = !out.send_to.is_empty() && out.ray.is_some();
                 p.send_to = out.send_to.clone();
-                p.locked = out.locked;
+                p.locked = out.capture;
                 p.pressed = out.pressed;
                 p.select = out.select;
                 p.context = out.context;

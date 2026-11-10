@@ -58,8 +58,10 @@ pub struct Settings {
     pub intent: IntentSettings,
     /// Ray-hit travel on the panel per wheel notch of scroll.
     pub notch_m: f32,
-    /// How long a click (or right-click) holds its button after the release.
+    /// How long a click (or right-click) holds its button after the release, and in at least
+    /// how many sent frames (a slow consumer must see the press).
     pub tap_ms: f64,
+    pub tap_min_frames: u32,
     /// Pinch point to a compact field closer than this = near reach.
     pub near_m: f32,
 }
@@ -75,7 +77,8 @@ impl Default for Settings {
             prime_ms: 60.0,
             intent: IntentSettings::default(),
             notch_m: 0.02,
-            tap_ms: 50.0,
+            tap_ms: 80.0,
+            tap_min_frames: 4,
             near_m: 0.15,
         }
     }
@@ -178,6 +181,7 @@ pub enum Phase {
         tap: Tap,
         since_ms: f64,
         ray: Option<Ray>,
+        frames: u32,
     },
 }
 
@@ -252,6 +256,9 @@ pub struct Out {
     /// What the locked pinch is so far (M11).
     pub gesture: Option<Gesture>,
     pub locked: Option<TargetId>,
+    /// Who may hold this method's capture: the locked target, and a tapped one until its
+    /// button pulse ends (a molecules action only counts a press once it is captured).
+    pub capture: Option<TargetId>,
     pub hit_point: Option<Vec3>,
     pub events: Vec<Event>,
 }
@@ -413,6 +420,7 @@ impl RayController {
                             .then(|| self.intent.as_ref().and_then(|i| i.release(f.at_ms)))
                             .flatten();
                         if let Some(tap) = tap {
+                            out.capture = Some(target);
                             out.events.push(Event::Tapped { target, tap });
                             out.select = tap == Tap::Click;
                             out.context = tap == Tap::RightClick;
@@ -421,6 +429,7 @@ impl RayController {
                                 tap,
                                 since_ms: f.at_ms,
                                 ray: out.ray,
+                                frames: 1,
                             };
                         }
                         self.intent = None;
@@ -434,6 +443,7 @@ impl RayController {
                         out.send_to = vec![target];
                         out.pressed = f.at_ms - since_ms >= self.settings.prime_ms;
                         out.locked = Some(target);
+                        out.capture = Some(target);
                         out.visible = f.ray.is_some();
                         out.hit_point = distance.and_then(|d| out.ray.map(|r| r.at(d)));
                         // M11: what the pinch means for a panel
@@ -480,14 +490,25 @@ impl RayController {
                 tap,
                 since_ms,
                 ray,
+                frames,
             } => {
-                // hold the button for tap_ms, then one frame released, then idle
+                // hold the button for tap_ms and tap_min_frames, then one frame released
                 out.ray = ray;
                 out.send_to = vec![target];
+                out.capture = Some(target);
                 out.visible = f.tracked && f.armed && f.ray.is_some() && !f.near;
-                if f.at_ms - since_ms < self.settings.tap_ms {
+                if f.at_ms - since_ms < self.settings.tap_ms
+                    || frames < self.settings.tap_min_frames
+                {
                     out.select = tap == Tap::Click;
                     out.context = tap == Tap::RightClick;
+                    self.phase = Phase::Tapping {
+                        target,
+                        tap,
+                        since_ms,
+                        ray,
+                        frames: frames + 1,
+                    };
                 } else {
                     self.phase = Phase::Idle;
                 }
@@ -570,6 +591,7 @@ impl RayController {
                         out.send_to = vec![h.target];
                         out.pressed = false;
                         out.locked = Some(h.target);
+                        out.capture = Some(h.target);
                         out.visible = f.ray.is_some();
                         out.hit_point = distance.and_then(|d| out.ray.map(|r| r.at(d)));
                         // a scroll measures from where the pinch latched, so the content

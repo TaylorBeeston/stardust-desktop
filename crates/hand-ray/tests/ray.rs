@@ -859,11 +859,13 @@ fn a_quick_still_pinch_is_a_click_sent_after_the_release() {
     let o = pinch_on_panel(150.0, |_| (Vec3::ZERO, 0.0));
     assert_eq!(taps(&o), vec![hand_ray::Tap::Click]);
     assert!(gestures(&o).is_empty());
-    // select only after the release, held ~50 ms, then released; grab only while pinched
+    // select only after the release, held ~80 ms, then released; grab only while pinched
     let first_select = o.iter().position(|x| x.select).unwrap();
     let release = o.iter().position(|x| x.locked.is_none()).unwrap();
     assert!(first_select >= release, "the click is sent at the release");
-    assert!(o.iter().filter(|x| x.select).count() >= 3);
+    assert!(o.iter().filter(|x| x.select).count() >= 4);
+    // the panel may hold the capture through the pulse (molecules only counts a captured press)
+    assert!(o.iter().filter(|x| x.select).all(|x| x.capture == Some(7)));
     assert!(!o.last().unwrap().select && o.iter().all(|x| x.scroll == [0.0, 0.0] && !x.context));
 }
 
