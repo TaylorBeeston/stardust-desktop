@@ -10,10 +10,14 @@
 //! * [`Profile`] is an immutable, validated set of definitions with a parameter catalogue that
 //!   drives both explanations and editors. Persistence lives outside this crate.
 //!
+//! * [`motion`] adds time-dependent primitives beside the engine (pinch drag, flick and roll;
+//!   swipe and an anchored circle as off-by-default experiments) over a short trajectory.
+//!
 //! Recognition results are facts. Nothing here performs actions, captures input or arbitrates.
 
 mod engine;
 mod hand;
+pub mod motion;
 mod pose;
 mod profile;
 pub mod synthetic;
@@ -27,6 +31,11 @@ pub use hand::{
     Availability, ClockBasis, Error, Finger, HandId, HandSample, HandSampleBuilder, Joint, JointId,
     MissingReason, NativeMetric, ObservationId, Point3, Provenance, Rotation, SampleTime, Side,
     SourceDescriptor, SourceEpoch, SpaceEpoch, StreamId, TrackKey, UnitVector, UpSource,
+};
+pub use motion::{
+    ContinuousMotion, ContinuousPhase, DiscreteMotion, EndReason, MOTION_ALGORITHM_VERSION,
+    MotionCancel, MotionEngine, MotionEvent, MotionKind, MotionSettings, MotionValue,
+    PlanarDirection, Suppressor, Trajectory, TrajectoryPoint, TwoHandRelation, ViewBasis,
 };
 pub use pose::{
     Direction, Feature, FeatureValue, GateEvidence, MetricOrigin, PoseEvidence, PoseFrame,
