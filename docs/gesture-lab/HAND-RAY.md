@@ -8,6 +8,125 @@ move things you can't reach. It is built to Taylor's answers of Nov 10, 1:07 PM:
 
 Labels: **(M)** measured, **(I)** inferred, **(G)** guess.
 
+## M10b: fixes from Taylor's first headset try (Nov 10)
+
+Taylor reported:
+- Everything looks good, and the bead pointer drag works.
+- Shoulder mode is clearly better than palm.
+
+Three things needed fixing.
+
+**1. A fist didn't release a drag.**
+- **Cause (M, from his labelled pose recordings `crates/cylinder-shell/tests/fixtures/hand_poses`):**
+  - A fist closed from a held pinch keeps the thumb on the index, so the pinch stays latched.
+  - The index tip stays out: 68–82 mm from the palm in his "loose fist".
+  - The M8 grab rule needs all four fingertips within 50 mm, so it never fired.
+  - In his live log, 0 of 51 locks ended as `Suppressed`.
+- **Fix** (`hand-gestures`, `motion.grab.held_curl_m` = 0.068):
+  - While a pinch is held, middle, ring and little all within 68 mm of the palm counts as a
+    fist.
+  - His fists put those fingers at 34–65 mm; his pinches keep them at 115–128 mm.
+  - 0 false suppressions on his 11 real pinches.
+  - Hashes are unchanged (the value is stored only away from its default).
+    `MOTION_ALGORITHM_VERSION` is now v2.
+- **Proof:** 1 unit test, and drive check E (a fist during a far drag ends it as
+  `Suppressed`).
+
+**2. Pinching moved the ray.**
+- **The change** (shoulder tuned first):
+  - The shoulder ray now aims **through the base of the index finger** (its metacarpal joint)
+    instead of the pinch point. The ray is still drawn from the pinch point.
+  - The lock takes target *and* aim from the ray **200 ms before the press**. His fingers
+    start closing 0–232 ms before the latch.
+  - It keeps that as a rotation correction for the whole drag, so the drag never jumps. The
+    correction is capped at 25°; more than that counts as a deliberate move.
+  - The hover ray gets a light **one-euro filter**.
+  - Every lock logs `aim_correction_deg`.
+- **Measured** on his 11 real pinches (`real_data.rs` `ray_aim_shift_at_real_pinch_onsets`).
+  The takes have no head pose, so the shoulder is fixed. Error is against the ray 300 ms
+  before the latch, p50 / max:
+
+| | At the press | +100 ms | +200 ms |
+|---|---|---|---|
+| Shoulder, before (pinch point, no correction) | 3.1° / 15.0° | 4.6° / 16.6° | 4.4° / 18.2° |
+| Shoulder, after (hand base, 200 ms, correction, one-euro) | **1.3° / 9.1°** | **1.7° / 9.2°** | **1.8° / 9.0°** |
+| Palm, before | 3.5° / 31.5° | 6.6° / 24.7° | 5.8° / 17.9° |
+| Palm, after | 2.6° / 32.5° | 3.5° / 28.1° | 3.6° / 20.7° |
+
+  - Palm gains little: its big swings exceed the 25° cap.
+  - From the live log (3 Hz, too coarse to tune on), the shoulder ray moved by p50 2.3°
+    between the last sample before a lock and the first after.
+
+**3. The ray moved the desktop cursor whenever his hand pointed somewhere.**
+- **Measured, live today:** in 16 min, the unpinched ray sat on a target in **38 %** of
+  samples, and every app under it got pointer input. That includes the desktop cursor via
+  the panels.
+- **Gate options measured on his recordings** (`tests/intent_gate.rs`): 2.75 min of non-aim
+  takes (rest, near-miss, ordinary movement, palm up, open hand) and 11 real pinches.
+  - The takes have no head pose, so only head-independent rules could be tested.
+  - "Armed in time" means armed at the pinch latch.
+
+  | Option | False arms on non-aim motion | Real pinches armed in time |
+  |---|---|---|
+  | A: pre-pinch hold (palm forward, gap 15–85 mm, steady, 200 ms) | 5.1/min | 4/11 |
+  | B: posture only (palm forward, steady, 250 ms) | 5.8/min | 3/11 |
+  | C: strict pre-pinch (250 ms) | 4.7/min | 2/11 |
+  | D2: loose palm and steadiness (150 ms) | 11.3/min | 11/11 |
+  | **E: dwell, not a fist (150 ms) + head zone (chosen)** | 8.4/min* | **11/11** (p50 757 ms ahead) |
+
+  \* E's measured part is without the head zone. With quiet hover, a false arm only *shows*
+  the ray; it sends nothing.
+  - Pose rules can't separate intent on these recordings (everything was done over the
+    lab's stage), and they miss most real pinches. So they're not used.
+- **What was built:**
+  - **Quiet hover:** while hovering, the ray sends **nothing**. Apps and the desktop cursor
+    get it only while a pinch holds a lock.
+    - A lock first sends the ray unpressed for 60 ms, so the target sees a press edge.
+    - Measured: on non-aim takes the pinch clutch never fired (0 locks in 2.75 min), so the
+      exposure that was 38 % live is now 0 while hovering.
+  - **Intent gate** (`src/gate.rs`): the ray is drawn, and a pinch may lock, only while
+    armed. Armed means the pinch point is:
+    - at least 20 cm in front of the head;
+    - at least 25 cm from it (scratching your head disarms);
+    - no more than 10 cm above it and no more than 80 cm below it;
+    - not a fist;
+    - for 150 ms.
+  - A pinch while disarmed is ignored (`NotArmed`) until it's released. A lock in progress
+    isn't dropped by the gate.
+  - **The zone distances are guesses (G).** No recording has a head pose. Every `RAY_GATE`
+    line logs `forward_m`, `height_m` and `dist_head_m` at each arm and disarm, and so does
+    every lock, so the next session can fit them.
+  - `HAND_RAY_GATE=0` turns the gate off.
+- **Proof:** drive checks
+  - F: in the whole run, the ray reached an app only for a lock or its release frame.
+  - G: a hand beside the head (15 cm) disarmed (`near_head`), the ray hid, its pinch was
+    ignored, and the gate re-armed back in front.
+
+**Relaunching after M10b (Roadie).**
+- It stops only the recorded live hand-ray PID, after checking that its `comm` is
+  `hand-ray`.
+- It sets shoulder mode and relaunches the rebuilt binary. No session restart is needed.
+
+```
+W=/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; B="$W/target/gesture-verify/release/hand-ray"
+old=$(cat "$RUN/hand-ray.pid"); [ "$(cat /proc/$old/comm 2>/dev/null)" = hand-ray ] && kill "$old"
+"$B" mode shoulder
+pid=$(bash -c 'STARDUST_INSTANCE=stardust-0 setsid nohup "$1" >> "$2/hand-ray.log" 2>&1 < /dev/null & echo $!' _ "$B" "$RUN")
+sleep 0.5; [ "$(cat /proc/$pid/comm 2>/dev/null)" = hand-ray ] && echo "$pid" > "$RUN/hand-ray.pid"
+```
+
+**Headset checklist for M10b:**
+1. Scratch your head, rest your hand on your lap, and gesture while talking. No ray appears,
+   and the cursor never moves.
+2. Raise your hand in front to aim. The ray appears after about 0.15 s, and the cursor still
+   doesn't move until you pinch.
+3. Pinch on a window. After about 60 ms the cursor jumps to the ray and clicks; drag, release.
+4. Pinch on a small target. The lock lands where you were aiming before the pinch.
+5. Drag, then close the pinch into a fist. It lets go.
+6. Send back `RAY_GATE` and `RAY_EVENT` from `hand-ray.log`. Their `forward_m`, `height_m`
+   and `dist_head_m` values let the aim zone be fitted.
+
 ## What it is
 
 `crates/hand-ray` is one client. There are no server or core changes, and nothing goes in
@@ -120,6 +239,8 @@ sleep 0.5; [ "$(cat /proc/$pid/comm 2>/dev/null)" = hand-ray ] && echo "$pid" > 
 
 ## Known risks
 
+- **Panels (updated in M10b).** Hover no longer sends anything, so the cursor only moves
+  during a pinch lock. The earlier risk below now applies only while locked.
 - **It will act on Taylor's host-mirror panels (M: code).**
   - Panels route a `Pointer` by its ray (`curved_pointer.rs` `snapshot_hit`), feed the
     hovering input to `on_motion` (the host cursor), and click on `select` > 0.5. The

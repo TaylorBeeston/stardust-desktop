@@ -4,6 +4,43 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 10b (2026-11-10 late afternoon): hand-ray fixes from the first headset try
+
+Brief: Roadie's `m10b-ray-fixes.md`, plus Taylor's two follow-up notes.
+- Shoulder stays the default and was tuned first.
+- The bead pointer drag works.
+- The ray must act only when he means it.
+
+Detail and tables are in `HAND-RAY.md`, "M10b".
+- Local commits only. Nothing went in `~/.local`, nothing was restarted, and the live
+  hand-ray wasn't touched (Roadie relaunches it).
+
+**The three fixes:**
+- **Fist (M):**
+  - **Cause:** a fist closed from a held pinch keeps the pinch latched, with the index 68–82 mm
+    out, so the all-four 50 mm grab never fired. 0 of 51 live locks ended `Suppressed`.
+  - **Fix:** `motion.grab.held_curl_m` (68 mm): while held, middle, ring and little curled
+    counts as a fist. 0 false suppressions on 11 real pinches, and hashes are unchanged.
+- **Aim shift (M):** the shoulder ray goes through the base of the index, with a 200 ms
+  look-back and a correction kept through the drag, plus a one-euro filter. On 11 real
+  pinches the aim error at the press went from p50 3.1° (max 15.0°) to 1.3° (max 9.1°), and at
+  +100 ms from 4.6° to 1.7°.
+- **Unintended cursor movement (M):**
+  - Live, the unpinched ray sat on a target 38 % of the time, and the apps under it got
+    input. Now hover is quiet: apps get the ray only during a pinch lock.
+  - An intent gate arms the ray in a head-relative aim zone for 150 ms, disarming near the
+    head, behind, dropped or in a fist.
+  - Pose-gate options were measured and rejected: they miss 7–9 of 11 real pinches. The zone
+    distances are guesses until the logs give head-relative data.
+
+**Proof (M):**
+- 16 ray tests and 17 motion tests.
+- `drive-hand-ray.sh` 18/18, with new checks:
+  - E: a fist releases;
+  - F: hover is quiet;
+  - G: a hand at the head is disarmed and ignored.
+- Both measurement tests are env-gated on copies of the Nov 9 and Nov 10 recordings.
+
 ## Milestone 10 (2026-11-10 afternoon): distance pinch, the `hand-ray` app
 
 Brief: Roadie's `m10-ray.md` (M9-SCOPE slice 1a, with Taylor's answers). Full write-up:
