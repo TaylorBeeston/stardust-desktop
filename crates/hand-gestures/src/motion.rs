@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, VecDeque};
 /// [`MotionEvent`]. Motion parameters at their defaults are not part of a profile's
 /// definition hash (so existing profiles keep their hashes); bump this when a default or an
 /// algorithm changes.
-pub const MOTION_ALGORITHM_VERSION: &str = "hand-gestures-motion-v1";
+pub const MOTION_ALGORITHM_VERSION: &str = "hand-gestures-motion-v2";
 
 /// Most points one [`Trajectory`] keeps (≈1.4 s at 90 Hz).
 pub const TRAJECTORY_CAPACITY: usize = 128;
@@ -246,6 +246,9 @@ pub struct MotionSettings {
     pub flick_cooldown_ms: f32,
     pub roll_start_rad: f32,
     pub grab_curl_m: f32,
+    /// While the clutch is held: middle, ring and little fingertips all within this of the
+    /// palm = a fist (the index may stay out, as it does when a pinch closes into a fist).
+    pub grab_held_curl_m: f32,
     pub swipe_min_distance_m: f32,
     pub swipe_min_speed_mps: f32,
     pub swipe_max_duration_ms: f32,
@@ -398,6 +401,15 @@ impl TrajectoryPoint {
         .into_iter()
         .map(|t| t.map(|t| dist(t, palm)))
         .try_fold(0f32, |m, d| d.map(|d| m.max(d)))
+    }
+    /// Farthest of the middle, ring and little fingertips from the palm (m): small with the
+    /// index still out = a fist closed from a pinch.
+    pub fn curl3(&self) -> Option<f32> {
+        let palm = self.palm_position()?;
+        [self.middle_tip, self.ring_tip, self.little_tip]
+            .into_iter()
+            .map(|t| t.map(|t| dist(t, palm)))
+            .try_fold(0f32, |m, d| d.map(|d| m.max(d)))
     }
     /// How far the index tip reaches past the mean of the other three (m): large = pointing.
     pub fn index_lead(&self) -> Option<f32> {
@@ -633,6 +645,7 @@ struct HandState {
     pinch: PoseLatch,
     palm_up: PoseLatch,
     grab: bool,
+    held_fist: bool,
     poking: bool,
     pointing: bool,
     held: Option<Held>,
@@ -653,6 +666,7 @@ impl HandState {
             pinch: PoseLatch::Unknown(crate::hand::MissingReason::NotTracked),
             palm_up: PoseLatch::Unknown(crate::hand::MissingReason::NotTracked),
             grab: false,
+            held_fist: false,
             poking: false,
             pointing: false,
             held: None,
@@ -667,7 +681,7 @@ impl HandState {
     fn suppressor(&self) -> Option<Suppressor> {
         if self.poking {
             Some(Suppressor::Poke)
-        } else if self.grab {
+        } else if self.grab || (self.held_fist && matches!(self.clutch, ClutchState::Held { .. })) {
             Some(Suppressor::Grab)
         } else {
             None
@@ -976,6 +990,13 @@ impl MotionEngine {
                     c <= st.grab_curl_m + GRAB_HYSTERESIS_M
                 } else {
                     c <= st.grab_curl_m
+                };
+            }
+            if let Some(c) = point.curl3() {
+                h.held_fist = if h.held_fist {
+                    c <= st.grab_held_curl_m + GRAB_HYSTERESIS_M
+                } else {
+                    c <= st.grab_held_curl_m
                 };
             }
             if let Some(l) = point.index_lead() {

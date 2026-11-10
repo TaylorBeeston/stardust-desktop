@@ -165,6 +165,7 @@ pub mod ids {
     pub const FLICK_COOLDOWN_MS: &str = "motion.flick.cooldown_ms";
     pub const ROLL_START_DEG: &str = "motion.roll.start_deg";
     pub const GRAB_CURL_M: &str = "motion.grab.curl_m";
+    pub const GRAB_HELD_CURL_M: &str = "motion.grab.held_curl_m";
     pub const SWIPE_MIN_DISTANCE_M: &str = "motion.swipe.min_distance_m";
     pub const SWIPE_MIN_SPEED: &str = "motion.swipe.min_speed_mps";
     pub const SWIPE_MAX_DURATION_MS: &str = "motion.swipe.max_duration_ms";
@@ -393,6 +394,17 @@ const MOTION_DEFS: &[Def] = &[
         0.090,
         0.010,
     ),
+    // A fist closed from a held pinch keeps the index out (Taylor's loose fist: index 68–82,
+    // middle/ring/little 41–65 mm; his pinch: middle/ring/little 115–128 mm).
+    mdef(
+        ids::GRAB_HELD_CURL_M,
+        "Grab while pinched: middle, ring, little within",
+        Unit::Metres,
+        0.068,
+        0.030,
+        0.100,
+        0.010,
+    ),
     mdef(
         ids::SWIPE_MIN_DISTANCE_M,
         "Swipe (experiment): distance ≥",
@@ -560,6 +572,7 @@ impl Profile {
             flick_cooldown_ms: v(ids::FLICK_COOLDOWN_MS),
             roll_start_rad: v(ids::ROLL_START_DEG).to_radians(),
             grab_curl_m: v(ids::GRAB_CURL_M),
+            grab_held_curl_m: v(ids::GRAB_HELD_CURL_M),
             swipe_min_distance_m: v(ids::SWIPE_MIN_DISTANCE_M),
             swipe_min_speed_mps: v(ids::SWIPE_MIN_SPEED),
             swipe_max_duration_ms: v(ids::SWIPE_MAX_DURATION_MS),

@@ -578,6 +578,42 @@ fn tracking_loss_counts_as_release_without_a_flick_and_needs_a_fresh_release() {
 }
 
 #[test]
+fn a_fist_closed_from_a_held_pinch_suppresses_even_with_the_index_out() {
+    // M10b (Taylor's headset try): closing a held pinch into a fist keeps the thumb on the
+    // index, so the pinch stays latched and the index tip stays ~75 mm out (the all-four grab
+    // gate never fires). Middle, ring and little curling in is the fist.
+    let mut r = Rig::new();
+    clutch(&mut r, PALM);
+    r.path(RIGHT, 300.0, |t| Hand::pinched(at(0.05 * t, 0.0, 0.0)));
+    r.take();
+    let loose_fist = Hand {
+        pointing: true, // middle, ring, little pulled halfway to the palm (~37 mm)
+        ..Hand::pinched(at(0.05, 0.0, 0.0))
+    };
+    r.hold(RIGHT, loose_fist, 100.0);
+    let ev = r.take();
+    assert_eq!(
+        continuous(&ev, MotionKind::PinchDrag).last().unwrap().phase,
+        ContinuousPhase::Cancelled(MotionCancel::Suppressed(Suppressor::Grab))
+    );
+    assert_eq!(
+        r.motion.clutch(track(RIGHT)),
+        Some(ClutchState::Suppressed(Suppressor::Grab))
+    );
+    // the same curled outer fingers with no pinch held are not a grab (pointing stays free)
+    let mut r = Rig::new();
+    r.hold(
+        RIGHT,
+        Hand {
+            pointing: true,
+            ..Hand::relaxed(PALM)
+        },
+        300.0,
+    );
+    assert_eq!(r.motion.clutch(track(RIGHT)), Some(ClutchState::Armed));
+}
+
+#[test]
 fn grab_and_poke_suppress_until_the_pinch_is_released() {
     // grab: the fist cancels a live drag
     let mut r = Rig::new();
