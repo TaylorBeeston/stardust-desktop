@@ -4,6 +4,111 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 8 (2026-11-09 night): time-dependent gesture primitives, headset-free
+
+Brief: Roadie's `gesture-m8.md`, re-aimed by its 9:06 PM update after Lens's research.
+- **Defaults:** pinch-anchored primitives (flick, drag, roll dial) with clutch semantics.
+- **Experiments only:** the swipe and the palm-up + circling-index dial.
+- **No vocabulary was chosen.**
+
+Taylor was out of VR. The live `stardust-0` session was not touched: every drive used a private server.
+
+### What changed (Measured unless marked)
+1. **Two M7 proposals adopted as defaults, each in its own commit** (revert either to reopen it):
+   - `b197157`: a nudge holds until Re-fit, behind one constant, `NUDGE_HOLDS_UNTIL_REFIT` (`false` = new takes always win).
+   - `1b48cc5`: check takes stay visible, with no verdict and no discard. The alternative isn't built.
+2. **Data shape first** (`6105632`, `docs/gesture-lab/MOTION.md`):
+   - a `Trajectory` ring per hand (128 points, 1 s, continuous by construction);
+   - `MotionEvent::Discrete` and `MotionEvent::Continuous` (Began, Updated, Ended(Released or TrackingLost), Cancelled(why)), carrying a translation or a signed, unwrapped angle;
+   - `TwoHandRelation`, `ClutchState`, `MotionSettings`, and typed `Experiments`.
+3. **`motion.*` thresholds in the hot-reloaded profile** (`7f474cf`): 15 parameters with units, ranges and dial scaling.
+   - A value is stored, and hashed, only away from its default. So every existing profile keeps its `definition_hash`.
+   - Golden tests pin the starter (`741a8fb2a9be0b78`) and a tuned profile (`665c69f451037c8e`).
+   - Taylor's 2 stored revisions and 23 takes still rebuild to their hashes and replay to exactly their live logs (env-gated real-data test).
+   - The add-on's reader needed no change.
+4. **The primitives** (`deb6b15`, `hand_gestures::motion::MotionEngine`): it runs beside the pose `Engine` on the same inputs plus its latches. `ENGINE_VERSION` and the engine are untouched.
+   - **Defaults:**
+     - **pinch drag:** translation after 1 cm;
+     - **pinch flick:** palm velocity over 80 ms at an *observed* release, in-plane only;
+     - **pinch roll:** twist about the fingertip axis, unwrapped and signed, after 15°.
+   - **Clutch:**
+     - tracking loss ends a gesture as a release (`TrackingLost`, never a flick);
+     - a grab (fist) or a poke (the app calls `set_poking`) cancels with `Suppressed`, until the pinch is released;
+     - a hand that appears already pinched must release first;
+     - a recenter, source change or profile swap cancels.
+   - **Experiments, off by default:**
+     - **swipe:** no clutch, palm-leading or pinch;
+     - **two-hand anchored circle:** begins after 90° within 1.5 s.
+5. **Measurement on real takes** (`cf973f8`, env-gated, copy only): see below.
+6. **Verify skill:** `verify-gesture-core/features/motion-primitives.md` (`989d222`).
+
+### False fires on Taylor's real takes (Measured)
+
+**Data:**
+- a copy of the 2026-11-09 headset session: 23 takes, **2.66 min**, right hand only, about 34 Hz;
+- 7 observed pinches (0.56 min of pinch takes);
+- each take replayed with the profile it was recorded under.
+
+None of these takes was meant to contain a flick, roll, swipe or circle, so every such event is a false fire. For a zero, the 95 % upper bound is 3 / 2.66 min = **1.13 per minute**.
+
+| Primitive | False fires | Margin (Measured) |
+|---|---|---|
+| **Pinch flick** (default) | **0** (≤ 1.13/min) | Palm speed at the 7 releases: p50 0.12, p90 0.35, max 0.36 m/s, against a 0.70 m/s threshold (about 2×). |
+| **Pinch roll** (default) | **3 of 7 pinches** (1.13/min) | Peak twist per pinch: p50 4°, p90 47°, max 68°, against a 15° start. In 3 of the 7, his wrist turned slowly by 16°, 47° and 68° over about 0.5–1.5 s while holding. |
+| Pinch drag (default) | began on 7 of 7 pinches | The pinch point moved more than 1 cm in every pinch. That is expected (a pinch plus movement is a drag) and becomes false only if a binding treats a pinch-click as a drag. |
+| Swipe, no clutch (experiment) | 1 (0.38/min) | |
+| Swipe, palm-leading 0.5 (experiment) | 0 (≤ 1.13/min) | |
+| Swipe, pinch clutch (experiment) | 0 (≤ 1.13/min) | |
+| Two-hand anchored circle (experiment) | 0, which **says nothing**: the data has no second hand | |
+| Single-hand circle around a virtual anchor (the take's mean palm, axis up) | 0 with the point gate; 4 (1.51/min) ungated | |
+
+**Gates:**
+- **Pinch:** latched 25.1 s.
+- **Point** (index leads by 25 mm or more): latched 18.5 s of 159.5 s (12 %).
+- **Grab** (fist): 0 s, so grab suppression is untested on real hands.
+
+**Inferred:**
+- The flick threshold has room on his hands.
+- **The roll dial false-fires on ordinary pinches.** A start angle alone won't separate a deliberate turn from the slow wrist drift of a held pinch. It needs a different trigger (a turn rate, an explicit dial affordance, or a hold-still before turning). That is a question for Lens, not a threshold to fit to 7 pinches.
+- Pointing is common in ordinary motion, so a point gate alone is weak.
+
+### Verification
+**Code:**
+- **Workspace tests:** 241 pass, 0 fail, 1 ignored (M7 had 219). New: 16 synthetic motion tests, 2 profile-hash tests, and 2 env-gated real-data tests. One check is folded into an existing lab test.
+- **Lint:** clippy, rustdoc `-D warnings` and rustfmt are clean for hand-gestures, gesture-lab and stardust-gestures.
+- **`core-verify.sh`:** rc 0, with live invariance unchanged (`.verify-evidence/gesture-core/20261109-212309-2575160`).
+
+**Drives** (Measured): real private renderer, simulated hand, one at a time, at host load 5–26.
+- **Build:** HEAD `989d222`, verify binary sha256 `8bbfe7e7…`, rebuilt for these runs.
+- **Result: 15 of 15 runs pass, 155 checks, 0 fail, 0 RETRY.** Every run's live snapshot is unchanged.
+
+| Drive | Checks | Drive | Checks |
+|---|---|---|---|
+| every control | 12/12 | gravity | 10/10 |
+| guided flow | 17/17 | robustness | 7/7 |
+| playground | 9/9 | examples | 8/8 |
+| calibration journey (incl. add-on hot reload) | 26/26 | hand path | 13/13 |
+| ghost | 11/11 | open hand | 8/8 |
+| palm-up | 8/8 | take management | 9/9 |
+| time ranges | 9/9 | observe-only A/B, branch / control | 5/5, 3/3 |
+
+The lab code changed only in `session.rs` (the pin constant), `validate.rs` (the union of value keys) and the profile it reads. These drives are regression proof that nothing broke. They don't prove the motion primitives, which no drive exercises yet.
+
+### Limits (not claimed)
+- **No real recall:** no real flick, roll, swipe or circle has been recorded, so recall is unmeasured.
+- **Small dataset:** 2.66 min of calibration takes in front of the lab, not everyday use.
+- **No renderer:** nothing in the lab draws or binds these primitives yet. The flatscreen visualization was optional and was not built.
+- **Hash trade-off:** changing a motion *default* changes no hash. `MOTION_ALGORITHM_VERSION` travels on every motion event instead.
+- **Direction frame:** "right" and "up" are +X and +Y of the sample space (`ViewBasis::default`). Taylor's samples use a stage-reference up (+Y), with the palm at z ≈ −0.37, so +X reads as right (Inferred, not checked in the headset).
+
+### Open questions for Lens
+1. **Roll dial trigger:** what separates a deliberate roll from the drift of a held pinch? (Literature on knob or twist widgets: turn rate, dwell, an affordance-first mode.)
+2. **Flick:** what release speed and direction tolerance do shipped systems use? Should a flick need a short pinch (a grab-and-throw), or may it end a long drag?
+3. **Drag vs click:** what dead zone or time gate do platforms use so a pinch-click doesn't drag?
+4. **Grab and poke:** how do platforms define grab (fist, or grab strength)? Does poke beat pinch, or the other way round, when both happen?
+5. **Two-hand anchoring:** is there any shipped two-hand dial or anchor worth keeping? If so, what two-hand data should Taylor record (both hands, in front of the lab)?
+6. **Tracking loss as release:** do platforms commit the drop where the hand was last seen, or snap it back?
+
 ## Milestone 7 (2026-11-09 afternoon): a flow Taylor understands, a demo hand, a playground
 
 Brief: `scratch/gesture-foundation-handoff/MILESTONE7-FLOW-AND-PLAYGROUND-BRIEF.md`.
