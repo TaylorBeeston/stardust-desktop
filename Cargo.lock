@@ -1444,6 +1444,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hand-ray"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "mint",
+ "serde",
+ "serde_json",
+ "stardust-desktop-hand-gestures",
+ "stardust-gestures",
+ "stardust-xr-asteroids",
+ "stardust-xr-fusion",
+ "stardust-xr-molecules",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

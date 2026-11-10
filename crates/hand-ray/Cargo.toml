@@ -1,0 +1,27 @@
+[package]
+name = "hand-ray"
+version = "0.1.0"
+edition = "2024"
+description = "Distance pinch for Stardust XR: a per-hand ray input method; the pinch clutch commits, the target locks at pinch-down, near reach wins"
+license = "MIT"
+publish = false
+
+[lib]
+name = "hand_ray"
+
+[dependencies]
+glam = { version = "0.33.7", features = ["mint"] }
+mint = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.22.0", default-features = false, features = ["rt", "macros", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+stardust-desktop-hand-gestures = { path = "../hand-gestures" }
+stardust-gestures = { path = "../stardust-gestures" }
+stardust-xr-fusion = "0.53.0-rc.1"
+stardust-xr-molecules = "0.53.0-rc.1"
+
+[dependencies.stardust-xr-asteroids]
+version = "0.53.0-rc.1"
+git = "https://github.com/StardustXR/asteroids.git"

@@ -1,0 +1,342 @@
+//! Per-hand ray state: who gets the ray, when a target locks, and how a lock ends.
+//!
+//! Inputs per frame come from the client: whether the hand is tracked, the M8 clutch
+//! (`held` = `ClutchState::Held`, so a hand that appears pinched must release first and a
+//! fist suppresses), whether any compact handler is within near reach, the smoothed ray and
+//! the beam's ranked hits. Rules:
+//!
+//! * **Near reach wins.** While any compact handler is within near reach of the pinch point
+//!   the ray is hidden and sends nothing, and a pinch that starts there never locks
+//!   ([`IgnoreReason::NearReach`]) until it is released.
+//! * **The target locks at pinch-down**, chosen from the ray as it was `lookback_ms`
+//!   *before* the press (the fingers closing swing the ray). While locked only that target
+//!   gets the ray, with `select`/`grab` pressed, even if the ray drifts off it or the hand
+//!   comes near something else.
+//! * **A lock ends** on release, on tracking loss (loss counts as release: one last
+//!   unpressed frame at the last ray, never a flick), or on a suppression (fist/poke).
+//! * **Hidden** while untracked, while near (and not locked), or with no usable ray.
+
+use crate::ray::Ray;
+use glam::Vec3;
+use std::collections::VecDeque;
+
+/// A handler as the beam sees it (`QueryableId.id` in the client).
+pub type TargetId = u64;
+
+/// One beam-query result.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub target: TargetId,
+    /// Ray march: how far inside the field the ray got (< 0 = it intersected).
+    pub min_distance: f32,
+    /// Distance along the ray to that deepest point.
+    pub deepest: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    /// How long before the press the locking ray is taken from.
+    pub lookback_ms: f64,
+    /// Hits deeper than this are this app's own hand-source field (a 25 m sphere around the
+    /// user): ignored. Heuristic: no other app is known to use a field this large.
+    pub own_field_depth_m: f32,
+    /// Hits deeper than this are catch-all fields (e.g. the cylinder bead's 6 m sphere): they
+    /// still get the ray, but rank after every compact target.
+    pub catch_all_depth_m: f32,
+    /// Beam length.
+    pub max_length_m: f32,
+    /// Pinch point to a compact field closer than this = near reach.
+    pub near_m: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            lookback_ms: 60.0,
+            own_field_depth_m: 15.0,
+            catch_all_depth_m: 1.0,
+            max_length_m: 8.0,
+            near_m: 0.15,
+        }
+    }
+}
+
+/// Real hits only, compact targets first (nearest-to-centre like the server's mouse beam:
+/// `hypot(deepest, 5·|min|)`), catch-alls after, ties by id (deterministic).
+pub fn rank_hits(hits: impl IntoIterator<Item = Hit>, s: &Settings) -> Vec<Hit> {
+    let mut v: Vec<Hit> = hits
+        .into_iter()
+        .filter(|h| {
+            h.min_distance <= 0.0
+                && h.min_distance > -s.own_field_depth_m
+                && h.deepest <= s.max_length_m
+                && h.deepest.is_finite()
+        })
+        .collect();
+    let key = |h: &Hit| {
+        (
+            h.min_distance < -s.catch_all_depth_m,
+            h.deepest.hypot(5.0 * h.min_distance.abs()),
+        )
+    };
+    v.sort_by(|a, b| {
+        let (ca, sa) = key(a);
+        let (cb, sb) = key(b);
+        ca.cmp(&cb)
+            .then(sa.total_cmp(&sb))
+            .then(a.target.cmp(&b.target))
+    });
+    v
+}
+
+/// Whether a near-reach sample counts: a compact field within `near_m` (a field the pinch
+/// point is deep inside is a catch-all or this app's own, not "something in reach").
+pub fn is_near(distance: f32, s: &Settings) -> bool {
+    distance < s.near_m && distance > -s.catch_all_depth_m
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameIn {
+    pub at_ms: f64,
+    pub tracked: bool,
+    /// The M8 clutch is `Held`.
+    pub held: bool,
+    /// The M8 clutch is `Suppressed` (fist or poke).
+    pub suppressed: bool,
+    pub near: bool,
+    pub ray: Option<Ray>,
+    /// From [`rank_hits`], for the current ray.
+    pub ranked: Vec<Hit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    Idle,
+    Locked {
+        target: TargetId,
+        since_ms: f64,
+        distance: f32,
+    },
+    /// Pinched while in near reach: the ray stays out until release.
+    NearOwned,
+    /// Pinched with nothing under the (look-back) ray: no lock until release.
+    EmptyPinch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IgnoreReason {
+    NearReach,
+    NoTarget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseReason {
+    Released,
+    TrackingLost,
+    Suppressed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Locked {
+        target: TargetId,
+        at_ms: f64,
+        distance: f32,
+    },
+    Released {
+        target: TargetId,
+        reason: ReleaseReason,
+        held_ms: f64,
+    },
+    PressIgnored {
+        reason: IgnoreReason,
+    },
+    Visibility {
+        visible: bool,
+        why: &'static str,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Out {
+    /// Draw the ray and marker.
+    pub visible: bool,
+    /// The ray to publish (also on the final unpressed frame after a loss).
+    pub ray: Option<Ray>,
+    /// Who gets the Pointer this frame, in order.
+    pub send_to: Vec<TargetId>,
+    /// `select` and `grab` pressed.
+    pub pressed: bool,
+    pub locked: Option<TargetId>,
+    pub hit_point: Option<Vec3>,
+    pub events: Vec<Event>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RayController {
+    pub settings: Settings,
+    phase: Phase,
+    prev_held: bool,
+    last_ray: Option<Ray>,
+    /// (at, top hit) per frame, newest last; trimmed to a second.
+    history: VecDeque<(f64, Option<Hit>)>,
+    visible: Option<(bool, &'static str)>,
+}
+
+impl RayController {
+    pub fn new(settings: Settings) -> Self {
+        RayController {
+            settings,
+            phase: Phase::Idle,
+            prev_held: false,
+            last_ray: None,
+            history: VecDeque::new(),
+            visible: None,
+        }
+    }
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// The top hit as it was `lookback_ms` before `at`: the newest entry at or before that
+    /// time, else the oldest one there is.
+    fn aimed(&self, at: f64) -> Option<Hit> {
+        let cut = at - self.settings.lookback_ms;
+        self.history
+            .iter()
+            .rev()
+            .find(|(t, _)| *t <= cut)
+            .or(self.history.front())
+            .and_then(|(_, h)| *h)
+    }
+
+    pub fn step(&mut self, f: FrameIn) -> Out {
+        let mut out = Out::default();
+        let press = f.held && !self.prev_held;
+        if f.ray.is_some() {
+            self.last_ray = f.ray;
+        }
+        if !f.tracked {
+            self.history.clear();
+        }
+        match self.phase {
+            Phase::Locked {
+                target,
+                since_ms,
+                distance,
+            } => {
+                let end = if !f.tracked {
+                    Some(ReleaseReason::TrackingLost)
+                } else if f.suppressed {
+                    Some(ReleaseReason::Suppressed)
+                } else if !f.held {
+                    Some(ReleaseReason::Released)
+                } else {
+                    None
+                };
+                match end {
+                    Some(reason) => {
+                        out.events.push(Event::Released {
+                            target,
+                            reason,
+                            held_ms: f.at_ms - since_ms,
+                        });
+                        // one last unpressed frame to the target at the last known ray
+                        out.ray = self.last_ray;
+                        out.send_to = vec![target];
+                        out.pressed = false;
+                        out.visible = f.tracked && f.ray.is_some() && !f.near;
+                        self.phase = Phase::Idle;
+                    }
+                    None => {
+                        out.ray = self.last_ray;
+                        out.send_to = vec![target];
+                        out.pressed = true;
+                        out.locked = Some(target);
+                        out.visible = f.ray.is_some();
+                        out.hit_point = self.last_ray.map(|r| r.at(distance));
+                    }
+                }
+            }
+            Phase::NearOwned | Phase::EmptyPinch if f.held && f.tracked => {
+                out.visible = matches!(self.phase, Phase::EmptyPinch) && f.ray.is_some() && !f.near;
+                out.ray = f.ray;
+            }
+            _ => {
+                self.phase = Phase::Idle;
+                if f.tracked && press {
+                    if f.near {
+                        out.events.push(Event::PressIgnored {
+                            reason: IgnoreReason::NearReach,
+                        });
+                        self.phase = Phase::NearOwned;
+                    } else if let Some(h) = self.aimed(f.at_ms) {
+                        out.events.push(Event::Locked {
+                            target: h.target,
+                            at_ms: f.at_ms,
+                            distance: h.deepest,
+                        });
+                        self.phase = Phase::Locked {
+                            target: h.target,
+                            since_ms: f.at_ms,
+                            distance: h.deepest,
+                        };
+                        out.ray = f.ray;
+                        out.send_to = vec![h.target];
+                        out.pressed = true;
+                        out.locked = Some(h.target);
+                        out.visible = f.ray.is_some();
+                        out.hit_point = f.ray.map(|r| r.at(h.deepest));
+                    } else {
+                        out.events.push(Event::PressIgnored {
+                            reason: IgnoreReason::NoTarget,
+                        });
+                        self.phase = Phase::EmptyPinch;
+                        out.ray = f.ray;
+                        out.visible = f.ray.is_some();
+                    }
+                } else if f.tracked
+                    && !f.near
+                    && !f.held
+                    && let Some(r) = f.ray
+                {
+                    out.ray = Some(r);
+                    out.visible = true;
+                    out.send_to = f.ranked.iter().map(|h| h.target).collect();
+                    out.hit_point = f.ranked.first().map(|h| r.at(h.deepest));
+                }
+            }
+        }
+        // history of what the ray was on (only while tracked)
+        if f.tracked {
+            self.history.push_back((f.at_ms, f.ranked.first().copied()));
+            while self
+                .history
+                .front()
+                .is_some_and(|(t, _)| f.at_ms - *t > 1000.0)
+            {
+                self.history.pop_front();
+            }
+        }
+        self.prev_held = f.held && f.tracked;
+        let why = if !f.tracked {
+            "untracked"
+        } else if out.visible {
+            "shown"
+        } else if f.near {
+            "near"
+        } else if f.ray.is_none() {
+            "no-ray"
+        } else {
+            "pinched-near"
+        };
+        if self.visible.map(|v| v.0) != Some(out.visible) {
+            self.visible = Some((out.visible, why));
+            out.events.push(Event::Visibility {
+                visible: out.visible,
+                why,
+            });
+        }
+        out
+    }
+}
