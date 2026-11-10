@@ -79,8 +79,8 @@ Drives and power users keep it, and nobody has to see it.
 
 The stage becomes a small physics space, and it uses the **active (saved) profile**, so you play with what you just tuned:
 - **Pinch:** grab a block (within 4.5 cm of the thumb–index midpoint), carry or throw it, and let go. A block that lands in the amber ring scores a toss.
-- **Palm up:** a light appears above your palm while palm-up holds. A progress arc fills toward 2 s.
-- **Open hand (palm not up):** sends a push wave from your palm. Blocks it knocks off the stage count as pushed. A palm-up hold spreads the fingers too: Taylor's palm-up takes reach 128 mm of spread, so a wave while the palm is up would be a false push (Inferred).
+- **Palm up:** a light appears 5.5 cm above your palm while palm-up holds. A progress ring fills toward 2 s. The hold is timed on wall time, so slow frames don't shorten it.
+- **Open hand (palm not up):** sends a push wave from your palm, up to 0.3 s after the opening. It is dropped if palm-up engages in that time, because fingers spread before the palm-up latch does. Blocks it knocks off the stage count as pushed. A palm-up hold spreads the fingers too: Taylor's palm-up takes reach 128 mm of spread, so a wave while the palm is up would be a false push (Inferred).
 
 How it's built and what it shows:
 - 120 Hz fixed steps, gravity, a floor only on the stage disc, and position-only block separation. Blocks respawn at home 0.9 s after leaving the stage or scoring.
@@ -110,7 +110,7 @@ How it's built and what it shows:
 | 2 | `20261109-134517-886166` | Teach clean. The Try card needed a live verdict. All text renders white (the finding above). After a failed Save, "Save again" could only fail again. | Try: "caught N <gesture>" with a 0.8 s amber flash ring; every fix returns to Teach |
 | 3 | `20261109-141019-1023824` (hero), `20261109-141559-1048266` | The demo ghost sat on top of the live hand; the hero drive assumed a tighten fix | demo moved 7.5 cm left, opacity 1.7 → 1.35; drive presses whichever fix Save offers |
 | 4 | `20261109-142424-1082387`, `…142616…`, `…142814…` (playground) | The push wave fired during the palm-up hold. Block tops were dark slab sides. The palm-up row went blank mid-hold (text re-meshes on every 0.1 s change). The light hid the panel edge. | push gated on palm not up; lighter block shading; hold text in 0.5 s steps; the light 5.5 cm above the palm |
-| 5 (final) | see STATUS.md, Milestone 7 | | |
+| 5 (final) | hero `20261109-150436-1300245` (eye point), `…150736-1315955` (close-up), playground `…151057…`, `…151532…` | Final playground run, sim at about 7 fps: a 2.6 s hold counted as 1.78 s (dt clamp), and turning the palm up sent a push (fingers spread before the palm-up latch). The palm-up row was blank again mid-hold. In Save, "Save again" after a refusal that retired its checks only refuses again, harmlessly (left as is). | hold timer on wall time; an opening's push waits up to 0.3 s and is dropped if palm-up engages; fixed row label (the ring shows progress) |
 
 The sections below are the milestone-6 design. They still hold, except that the rail now has five steps and the step table is the one above.
 

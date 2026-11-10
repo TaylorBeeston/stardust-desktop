@@ -63,12 +63,79 @@ Brief: `scratch/gesture-foundation-handoff/MILESTONE7-FLOW-AND-PLAYGROUND-BRIEF.
    - a drive's in-pipe failures now fail the drive (before, they were lost in a subshell; the Python checks were the real guard).
 
 ### Verification
-<!--M7-VERIFY-->
+**Drives on the build at `a44b53d` (the playground commit).**
+- Each drive ran one at a time, through the simulated hand or the pointer, at host load 30–41 on 32 cores from unrelated jobs (Measured).
+- **0 RETRY lines in all 13 drives.**
+- Commits after it (`491a79f` drive scripts, `0add6c6` docs, `99c2e1f` two lint-only changes) don't change the lab's behaviour. The final renders and the A/B ran on `99c2e1f`.
+
+| Drive | Result |
+|---|---|
+| **every control** (sim hand only) | **12/12** checks (rerun clean on `b4d54a0`, below): all 48 buttons poked once each, all 6 dials turned, all three Save fixes used, Close lab last (the lab exited by itself). The drive's rc was 1 only because its teardown saw the **live** session change: see "Live session crash" below. |
+| **guided flow** (new) | **17/17** |
+| **playground** (new) | **9/9** |
+| journey | 26/26 |
+| ghost | 11/11 (shoots from Try, past the demo ghost) |
+| palm-up | 8/8 |
+| time ranges | 9/9 |
+| gravity | 10/10 |
+| robustness | 7/7 |
+| examples | 8/8 |
+| hand path | 13/13 |
+| open hand | 8/8 |
+| take management | 9/9 |
+
+**Final runs on the HEAD build `b4d54a0`** (verify binary sha256 `801ebe0d…`; Measured; host load 34–49):
+
+| Run | Result |
+|---|---|
+| observe-only A/B (on `99c2e1f`) | branch 5/5, control 3/3 |
+| stress (on `99c2e1f`) | 10/10 cycles, private server died 0 times |
+| hero renders, eye point and close-up (on `99c2e1f`) | both rc 0, 0 RETRY |
+| **guided flow** | **17/17**, 0 RETRY (`…164924-1674916`) |
+| **every control** | **12/12**, 0 RETRY, rc 0 (`…165143-1691274`) |
+| **playground**, close-up camera | **9/9**, 0 RETRY, scene build p50 0.157 ms (`…165808-1745651`); also 9/9 twice on `00e11de` |
+
+Every run's own before/after live snapshot compares unchanged.
+
+**Earlier failed attempts, kept for the record (Measured):**
+- **Playground on `99c2e1f` (15:10): 7/9.** The light hold and "all done" failed. At about 7 fps the hold counted frame time clamped for physics, so 2 s of wall time never added up. Fixed in `00e11de` (hold on wall time; the push waits for palm-up) and `b4d54a0` (the palm-up row keeps its label mid-hold).
+- **Guided flow and every control (15:17–15:27): the third Save failed in both** ("2 of 2 pinches weren't recognised"; every control then lacked `Save: play`). The candidate band was fine (enter 19.7 mm against pinches at 9.1 mm). The sim hand's samples in those check takes came **115–162 ms apart at the median, with 2–14 gaps over the engine's 150 ms `max_gap_ms`**; the passing run had 36 ms and none. The recorded pinches therefore read as tracking breaks. The same build passed both drives at 16:49–16:58.
+- **Starved host, not a lab bug (Inferred):** the live session had just been restarted (15:14:03), and the starved frame rate matches that. A real headset runs at 72–90 Hz, so this needs no change to the lab.
+
+**Code checks (on `99c2e1f`):**
+- **Workspace tests:** 219 pass, 0 fail, 1 ignored (192+ required). gesture-lab has 60 (bin 20, lib 5, lab 32, real-data 3 env-gated; they skip without the env var).
+- **clippy:** gesture-lab, hand-gestures and stardust-gestures, all targets: 0 warnings. Other crates have pre-existing warnings that aren't ours.
+- **rustdoc** `-D warnings` for those three: clean.
+- **`core-verify.sh`:** rc 0.
+- **Real data:** `GESTURE_LAB_REAL_DATA=<copy> cargo test --test real_data` passes. It prints the three refusals quoted above.
+
+**Frame cost** (Measured, real renderer, a sim hand moving, 600-frame samples, host load ≈ 37):
+
+| Step | Scene build p50 | p99 (wall) | Whole process CPU / frame |
+|---|---|---|---|
+| Play (physics + blocks + light) | 0.15 ms | 0.41–1.21 ms | 0.60 ms |
+| Try (draft engine + live gate) | 0.16 ms | 0.77 ms | 0.87 ms |
+| Teach | 0.16–0.17 ms | 0.73–1.45 ms | 0.88 ms |
+| Save | 0.16 ms | 0.42 ms | 1.01 ms |
+
+- The lab's own work, the scene build (layout, views, hands, ghost, demo and playground), is **0.15–0.17 ms at the median**, well under 1 ms. The recognizer adds 0.02–0.03 ms.
+- The wall-time p99 goes over 1 ms only with preemption on this loaded host (Inferred).
+- Whole-process CPU per frame includes asteroids diffing, IPC and tokio, and was 0.6–1.0 ms on a CPU shared with the software renderer. Only the scene build is claimed to be under 1 ms.
+
+**Live session crash (Measured; cause unknown; not touched):**
+- **What:** at **14:35:36** the live `stardust-session.service` (the installed `stardust-xr-server`, WiVRn streaming at the time) aborted: SIGABRT, core dumped, `Result=core-dump`, and its clients exited with it.
+- **When:** after 2 h 29 min up, during my every-control drive (14:32–14:39).
+- **Not from these runs:** the drive only talks to its own private server on a private display, socket and data dir, and nothing here signals or connects to the live instance. The harness's before/after snapshot flagged it.
+- **Cause:** the crashing thread aborts inside the server binary (no symbols). The journal around it shows no message, and it doesn't match the private server's cpal/ALSA allocation failure from M6, which printed `memory allocation of … failed`. Host load was 30–41 then.
+- **State left:** per the rules I didn't restart it. The other twelve drives ran after it and compare unchanged against that already-failed state. **It was restarted at 15:14:03, not by me** (`systemctl --user show`: active since 15:14:03; Measured). Nothing here touched it after that.
+
 
 ### Findings (details in DESIGN.md, Milestone 7)
 - **White text:** text renders white in the flatscreen captures whatever its colour (Measured; true at M6 too). The design never relies on text colour alone. Headset check: HEADSET-SESSION §1.
 - **Missed pokes under load (Measured, load ≈ 40):** at a 200 ms hold the sim poke could press nothing. Now it holds 500 ms, with one logged RETRY. Real hands are not affected (Inferred).
 - **Starter open-hand band:** with enter 80 mm and exit 70 mm, it keeps the sim's relaxed (75 mm) hand latched after one opening (Measured). On Taylor's hands the starter latch should be on nearly always (Inferred from the spreads above): one push as his hand enters the stage, then none. Part of the open-hand decision.
+- **A starved sim hand drops recorded pinches:** below about 8 fps the samples come more than 150 ms apart, and the engine treats the gaps as tracking breaks (Measured, see the failed attempts above). The drives can fail for this reason alone; the evidence to check is the take sample spacing.
+- **The score label can be blank in a capture:** it's missing in `hero-playground-light.png` and back as `score 82` in the next frame (Measured). Cause: it's keyed by value, so each change re-meshes it, like the palm-up row did (Inferred). It's cosmetic; I left it as is.
 - **Palm-up spreads the fingers too,** so the playground's push is gated on palm not up. Otherwise every light would also push (Measured with the sim; his palm-up takes reach 127.8 mm).
 
 ### Decisions for Taylor (new; M4 and M6 decisions are untouched)
