@@ -16,6 +16,7 @@
 //!   unpressed frame at the last ray, never a flick), or on a suppression (fist/poke).
 //! * **Hidden** while untracked, while near (and not locked), or with no usable ray.
 
+use crate::intent::{Gesture, IntentSettings, PinchIntent, Tap};
 use crate::ray::Ray;
 use glam::{Quat, Vec3};
 use std::collections::VecDeque;
@@ -53,6 +54,12 @@ pub struct Settings {
     /// After a lock the target first gets the ray unpressed for this long (it heard no
     /// hover), so the press arrives as an edge it can act on.
     pub prime_ms: f64,
+    /// Click / scroll / drag / right-click thresholds (M11).
+    pub intent: IntentSettings,
+    /// Ray-hit travel on the panel per wheel notch of scroll.
+    pub notch_m: f32,
+    /// How long a click (or right-click) holds its button after the release.
+    pub tap_ms: f64,
     /// Pinch point to a compact field closer than this = near reach.
     pub near_m: f32,
 }
@@ -66,6 +73,9 @@ impl Default for Settings {
             catch_all_depth_m: 1.0,
             max_length_m: 8.0,
             prime_ms: 60.0,
+            intent: IntentSettings::default(),
+            notch_m: 0.02,
+            tap_ms: 50.0,
             near_m: 0.15,
         }
     }
@@ -132,6 +142,8 @@ pub struct FrameIn {
     pub ray: Option<Ray>,
     /// From [`rank_hits`], for the current ray.
     pub ranked: Vec<Hit>,
+    /// The hand base (index metacarpal joint): what the pinch intent measures movement on.
+    pub base: Option<Vec3>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,6 +171,14 @@ pub enum Phase {
     EmptyPinch,
     /// Pinched while the intent gate was not armed: nothing until release.
     Disarmed,
+    /// After a released lock that was a click / right-click: the button is held for `tap_ms`
+    /// at the lock's last ray, then released.
+    Tapping {
+        target: TargetId,
+        tap: Tap,
+        since_ms: f64,
+        ray: Option<Ray>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +220,17 @@ pub enum Event {
         visible: bool,
         why: &'static str,
     },
+    /// A lock's pinch became a scroll or a drag, this long after the latch.
+    Gesture {
+        target: TargetId,
+        gesture: Gesture,
+        after_ms: f64,
+    },
+    /// A lock's pinch was a click or a right-click (sent after the release).
+    Tapped {
+        target: TargetId,
+        tap: Tap,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -210,8 +241,16 @@ pub struct Out {
     pub ray: Option<Ray>,
     /// Who gets the Pointer this frame, in order.
     pub send_to: Vec<TargetId>,
-    /// `select` and `grab` pressed.
+    /// `grab` pressed: objects (Grabbables, the bead) follow the pinch itself.
     pub pressed: bool,
+    /// `select` pressed: a panel's left button (click tail or a drag).
+    pub select: bool,
+    /// `context` pressed: a panel's right button (right-click tail).
+    pub context: bool,
+    /// Wheel notches this frame for the panel (`scroll` datamap), natural direction.
+    pub scroll: [f32; 2],
+    /// What the locked pinch is so far (M11).
+    pub gesture: Option<Gesture>,
     pub locked: Option<TargetId>,
     pub hit_point: Option<Vec3>,
     pub events: Vec<Event>,
@@ -228,6 +267,11 @@ pub struct RayController {
     visible: Option<(bool, &'static str)>,
     /// The aim frozen at the pinch onset: (top hit, ray, armed) from just before it.
     frozen: Option<(Option<Hit>, Option<Ray>, bool)>,
+    /// The locked pinch's intent, and the scroll state (last hit on the panel, metres not
+    /// yet sent as notches).
+    intent: Option<PinchIntent>,
+    scroll_last: Option<Vec3>,
+    scroll_acc: (f32, f32),
 }
 
 /// A compact target (not a catch-all field the ray starts inside).
@@ -248,6 +292,9 @@ impl RayController {
             history: VecDeque::new(),
             visible: None,
             frozen: None,
+            intent: None,
+            scroll_last: None,
+            scroll_acc: (0.0, 0.0),
         }
     }
     pub fn phase(&self) -> Phase {
@@ -361,6 +408,22 @@ impl RayController {
                         out.pressed = false;
                         out.visible = f.tracked && f.ray.is_some() && !f.near;
                         self.phase = Phase::Idle;
+                        // a plain release of a pinch that never moved: a click / right-click
+                        let tap = (reason == ReleaseReason::Released)
+                            .then(|| self.intent.as_ref().and_then(|i| i.release(f.at_ms)))
+                            .flatten();
+                        if let Some(tap) = tap {
+                            out.events.push(Event::Tapped { target, tap });
+                            out.select = tap == Tap::Click;
+                            out.context = tap == Tap::RightClick;
+                            self.phase = Phase::Tapping {
+                                target,
+                                tap,
+                                since_ms: f.at_ms,
+                                ray: out.ray,
+                            };
+                        }
+                        self.intent = None;
                     }
                     None => {
                         out.ray = if pinned {
@@ -373,7 +436,60 @@ impl RayController {
                         out.locked = Some(target);
                         out.visible = f.ray.is_some();
                         out.hit_point = distance.and_then(|d| out.ray.map(|r| r.at(d)));
+                        // M11: what the pinch means for a panel
+                        if let (Some(i), Some(b)) = (self.intent.as_mut(), f.base) {
+                            let before = i.gesture();
+                            let g = i.step(f.at_ms, b);
+                            if before == Gesture::Undecided && g != Gesture::Undecided {
+                                out.events.push(Event::Gesture {
+                                    target,
+                                    gesture: g,
+                                    after_ms: i.decided_ms().unwrap_or(0.0),
+                                });
+                            }
+                        }
+                        let g = self.intent.as_ref().map(|i| i.gesture());
+                        out.gesture = g;
+                        out.select = g == Some(Gesture::Drag);
+                        if g == Some(Gesture::Scroll)
+                            && let Some(hit) = out.hit_point
+                            && let Some(ray) = out.ray
+                        {
+                            // natural direction: the content follows the hand, so moving the
+                            // ray up scrolls down (positive) and moving it right scrolls left
+                            if let Some(last) = self.scroll_last {
+                                let d = hit - last;
+                                let right = ray.dir.cross(Vec3::Y).normalize_or_zero();
+                                let up = right.cross(ray.dir).normalize_or_zero();
+                                self.scroll_acc.0 += d.dot(right);
+                                self.scroll_acc.1 += d.dot(up);
+                                let n = self.settings.notch_m;
+                                let nx = (self.scroll_acc.0 / n).trunc();
+                                let ny = (self.scroll_acc.1 / n).trunc();
+                                self.scroll_acc.0 -= nx * n;
+                                self.scroll_acc.1 -= ny * n;
+                                out.scroll = [-nx, ny];
+                            }
+                            self.scroll_last = Some(hit);
+                        }
                     }
+                }
+            }
+            Phase::Tapping {
+                target,
+                tap,
+                since_ms,
+                ray,
+            } => {
+                // hold the button for tap_ms, then one frame released, then idle
+                out.ray = ray;
+                out.send_to = vec![target];
+                out.visible = f.tracked && f.armed && f.ray.is_some() && !f.near;
+                if f.at_ms - since_ms < self.settings.tap_ms {
+                    out.select = tap == Tap::Click;
+                    out.context = tap == Tap::RightClick;
+                } else {
+                    self.phase = Phase::Idle;
                 }
             }
             Phase::NearOwned | Phase::EmptyPinch | Phase::Disarmed if f.held && f.tracked => {
@@ -436,6 +552,10 @@ impl RayController {
                             pinned: from_onset,
                         };
                         self.frozen = None;
+                        self.intent = f
+                            .base
+                            .map(|b| PinchIntent::new(self.settings.intent, f.at_ms, b));
+                        self.scroll_acc = (0.0, 0.0);
                         out.ray = if from_onset {
                             Some(aim)
                         } else {
@@ -452,6 +572,9 @@ impl RayController {
                         out.locked = Some(h.target);
                         out.visible = f.ray.is_some();
                         out.hit_point = distance.and_then(|d| out.ray.map(|r| r.at(d)));
+                        // a scroll measures from where the pinch latched, so the content
+                        // catches up with the hand's movement before the scroll was decided
+                        self.scroll_last = out.hit_point;
                     } else {
                         out.events.push(Event::PressIgnored {
                             reason: IgnoreReason::NoTarget,

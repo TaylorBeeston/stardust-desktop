@@ -46,6 +46,7 @@ impl Rig {
             onset: None,
             ray: tracked.then(ray),
             ranked,
+            base: None,
         })
     }
     fn frames(
@@ -384,6 +385,7 @@ fn a_suppression_ends_the_lock() {
         onset: None,
         ray: Some(ray()),
         ranked: vec![hit(7, 1.5)],
+        base: None,
     });
     assert_eq!(releases(&out.events), vec![(7, ReleaseReason::Suppressed)]);
 }
@@ -442,6 +444,7 @@ fn the_aim_from_before_the_press_is_kept_for_the_whole_drag() {
             onset: None,
             ray: Some(r),
             ranked: vec![hit(7, 1.5)],
+            base: None,
         })
     };
     for _ in 0..27 {
@@ -490,6 +493,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
             onset: None,
             ray: Some(turned(d)),
             ranked: vec![hit(7, 1.5)],
+            base: None,
         });
     }
     t += DT;
@@ -503,6 +507,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
         onset: None,
         ray: Some(turned(40.0)),
         ranked: vec![hit(7, 1.5)],
+        base: None,
     });
     assert!(
         out.ray.unwrap().angle_to(&turned(40.0)).to_degrees() < 0.1,
@@ -526,6 +531,7 @@ fn a_disarmed_hand_draws_nothing_sends_nothing_and_cannot_lock() {
             onset: None,
             ray: Some(ray()),
             ranked: vec![hit(7, 1.5)],
+            base: None,
         })
     };
     for _ in 0..30 {
@@ -707,6 +713,7 @@ fn the_aim_is_frozen_at_the_onset_and_the_lock_is_exactly_that_ray() {
             },
             ray: Some(turned(swing)),
             ranked: vec![hit(7, 1.5)],
+            base: None,
         });
         if (32..65).contains(&i) {
             let r = last.ray.unwrap();
@@ -744,6 +751,7 @@ fn the_aim_is_frozen_at_the_onset_and_the_lock_is_exactly_that_ray() {
         onset: None,
         ray: Some(turned(18.0)),
         ranked: vec![hit(7, 1.5)],
+        base: None,
     });
     let a = out.ray.unwrap().angle_to(&turned(10.0)).to_degrees();
     assert!(
@@ -778,4 +786,128 @@ fn an_armed_ray_is_drawn_into_open_space_and_a_catch_all_target_is_hovered_not_h
     let out = r.frame(true, true, false, vec![bead]);
     assert_eq!(out.locked, Some(24));
     assert!(out.hit_point.is_none());
+}
+
+/// M11: one pinch on a compact panel at 1.5 m. `path(ms since press) -> (base offset, ray
+/// pitch-up degrees)`; returns every frame's output.
+fn pinch_on_panel(hold_ms: f64, path: impl Fn(f64) -> (Vec3, f32)) -> Vec<hand_ray::Out> {
+    let mut c = RayController::new(Settings::default());
+    let base0 = Vec3::new(0.2, -0.2, -0.3);
+    let mut outs = Vec::new();
+    let frame = |c: &mut RayController, t: f64, held: bool, since: Option<f64>| {
+        let (db, pitch) = since.map_or((Vec3::ZERO, 0.0), &path);
+        let r = Ray {
+            origin: ray().origin,
+            dir: Quat::from_rotation_x(pitch.to_radians()) * Vec3::NEG_Z,
+        };
+        c.step(FrameIn {
+            at_ms: t,
+            tracked: true,
+            held,
+            suppressed: false,
+            near: false,
+            armed: true,
+            onset: None,
+            ray: Some(r),
+            ranked: vec![hit(7, 1.5)],
+            base: Some(base0 + db),
+        })
+    };
+    let mut t = 0.0;
+    for _ in 0..20 {
+        t += DT;
+        frame(&mut c, t, false, None);
+    }
+    let start = t;
+    while t - start < hold_ms {
+        t += DT;
+        outs.push(frame(&mut c, t, true, Some(t - start)));
+    }
+    for _ in 0..10 {
+        t += DT;
+        outs.push(frame(&mut c, t, false, None));
+    }
+    outs
+}
+fn taps(o: &[hand_ray::Out]) -> Vec<hand_ray::Tap> {
+    o.iter()
+        .flat_map(|o| o.events.iter())
+        .filter_map(|e| {
+            if let Event::Tapped { tap, .. } = e {
+                Some(*tap)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+fn gestures(o: &[hand_ray::Out]) -> Vec<hand_ray::Gesture> {
+    o.iter()
+        .flat_map(|o| o.events.iter())
+        .filter_map(|e| {
+            if let Event::Gesture { gesture, .. } = e {
+                Some(*gesture)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_quick_still_pinch_is_a_click_sent_after_the_release() {
+    let o = pinch_on_panel(150.0, |_| (Vec3::ZERO, 0.0));
+    assert_eq!(taps(&o), vec![hand_ray::Tap::Click]);
+    assert!(gestures(&o).is_empty());
+    // select only after the release, held ~50 ms, then released; grab only while pinched
+    let first_select = o.iter().position(|x| x.select).unwrap();
+    let release = o.iter().position(|x| x.locked.is_none()).unwrap();
+    assert!(first_select >= release, "the click is sent at the release");
+    assert!(o.iter().filter(|x| x.select).count() >= 3);
+    assert!(!o.last().unwrap().select && o.iter().all(|x| x.scroll == [0.0, 0.0] && !x.context));
+}
+
+#[test]
+fn pinch_and_move_scrolls_in_natural_direction_without_a_button() {
+    // the hand base rises 8 cm over 300 ms from 120 ms (0.27 m/s) while the ray pitches up 6°
+    let o = pinch_on_panel(700.0, |t| {
+        let u = ((t - 120.0) / 300.0).clamp(0.0, 1.0) as f32;
+        (Vec3::Y * 0.08 * u, 6.0 * u)
+    });
+    assert_eq!(gestures(&o), vec![hand_ray::Gesture::Scroll]);
+    assert!(taps(&o).is_empty(), "a scroll is not a click");
+    assert!(
+        o.iter().all(|x| !x.select && !x.context),
+        "no button while scrolling"
+    );
+    let ny: f32 = o.iter().map(|x| x.scroll[1]).sum();
+    let nx: f32 = o.iter().map(|x| x.scroll[0]).sum();
+    // 6° at 1.5 m ≈ 15.7 cm of ray travel ≈ 7 notches (2 cm each); up = positive (natural)
+    assert!((6.0..=8.0).contains(&ny), "notches {ny}");
+    assert_eq!(nx, 0.0);
+    assert!(
+        o.iter().all(|x| x.scroll.iter().all(|v| v.fract() == 0.0)),
+        "whole notches"
+    );
+}
+
+#[test]
+fn hold_still_then_move_is_a_drag_with_the_button_held_and_a_long_still_pinch_right_clicks() {
+    let o = pinch_on_panel(900.0, |t| {
+        let u = ((t - 450.0) / 200.0).clamp(0.0, 1.0) as f32;
+        (Vec3::X * 0.06 * u, 0.0)
+    });
+    assert_eq!(gestures(&o), vec![hand_ray::Gesture::Drag]);
+    let held = o.iter().filter(|x| x.locked.is_some() && x.select).count();
+    assert!(held > 10, "left held through the drag ({held} frames)");
+    assert!(taps(&o).is_empty());
+    assert!(o.iter().all(|x| x.scroll == [0.0, 0.0]));
+    // still for 900 ms, released: a right-click
+    let o = pinch_on_panel(900.0, |_| (Vec3::ZERO, 0.0));
+    assert_eq!(taps(&o), vec![hand_ray::Tap::RightClick]);
+    assert!(o.iter().any(|x| x.context) && o.iter().all(|x| !x.select));
+    // slow drift (3 cm over 2 s, 0.015 m/s) during a long hold: still a right-click
+    let o = pinch_on_panel(2000.0, |t| (Vec3::X * 0.03 * (t / 2000.0) as f32, 0.0));
+    assert!(gestures(&o).is_empty());
+    assert_eq!(taps(&o), vec![hand_ray::Tap::RightClick]);
 }

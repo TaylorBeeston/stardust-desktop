@@ -71,6 +71,9 @@ struct Publish {
     send_to: Vec<u64>,
     locked: Option<u64>,
     pressed: bool,
+    select: bool,
+    context: bool,
+    scroll: [f32; 2],
     mode: &'static str,
 }
 
@@ -116,11 +119,15 @@ impl InputMethodHelper for Beam {
 
     async fn datamap(&self) -> HashMap<String, DatamapData> {
         let p = self.shared.lock().unwrap();
-        let v = if p.pressed { 1.0 } else { 0.0 };
+        let f = |b: bool| if b { 1.0 } else { 0.0 };
+        // objects (Grabbables, the bead) follow `grab` = the pinch; panels get `select`
+        // (click tail / drag), `context` (right-click tail) and `scroll` (wheel notches, the
+        // key the cylinder panels read) from the pinch intent (M11)
         DatamapBuilder::default()
-            .f32("select", v)
-            .f32("grab", v)
-            .f32("context", 0.0)
+            .f32("select", f(p.select))
+            .f32("grab", f(p.pressed))
+            .f32("context", f(p.context))
+            .vec2("scroll", p.scroll)
             .vec2("scroll_continuous", [0.0, 0.0])
             .vec2("scroll_discrete", [0.0, 0.0])
             .string("source", format!("hand-ray {}", p.mode))
@@ -578,6 +585,7 @@ async fn main() {
                 near,
                 armed,
                 onset,
+                base: geom.map(|g| g.aim_root),
                 ray,
                 ranked: ranked.clone(),
             });
@@ -597,7 +605,16 @@ async fn main() {
                 p.send_to = out.send_to.clone();
                 p.locked = out.locked;
                 p.pressed = out.pressed;
+                p.select = out.select;
+                p.context = out.context;
+                p.scroll = out.scroll;
                 p.mode = mode.as_str();
+            }
+            if out.scroll != [0.0, 0.0] {
+                info!(
+                    "RAY_SCROLL {}",
+                    json!({"side": side_name(rig.side), "target": out.locked, "notches": out.scroll, "at_ms": now_ms.round()})
+                );
             }
             let lines = ray_lines(&out);
             if !lines.is_empty() || rig.drawn {
@@ -638,6 +655,16 @@ async fn main() {
                     Event::Visibility { visible, why } => {
                         json!({"event": "visibility", "visible": visible, "why": why})
                     }
+                    Event::Gesture {
+                        target,
+                        gesture,
+                        after_ms,
+                    } => {
+                        json!({"event": "gesture", "target": target, "gesture": format!("{gesture:?}"), "after_ms": after_ms.round()})
+                    }
+                    Event::Tapped { target, tap } => {
+                        json!({"event": "tap", "target": target, "tap": format!("{tap:?}")})
+                    }
                 };
                 let mut m = base.as_object().unwrap().clone();
                 m.extend(detail.as_object().unwrap().clone());
@@ -650,6 +677,7 @@ async fn main() {
                     Phase::NearOwned => "near_owned",
                     Phase::EmptyPinch => "empty_pinch",
                     Phase::Disarmed => "disarmed_pinch",
+                    Phase::Tapping { .. } => "tapping",
                 };
                 info!(
                     "RAY_STATE {}",
@@ -663,6 +691,7 @@ async fn main() {
                         "armed": armed,
                         "gate": gate_why.as_str(),
                         "sending": out.send_to.len(),
+                        "gesture": out.gesture.map(|g| format!("{g:?}")),
                         "role": if out.send_to.is_empty() { "none" } else if out.locked.is_some() { "locked" } else if matches!(rig.ctl.phase(), Phase::Idle) && out.ray.is_some() && out.visible { "hover_catchall" } else { "release" },
                         "held": matches!(clutch, Some(ClutchState::Held { .. })),
                         "origin": ray.map(|r| r.origin.to_array()),

@@ -14,6 +14,7 @@
 
 pub mod controller;
 pub mod gate;
+pub mod intent;
 pub mod mode;
 pub mod onset;
 pub mod ray;
@@ -23,6 +24,7 @@ pub use controller::{
     TargetId, lookback_ms_for, rank_hits,
 };
 pub use gate::{GateFeatures, GateSettings, GateWhy, IntentGate};
+pub use intent::{Gesture, IntentSettings, PinchIntent, Tap};
 pub use mode::RayMode;
 pub use onset::{OnsetSettings, PinchOnset};
 pub use ray::{HandGeom, HeadPose, Ray, RaySmoother, ray_for, shoulder};
