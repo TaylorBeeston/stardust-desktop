@@ -4,6 +4,60 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 10 (2026-11-10 afternoon): distance pinch, the `hand-ray` app
+
+Brief: Roadie's `m10-ray.md` (M9-SCOPE slice 1a, with Taylor's answers). Full write-up:
+`HAND-RAY.md`.
+- Local commits only. Nothing went in `~/.local`, nothing was restarted or pushed, and the
+  live `stardust-0` was not touched.
+
+**What was built:**
+- **The app:** `crates/hand-ray`, a pure library (ray, lock, near-reach; 13 tests) plus a
+  client.
+  - The client runs one beam input method per hand. The M8 clutch commits, and the target
+    locks from the ray 60 ms before the press.
+  - Near reach (15 cm, `HAND_RAY_NEAR_M`) wins. Tracking loss counts as a release, and a fist
+    ends the lock.
+  - It draws the ray and a hit marker.
+  - Shoulder and palm rays switch live (`hand-ray mode …`), and each lock logs its mode.
+- **Test target:** `examples/ray_target`, a logging `Grabbable` like the battery, Protostar
+  and the desk toys use.
+- **Harness:** `client` / `client-exec` / `client-stop`, and sim-hand `pinch on|off` and
+  `glide` (additive).
+- **Bead:** `cylinder-shell` accepts a Pointer (1 test). It's live only after a session
+  restart.
+
+**Proof (Measured):**
+- **Drive:** `drive-hand-ray.sh` passed 11 of 11 at HEAD `83218a4`
+  (`.verify-evidence/gesture-lab/20261110-134400-538682`; live unchanged; 0 `lagged`).
+  - The hand-ray binary has sha256 `b979d40e…`.
+  - It also passed 11 of 11 at `60b054a` (`20261110-133706-496261`).
+  - A far pinch grabs, drags at least 15 cm and releases.
+  - Near reach hides the ray and ignores the pinch.
+  - Loss ends as `TrackingLost`, and nothing re-grabs until a fresh pinch.
+  - A palm-mode switch and grab work.
+- **Workspace:** 255 tests pass, 1 ignored. clippy, fmt and rustdoc are clean for the gesture
+  crates.
+- **Regression:** 4 of 15 existing drives were rerun, because only the harness and the sim
+  hand changed (additively):
+  - playground 9/9;
+  - hand-path 13/13;
+  - take-management 9/9;
+  - guided-flow 17/17;
+  - live unchanged each time.
+
+**Main risks (detail in HAND-RAY.md):**
+- **Panels (M: code):** a hovering ray probably moves the host-mirror cursor, and a pinch
+  clicks in that window.
+- **Wrist menu (I):** its field is about 15 cm from the left pinch point, so it may hide the
+  left ray.
+- **Captures (I):** another app's capture starves the ray, which looks like tracking loss.
+- **Hand-watching apps (M):** the lab's own field counts as near reach.
+
+**Crate cache:** `~/.cargo/registry` was emptied at about 13:27. No command of mine touched it
+directly; the cause is unknown (cargo's own cache cleanup isn't ruled out). With Taylor's OK
+it was refetched with `cargo fetch --locked`, and the lockfile is unchanged.
+
 ## Milestone 9 (2026-11-10): daily-driver scope (no code)
 
 Brief: Roadie's `m9-scope.md`. The deliverable is `docs/gesture-lab/M9-SCOPE.md`, which covers:
