@@ -18,7 +18,7 @@ pub mod ray;
 
 pub use controller::{
     Event, FrameIn, Hit, IgnoreReason, Out, Phase, RayController, ReleaseReason, Settings,
-    TargetId, rank_hits,
+    TargetId, lookback_ms_for, rank_hits,
 };
 pub use mode::RayMode;
 pub use ray::{HandGeom, HeadPose, Ray, RaySmoother, ray_for, shoulder};

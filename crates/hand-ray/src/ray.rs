@@ -52,6 +52,9 @@ pub struct HandGeom {
     pub right: bool,
     /// Midpoint of the thumb and index tips.
     pub pinch: Vec3,
+    /// The base of the index finger (its metacarpal joint): barely moves while the thumb and
+    /// index close, so the shoulder ray aims through it (M10b).
+    pub aim_root: Vec3,
     pub palm: Vec3,
     /// Unit vector out of the palm (palm-local −Y).
     pub palm_normal: Vec3,
@@ -80,8 +83,11 @@ pub fn shoulder(head: &HeadPose, right: bool) -> Vec3 {
 pub fn ray_for(mode: RayMode, hand: &HandGeom, head: &HeadPose) -> Option<Ray> {
     match mode {
         RayMode::ShoulderPinch => {
+            // aim from the shoulder through the base of the hand, not the pinch point: the
+            // pinch point swings as the fingers close (on Taylor's recorded pinches the onset
+            // swing p50 halves, 5.8° → 2.7°); the ray is still drawn from the pinch point
             let s = shoulder(head, hand.right);
-            let v = hand.pinch - s;
+            let v = hand.aim_root - s;
             (v.length() >= MIN_ARM_M).then(|| Ray {
                 origin: hand.pinch,
                 dir: v.normalize(),
@@ -97,23 +103,38 @@ pub fn ray_for(mode: RayMode, hand: &HandGeom, head: &HeadPose) -> Option<Ray> {
     }
 }
 
-/// Exponential smoothing of origin and direction with time constants (seconds), so the
-/// result is frame-rate independent. A reset (tracking regained, mode change) snaps.
+/// One-euro filter (Casiez et al. 2012) on the ray: heavy smoothing when the hand is still
+/// (jitter), light when it moves (lag). Direction is filtered by angle, origin by distance,
+/// each with its own speed-adaptive cutoff; a reset (tracking regained, mode change) snaps.
 #[derive(Clone, Debug)]
 pub struct RaySmoother {
-    pub tau_origin_s: f32,
-    pub tau_dir_s: f32,
-    state: Option<Ray>,
+    /// Cutoff (Hz) at rest, for the direction and the origin.
+    pub min_cutoff_hz: f32,
+    /// Cutoff increase per rad/s of direction speed.
+    pub beta_dir: f32,
+    /// Cutoff increase per m/s of origin speed.
+    pub beta_origin: f32,
+    /// Cutoff (Hz) of the speed estimate itself.
+    pub d_cutoff_hz: f32,
+    state: Option<(Ray, f32, f32)>,
 }
 
 impl Default for RaySmoother {
     fn default() -> Self {
+        // light: 1.5 Hz at rest (≈106 ms), ~10 Hz at 3 rad/s
         RaySmoother {
-            tau_origin_s: 0.02,
-            tau_dir_s: 0.05,
+            min_cutoff_hz: 1.5,
+            beta_dir: 3.0,
+            beta_origin: 20.0,
+            d_cutoff_hz: 1.0,
             state: None,
         }
     }
+}
+
+fn alpha(cutoff_hz: f32, dt_s: f32) -> f32 {
+    let tau = 1.0 / (std::f32::consts::TAU * cutoff_hz.max(1e-3));
+    1.0 / (1.0 + tau / dt_s.max(1e-4))
 }
 
 impl RaySmoother {
@@ -122,24 +143,23 @@ impl RaySmoother {
     }
     pub fn push(&mut self, raw: Ray, dt_s: f32) -> Ray {
         let next = match self.state {
-            None => raw,
-            Some(prev) => {
-                let k = |tau: f32| {
-                    if tau <= 0.0 {
-                        1.0
-                    } else {
-                        1.0 - (-dt_s.max(0.0) / tau).exp()
-                    }
-                };
-                let origin = prev.origin.lerp(raw.origin, k(self.tau_origin_s));
-                // turn by a fraction of the angle (not a chord lerp), so the decay is exactly
-                // exponential in angle whatever the frame rate
+            None => (raw, 0.0, 0.0),
+            Some(st) if dt_s <= 0.0 => st,
+            Some((prev, dir_speed, origin_speed)) => {
+                // speed estimates, themselves low-passed
+                let a_d = alpha(self.d_cutoff_hz, dt_s);
+                let ds = dir_speed + a_d * (prev.angle_to(&raw) / dt_s - dir_speed);
+                let os =
+                    origin_speed + a_d * (prev.origin.distance(raw.origin) / dt_s - origin_speed);
+                let k_dir = alpha(self.min_cutoff_hz + self.beta_dir * ds, dt_s);
+                let k_org = alpha(self.min_cutoff_hz + self.beta_origin * os, dt_s);
                 let turn = Quat::from_rotation_arc(prev.dir, raw.dir);
-                let dir = (Quat::IDENTITY.slerp(turn, k(self.tau_dir_s)) * prev.dir).normalize();
-                Ray { origin, dir }
+                let dir = (Quat::IDENTITY.slerp(turn, k_dir) * prev.dir).normalize();
+                let origin = prev.origin.lerp(raw.origin, k_org);
+                (Ray { origin, dir }, ds, os)
             }
         };
         self.state = Some(next);
-        next
+        next.0
     }
 }

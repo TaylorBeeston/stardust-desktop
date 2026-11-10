@@ -29,14 +29,14 @@ use hand_ray::controller::is_near;
 use hand_ray::mode::{mode_path, read_mode, write_mode};
 use hand_ray::{
     Event, FrameIn, HandGeom, HeadPose, Hit, Out, Phase, RayController, RayMode, RaySmoother,
-    Settings, rank_hits, ray_for,
+    Settings, lookback_ms_for, rank_hits, ray_for,
 };
 use serde_json::json;
 use stardust_gestures::GestureObserver;
 use stardust_gestures::adapter::SuisAdapter;
 use stardust_gestures::hand_gestures::motion::ClutchState;
 use stardust_gestures::hand_gestures::{
-    Engine, EngineInput, MotionEngine, Profile, Side, TrackKey, TrajectoryPoint,
+    Engine, EngineInput, Finger, JointId, MotionEngine, Profile, Side, TrackKey, TrajectoryPoint,
 };
 use stardust_gestures::profile::{SharedProfile, SharedUpdate, profile_dir};
 use stardust_xr_fusion::{
@@ -342,6 +342,9 @@ async fn main() {
     let hmd = Tracked::hmd_spatial().await.ok();
     let mode_file = mode_path();
     let (mut mode, from_file) = read_mode(&mode_file);
+    for r in &mut rigs {
+        r.ctl.settings.lookback_ms = lookback_ms_for(mode);
+    }
     let mut shared_profile = SharedProfile::new(profile_dir());
     let mut profile = Profile::starter();
     let mut profile_rev: Option<u64> = None;
@@ -386,6 +389,7 @@ async fn main() {
                 mode = m;
                 for r in &mut rigs {
                     r.smoother.reset();
+                    r.ctl.settings.lookback_ms = lookback_ms_for(mode);
                 }
             }
         }
@@ -433,15 +437,19 @@ async fn main() {
             snaps.iter().map(|(m, s)| (m, s.as_ref())),
             info.predicted_display_time,
         );
-        let mut seen: HashMap<Side, (TrackKey, TrajectoryPoint)> = HashMap::new();
+        let mut seen: HashMap<Side, (TrackKey, TrajectoryPoint, Option<Vec3>)> = HashMap::new();
         for input in &inputs {
             let Ok(frame) = engine.push(input.clone()) else {
                 continue;
             };
             motion.push(input, &frame);
             if let EngineInput::Observed(s) = input {
+                let root = s
+                    .joint(JointId::Metacarpal(Finger::Index))
+                    .known()
+                    .map(|j| Vec3::from(j.position.0));
                 seen.entry(s.side())
-                    .or_insert((s.track(), TrajectoryPoint::from_sample(s)));
+                    .or_insert((s.track(), TrajectoryPoint::from_sample(s), root));
             }
         }
 
@@ -450,11 +458,12 @@ async fn main() {
             let dt_s = rig.last_ms.map_or(0.0, |l| ((now_ms - l) / 1000.0) as f32);
             rig.last_ms = Some(now_ms);
             let sample = seen.get(&rig.side);
-            let clutch = sample.and_then(|(k, _)| motion.clutch(*k));
-            let geom = sample.and_then(|(_, p)| {
+            let clutch = sample.and_then(|(k, ..)| motion.clutch(*k));
+            let geom = sample.and_then(|(_, p, root)| {
                 Some(HandGeom {
                     right: rig.side == Side::Right,
                     pinch: Vec3::from(p.pinch_point()?),
+                    aim_root: (*root)?,
                     palm: Vec3::from(p.palm_position()?),
                     palm_normal: Vec3::from(p.palm_normal()?),
                 })
@@ -544,8 +553,13 @@ async fn main() {
                 });
                 let detail = match ev {
                     Event::Locked {
-                        target, distance, ..
-                    } => json!({"event": "locked", "target": target, "distance_m": distance}),
+                        target,
+                        distance,
+                        correction_deg,
+                        ..
+                    } => {
+                        json!({"event": "locked", "target": target, "distance_m": distance, "aim_correction_deg": correction_deg})
+                    }
                     Event::Released {
                         target,
                         reason,

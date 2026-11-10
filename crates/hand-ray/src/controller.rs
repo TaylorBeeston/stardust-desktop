@@ -17,7 +17,7 @@
 //! * **Hidden** while untracked, while near (and not locked), or with no usable ray.
 
 use crate::ray::Ray;
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use std::collections::VecDeque;
 
 /// A handler as the beam sees it (`QueryableId.id` in the client).
@@ -35,8 +35,13 @@ pub struct Hit {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
-    /// How long before the press the locking ray is taken from.
+    /// How long before the press the locking ray (target and aim) is taken from: the fingers
+    /// start closing 0–232 ms before the pinch latches on Taylor's recorded pinches. Set per
+    /// mode with [`lookback_ms_for`].
     pub lookback_ms: f64,
+    /// A press may correct the aim back by at most this much (a larger difference is a
+    /// deliberate move, not the pinch closing).
+    pub max_correction_deg: f32,
     /// Hits deeper than this are this app's own hand-source field (a 25 m sphere around the
     /// user): ignored. Heuristic: no other app is known to use a field this large.
     pub own_field_depth_m: f32,
@@ -52,12 +57,23 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            lookback_ms: 60.0,
+            lookback_ms: 200.0,
+            max_correction_deg: 25.0,
             own_field_depth_m: 15.0,
             catch_all_depth_m: 1.0,
             max_length_m: 8.0,
             near_m: 0.15,
         }
+    }
+}
+
+/// The look-back for a ray mode (M10b, from Taylor's recorded pinches). The fingers start
+/// closing 0, 14, 83, 122, 222 and 232 ms before the pinch latches (6 of his 7 pinches); 200 ms
+/// covers 4 of 6 and stays inside the 100-200 ms the brief allows, so a late re-aim still
+/// counts. Same for both modes (shoulder was tuned first; palm gains little either way).
+pub fn lookback_ms_for(mode: crate::mode::RayMode) -> f64 {
+    match mode {
+        crate::mode::RayMode::ShoulderPinch | crate::mode::RayMode::Palm => 200.0,
     }
 }
 
@@ -116,6 +132,9 @@ pub enum Phase {
         target: TargetId,
         since_ms: f64,
         distance: f32,
+        /// Rotation from the live ray at the press back to the aimed (look-back) ray, kept for
+        /// the whole lock so the pinch's aim shift never reaches the target.
+        correction: Quat,
     },
     /// Pinched while in near reach: the ray stays out until release.
     NearOwned,
@@ -142,6 +161,8 @@ pub enum Event {
         target: TargetId,
         at_ms: f64,
         distance: f32,
+        /// How far the press had swung the ray from the aimed one (degrees, before correction).
+        correction_deg: f32,
     },
     Released {
         target: TargetId,
@@ -178,8 +199,8 @@ pub struct RayController {
     phase: Phase,
     prev_held: bool,
     last_ray: Option<Ray>,
-    /// (at, top hit) per frame, newest last; trimmed to a second.
-    history: VecDeque<(f64, Option<Hit>)>,
+    /// (at, top hit, ray) per frame, newest last; trimmed to a second.
+    history: VecDeque<(f64, Option<Hit>, Option<Ray>)>,
     visible: Option<(bool, &'static str)>,
 }
 
@@ -198,16 +219,31 @@ impl RayController {
         self.phase
     }
 
-    /// The top hit as it was `lookback_ms` before `at`: the newest entry at or before that
-    /// time, else the oldest one there is.
-    fn aimed(&self, at: f64) -> Option<Hit> {
+    /// The top hit and ray as they were `lookback_ms` before `at`: the newest entry at or
+    /// before that time, else the oldest one there is.
+    fn aimed(&self, at: f64) -> (Option<Hit>, Option<Ray>) {
         let cut = at - self.settings.lookback_ms;
         self.history
             .iter()
             .rev()
-            .find(|(t, _)| *t <= cut)
+            .find(|(t, ..)| *t <= cut)
             .or(self.history.front())
-            .and_then(|(_, h)| *h)
+            .map(|(_, h, r)| (*h, *r))
+            .unwrap_or((None, None))
+    }
+    /// The rotation taking `live` back to `aimed`, if within `max_correction_deg`.
+    fn correction(&self, live: Option<Ray>, aimed: Option<Ray>) -> (Quat, f32) {
+        match (live, aimed) {
+            (Some(l), Some(a)) => {
+                let deg = l.angle_to(&a).to_degrees();
+                if deg <= self.settings.max_correction_deg {
+                    (Quat::from_rotation_arc(l.dir, a.dir), deg)
+                } else {
+                    (Quat::IDENTITY, deg)
+                }
+            }
+            _ => (Quat::IDENTITY, 0.0),
+        }
     }
 
     pub fn step(&mut self, f: FrameIn) -> Out {
@@ -224,7 +260,12 @@ impl RayController {
                 target,
                 since_ms,
                 distance,
+                correction,
             } => {
+                let fix = |r: Ray| Ray {
+                    origin: r.origin,
+                    dir: (correction * r.dir).normalize(),
+                };
                 let end = if !f.tracked {
                     Some(ReleaseReason::TrackingLost)
                 } else if f.suppressed {
@@ -242,19 +283,19 @@ impl RayController {
                             held_ms: f.at_ms - since_ms,
                         });
                         // one last unpressed frame to the target at the last known ray
-                        out.ray = self.last_ray;
+                        out.ray = self.last_ray.map(fix);
                         out.send_to = vec![target];
                         out.pressed = false;
                         out.visible = f.tracked && f.ray.is_some() && !f.near;
                         self.phase = Phase::Idle;
                     }
                     None => {
-                        out.ray = self.last_ray;
+                        out.ray = self.last_ray.map(fix);
                         out.send_to = vec![target];
                         out.pressed = true;
                         out.locked = Some(target);
                         out.visible = f.ray.is_some();
-                        out.hit_point = self.last_ray.map(|r| r.at(distance));
+                        out.hit_point = out.ray.map(|r| r.at(distance));
                     }
                 }
             }
@@ -270,23 +311,29 @@ impl RayController {
                             reason: IgnoreReason::NearReach,
                         });
                         self.phase = Phase::NearOwned;
-                    } else if let Some(h) = self.aimed(f.at_ms) {
+                    } else if let (Some(h), aimed_ray) = self.aimed(f.at_ms) {
+                        let (correction, correction_deg) = self.correction(f.ray, aimed_ray);
                         out.events.push(Event::Locked {
                             target: h.target,
                             at_ms: f.at_ms,
                             distance: h.deepest,
+                            correction_deg,
                         });
                         self.phase = Phase::Locked {
                             target: h.target,
                             since_ms: f.at_ms,
                             distance: h.deepest,
+                            correction,
                         };
-                        out.ray = f.ray;
+                        out.ray = f.ray.map(|r| Ray {
+                            origin: r.origin,
+                            dir: (correction * r.dir).normalize(),
+                        });
                         out.send_to = vec![h.target];
                         out.pressed = true;
                         out.locked = Some(h.target);
                         out.visible = f.ray.is_some();
-                        out.hit_point = f.ray.map(|r| r.at(h.deepest));
+                        out.hit_point = out.ray.map(|r| r.at(h.deepest));
                     } else {
                         out.events.push(Event::PressIgnored {
                             reason: IgnoreReason::NoTarget,
@@ -309,11 +356,12 @@ impl RayController {
         }
         // history of what the ray was on (only while tracked)
         if f.tracked {
-            self.history.push_back((f.at_ms, f.ranked.first().copied()));
+            self.history
+                .push_back((f.at_ms, f.ranked.first().copied(), f.ray));
             while self
                 .history
                 .front()
-                .is_some_and(|(t, _)| f.at_ms - *t > 1000.0)
+                .is_some_and(|(t, ..)| f.at_ms - *t > 1000.0)
             {
                 self.history.pop_front();
             }

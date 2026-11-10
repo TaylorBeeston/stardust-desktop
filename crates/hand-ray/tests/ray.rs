@@ -117,6 +117,7 @@ fn both_ray_modes_point_where_they_should() {
     let hand = HandGeom {
         right: true,
         pinch: Vec3::new(0.17, 1.4, -0.5),
+        aim_root: Vec3::new(0.17, 1.4, -0.4),
         palm: Vec3::new(0.17, 1.38, -0.45),
         palm_normal: Vec3::new(0.0, 0.0, -2.0),
     };
@@ -131,23 +132,60 @@ fn both_ray_modes_point_where_they_should() {
     assert!(p.origin == hand.palm && (p.dir - Vec3::NEG_Z).length() < 1e-6);
     // a pinch at the shoulder has no direction
     let at_shoulder = HandGeom {
-        pinch: shoulder(&head, true),
+        aim_root: shoulder(&head, true),
         ..hand
     };
+    // the shoulder ray aims through the base of the hand: closing the pinch (the pinch point
+    // moves 3 cm) does not move it
+    let closed = HandGeom {
+        pinch: hand.pinch + Vec3::new(0.0, -0.03, 0.01),
+        ..hand
+    };
+    let c = ray_for(RayMode::ShoulderPinch, &closed, &head).unwrap();
+    assert!(c.dir == s.dir && c.origin == closed.pinch);
     assert!(ray_for(RayMode::ShoulderPinch, &at_shoulder, &head).is_none());
     // the pointer orientation's −Z is the ray
     assert!((s.orientation() * Vec3::NEG_Z - s.dir).length() < 1e-5);
 }
 
 #[test]
-fn smoothing_is_frame_rate_independent_and_snaps_after_reset() {
+fn one_euro_smoothing_steadies_a_still_hand_follows_a_moving_one_and_snaps_after_reset() {
+    let still = |i: usize| Ray {
+        origin: Vec3::ZERO,
+        // ±1° of alternating jitter around −Z
+        dir: (Quat::from_rotation_y(if i.is_multiple_of(2) { 0.0175 } else { -0.0175 })
+            * Vec3::NEG_Z),
+    };
+    let mut s = RaySmoother::default();
+    let mut out = Vec::new();
+    for i in 0..90 {
+        out.push(s.push(still(i), 1.0 / 90.0));
+    }
+    let wobble = out[60..]
+        .windows(2)
+        .map(|w| w[0].angle_to(&w[1]).to_degrees())
+        .fold(0f32, f32::max);
+    // light smoothing: at least 75 % of an extreme 2° frame-to-frame jitter removed
+    assert!(wobble < 0.5, "2° frame-to-frame jitter left at {wobble}°");
+    // a 60°/s sweep is followed within a few degrees
+    let mut s = RaySmoother::default();
+    let mut lag = 0.0;
+    for i in 0..90 {
+        let raw = Ray {
+            origin: Vec3::ZERO,
+            dir: Quat::from_rotation_y((i as f32 / 90.0) * 60f32.to_radians()) * Vec3::NEG_Z,
+        };
+        lag = s.push(raw, 1.0 / 90.0).angle_to(&raw).to_degrees();
+    }
+    assert!(lag < 6.0, "lag {lag}° at 60°/s");
+    // the same 100 ms step at 90 and 30 Hz lands close
     let a = Ray {
         origin: Vec3::ZERO,
         dir: Vec3::NEG_Z,
     };
     let b = Ray {
-        origin: Vec3::X,
-        dir: Vec3::X,
+        origin: Vec3::X * 0.1,
+        dir: (Quat::from_rotation_y(0.3) * Vec3::NEG_Z),
     };
     let run = |hz: f32| {
         let mut s = RaySmoother::default();
@@ -158,13 +196,8 @@ fn smoothing_is_frame_rate_independent_and_snaps_after_reset() {
         }
         r
     };
-    let (r90, r45) = (run(90.0), run(30.0));
-    assert!(
-        r90.angle_to(&r45) < 0.01,
-        "100 ms at 90 vs 30 Hz differ by {}",
-        r90.angle_to(&r45)
-    );
-    assert!((r90.origin - r45.origin).length() < 0.01);
+    let d = run(90.0).angle_to(&run(30.0)).to_degrees();
+    assert!(d < 3.0, "100 ms at 90 vs 30 Hz differ by {d}°");
     let mut s = RaySmoother::default();
     s.push(a, 0.0);
     s.reset();
@@ -367,4 +400,88 @@ fn untracked_hides_and_identical_input_gives_identical_output() {
     assert_eq!(run(), run());
     let mut r = Rig::new();
     assert!(!r.frame(false, false, false, vec![hit(7, 1.0)]).visible);
+}
+
+#[test]
+fn the_aim_from_before_the_press_is_kept_for_the_whole_drag() {
+    // aimed straight ahead for 300 ms; the closing fingers swing the live ray 6° right in the
+    // last 100 ms; the lock keeps the aimed direction, and later hand turns still move it
+    let turned = |deg: f32| Ray {
+        origin: ray().origin,
+        dir: Quat::from_rotation_y(-deg.to_radians()) * Vec3::NEG_Z,
+    };
+    let mut c = RayController::new(Settings::default());
+    let mut t = 0.0;
+    let mut step = |c: &mut RayController, held: bool, r: Ray| {
+        t += DT;
+        c.step(FrameIn {
+            at_ms: t,
+            tracked: true,
+            held,
+            suppressed: false,
+            near: false,
+            ray: Some(r),
+            ranked: vec![hit(7, 1.5)],
+        })
+    };
+    for _ in 0..27 {
+        step(&mut c, false, turned(0.0));
+    }
+    for i in 0..9 {
+        step(&mut c, false, turned(6.0 * (i + 1) as f32 / 9.0));
+    }
+    let out = step(&mut c, true, turned(6.0));
+    let corr = out.events.iter().find_map(|e| match e {
+        Event::Locked { correction_deg, .. } => Some(*correction_deg),
+        _ => None,
+    });
+    assert!((corr.unwrap() - 6.0).abs() < 0.2, "correction {corr:?}");
+    assert!(
+        out.ray.unwrap().angle_to(&turned(0.0)).to_degrees() < 0.1,
+        "locks at the aimed ray"
+    );
+    // the hand then turns 10° more: the published ray turns 10° from the aimed one
+    let out = step(&mut c, true, turned(16.0));
+    let a = out.ray.unwrap().angle_to(&turned(10.0)).to_degrees();
+    assert!(a < 0.1, "drag follows the hand from the aimed ray ({a}°)");
+}
+
+#[test]
+fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
+    use hand_ray::lookback_ms_for;
+    assert_eq!(lookback_ms_for(RayMode::ShoulderPinch), 200.0);
+    assert_eq!(lookback_ms_for(RayMode::Palm), 200.0);
+    let mut c = RayController::new(Settings::default());
+    let mut t = 0.0;
+    let turned = |deg: f32| Ray {
+        origin: ray().origin,
+        dir: Quat::from_rotation_y(-deg.to_radians()) * Vec3::NEG_Z,
+    };
+    for i in 0..30 {
+        t += DT;
+        let d = if i < 20 { 0.0 } else { 40.0 };
+        c.step(FrameIn {
+            at_ms: t,
+            tracked: true,
+            held: false,
+            suppressed: false,
+            near: false,
+            ray: Some(turned(d)),
+            ranked: vec![hit(7, 1.5)],
+        });
+    }
+    t += DT;
+    let out = c.step(FrameIn {
+        at_ms: t,
+        tracked: true,
+        held: true,
+        suppressed: false,
+        near: false,
+        ray: Some(turned(40.0)),
+        ranked: vec![hit(7, 1.5)],
+    });
+    assert!(
+        out.ray.unwrap().angle_to(&turned(40.0)).to_degrees() < 0.1,
+        "40° is not corrected"
+    );
 }
