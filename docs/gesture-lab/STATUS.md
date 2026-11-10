@@ -4,6 +4,27 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 11 (2026-11-10, after 2:44 PM): hand scrolling through ray locks
+
+Brief: Taylor's 2:44 PM note (M9-SCOPE item 3). Detail: `HAND-RAY.md`, "M11". Commits
+`5fde771` to `770e201`, local only; nothing installed, no restart.
+
+- **What was built:** `PinchIntent` on the hand base.
+  - A quick still pinch is a click (at the release).
+  - Pinch and move is a scroll (wheel notches, natural direction, from the ray's travel).
+  - Still for 300 ms then move is a click-drag.
+  - Still for 700 ms or more is a right-click.
+  - Objects keep `grab`; panels get the keys the installed cylinder panels already read.
+- **Measured** on 11 real still pinches, at 25 mm / 0.20 m/s:
+  - 0/11 false scrolls and 1/11 false drags;
+  - a 10 cm / 400 ms stroke (synthetic) scrolls after 153 ms.
+- **Proof:** `drive-hand-scroll.sh` 10/10 (click, scroll axis with every notch delivered,
+  drag, right click, objects and the bead stand-in unaffected); `drive-hand-ray.sh` 21/21;
+  270 workspace tests.
+- **Fix found in the sim:** the click pulse now keeps the capture (molecules only counts a
+  captured press).
+- **Logged for later:** disarm the gate while typing or mousing (hands low, palm down).
+
 ## Milestone 10c (2026-11-10, after 2:23 PM): pinch drift, open-space ray, bead target
 
 Taylor's second round: keep the intent gate; remove pinch drift entirely; the ray only showed

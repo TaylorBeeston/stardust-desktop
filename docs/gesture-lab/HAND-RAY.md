@@ -8,6 +8,96 @@ move things you can't reach. It is built to Taylor's answers of Nov 10, 1:07 PM:
 
 Labels: **(M)** measured, **(I)** inferred, **(G)** guess.
 
+## M11: hand scrolling through ray locks (Nov 10, 2:44 PM)
+
+Taylor: the M10c ray feels great. M11 is scrolling, per M9-SCOPE item 3.
+
+**What a locked pinch means for a panel** (`src/intent.rs` `PinchIntent`):
+
+| Gesture | Result |
+|---|---|
+| Quick still pinch | Left **click**, sent at the release (button held 80 ms / at least 4 frames) |
+| Pinch and move straight away | **Scroll**: wheel notches, no button |
+| Still for 300 ms, then move | **Click-drag** (left held until release) |
+| Still for 700 ms or more, released without moving | **Right-click** |
+
+- **Movement is measured on the hand base** (the index metacarpal joint), not the pinch
+  point. The fingers keep closing after the latch and shift the pinch point 6–48 mm (M9);
+  the base stays far steadier.
+- **A move needs both 25 mm and 0.20 m/s,** and nothing is decided in the first 100 ms. So
+  slow drift during a long hold is neither a scroll nor a drag.
+- **Scroll amount:**
+  - It comes from the ray's travel across the panel, at 2 cm per wheel notch.
+  - It is measured from where the pinch latched, so the content catches up with movement
+    made before the scroll was decided.
+  - It uses the **natural direction**: the content follows the hand, so hand up gives
+    positive y (scroll down) and hand right gives negative x.
+  - No momentum yet (optional; later).
+- **Objects are untouched.** Grabbables and the bead still follow `grab` = the pinch. Only
+  panels read `select` / `context` / `scroll`, which are exactly the keys the *installed*
+  cylinder panels already use (`scroll` → `pointer_scroll_discrete`), so **no session
+  restart is needed**.
+- **Behaviour change on panels:** a pinch no longer presses the left button at once. A
+  click arrives at the release, and a drag after the 300 ms hold.
+
+**Measured on his 11 real still pinches** (2–6 s holds, Nov 9 and 10, both hands;
+`tests/pinch_intent.rs`; none was meant to scroll or drag):
+
+| Hand-base drift after the latch | Measured |
+|---|---|
+| Within 300 ms | 2.7–33 mm (p50 ≈ 8 mm) |
+| Whole hold | ≤ 55 mm |
+| Peak speed | 0.03–0.35 m/s |
+
+| Dead zone / speed gate | False scrolls | False drags | 10 cm / 400 ms stroke starts scrolling after |
+|---|---|---|---|
+| 10 mm / 0.05 m/s | 1/11 | 4/11 | 111 ms |
+| 20 mm / 0.12 m/s | 1/11 | 2/11 | 139 ms |
+| 20 mm / 0.20 m/s | 0/11 | 2/11 | 139 ms |
+| **25 mm / 0.20 m/s (chosen)** | **0/11** | **1/11** | **153 ms** |
+| 30 mm / 0.20 m/s | 0/11 | 1/11 | 167 ms |
+
+- **Remaining false drag (1/11):** slow drift late in a 5.4 s hold, reaching 0.25 m/s.
+- **Latency is for a synthetic stroke (I):** his takes contain no deliberate scroll.
+- **Limit (I):** a stroke slower than about 0.2 m/s peak never scrolls (for a smooth stroke,
+  under about 11 cm/s on average).
+- **Sim:** the scroll was decided 270 ms after the latch and the drag 934 ms after it. The
+  sim adds command round-trips, and its lavapipe server renders few frames per second.
+
+**Proof:**
+- **Sim** (`drive-hand-scroll.sh`, 10/10, `20261110-145610-831125`, live unchanged). The
+  stand-in panel (`examples/ray_panel`) consumes the ray exactly as `curved_pointer` does:
+  - a quick pinch gives one left click;
+  - pinch and move gives **14 axis notches, all positive y (natural), each sent notch
+    received exactly once**, and no button;
+  - hold then move gives a left drag with no axis;
+  - a long still pinch gives a right click;
+  - a far Grabbable and a 12 m catch-all (the bead's stand-in) still drag.
+- `drive-hand-ray.sh` still passes 21/21; 270 workspace tests pass.
+- **A fix found by the drive:** a molecules action only counts a press once it holds the
+  input method's capture. The release-time click had none, so the tapped target now keeps
+  the capture for its pulse.
+
+**Not proven, so check it in the headset:**
+- whether host GNOME applies the wheel axis in the natural direction (sign assumed from
+  Wayland: positive = scroll down);
+- the notch size;
+- that the cursor follows the ray during a scroll (it does: `on_motion`).
+
+**Later gate refinement (logged, not built):** the ray shows while he types or uses the
+mouse. Hands at keyboard height with the palm down should disarm.
+
+**Headset checklist for M11:**
+1. Quick pinch on a link or button: one click.
+2. Pinch and immediately pull up on a page: it scrolls with your hand, and nothing gets
+   selected.
+3. Pinch, hold still for 1/3 s, then move: text is selected (a drag).
+4. Pinch and hold still for about 1 s, then let go: a context menu opens.
+5. Drag the bead and a widget: unchanged.
+6. Send back the `RAY_EVENT` lines (`gesture` / `tap`) and the `RAY_SCROLL` lines.
+
+**Relaunch:** the M10b command below (binary sha256 `9c153637…`). No session restart.
+
 ## M10c: second headset round (Nov 10, 2:23 PM)
 
 Taylor: the intent gate is good, so keep it. Pinch drift is still noticeable and must be
