@@ -50,6 +50,9 @@ pub struct Settings {
     pub catch_all_depth_m: f32,
     /// Beam length.
     pub max_length_m: f32,
+    /// After a lock the target first gets the ray unpressed for this long (it heard no
+    /// hover), so the press arrives as an edge it can act on.
+    pub prime_ms: f64,
     /// Pinch point to a compact field closer than this = near reach.
     pub near_m: f32,
 }
@@ -62,6 +65,7 @@ impl Default for Settings {
             own_field_depth_m: 15.0,
             catch_all_depth_m: 1.0,
             max_length_m: 8.0,
+            prime_ms: 60.0,
             near_m: 0.15,
         }
     }
@@ -298,7 +302,7 @@ impl RayController {
                     None => {
                         out.ray = self.last_ray.map(fix);
                         out.send_to = vec![target];
-                        out.pressed = true;
+                        out.pressed = f.at_ms - since_ms >= self.settings.prime_ms;
                         out.locked = Some(target);
                         out.visible = f.ray.is_some();
                         out.hit_point = out.ray.map(|r| r.at(distance));
@@ -340,8 +344,11 @@ impl RayController {
                             origin: r.origin,
                             dir: (correction * r.dir).normalize(),
                         });
+                        // with quiet hover the target has not seen the ray yet: unpressed for
+                        // `prime_ms` first (as a mouse moves onto something before it clicks),
+                        // so the press is an edge it can act on
                         out.send_to = vec![h.target];
-                        out.pressed = true;
+                        out.pressed = false;
                         out.locked = Some(h.target);
                         out.visible = f.ray.is_some();
                         out.hit_point = out.ray.map(|r| r.at(h.deepest));

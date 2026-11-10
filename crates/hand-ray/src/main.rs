@@ -634,6 +634,7 @@ async fn main() {
                         "armed": armed,
                         "gate": gate_why.as_str(),
                         "sending": out.send_to.len(),
+                        "role": if out.send_to.is_empty() { "none" } else if out.locked.is_some() { "locked" } else { "release" },
                         "held": matches!(clutch, Some(ClutchState::Held { .. })),
                         "origin": ray.map(|r| r.origin.to_array()),
                         "dir": ray.map(|r| r.dir.to_array()),

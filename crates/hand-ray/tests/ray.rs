@@ -254,7 +254,16 @@ fn hover_is_quiet_and_a_pinch_locks_the_target_under_the_ray() {
     r.frames(10, true, false, false, vec![hit(7, 1.5)]);
     let out = r.frame(true, true, false, vec![hit(7, 1.5)]);
     assert_eq!(locked(&out.events), vec![7]);
-    assert!(out.pressed && out.send_to == vec![7] && out.locked == Some(7));
+    // the lock frame primes the target unpressed (it has not heard the quiet hover)…
+    assert!(!out.pressed && out.send_to == vec![7] && out.locked == Some(7));
+    // …for 60 ms, then presses
+    let out = r.frame(true, true, false, vec![hit(7, 1.5)]);
+    assert!(!out.pressed && out.send_to == vec![7]);
+    for _ in 0..5 {
+        r.frame(true, true, false, vec![hit(7, 1.5)]);
+    }
+    let out = r.frame(true, true, false, vec![hit(7, 1.5)]);
+    assert!(out.pressed && out.send_to == vec![7]);
     assert!((out.hit_point.unwrap() - ray().at(1.5)).length() < 1e-5);
     // the ray drifts off the target and onto another: still locked to the first
     for _ in 0..30 {
@@ -325,6 +334,7 @@ fn a_locked_drag_keeps_its_target_when_the_hand_comes_near_something() {
         locked(&r.frames(1, true, true, false, vec![hit(7, 1.5)])),
         vec![7]
     );
+    r.frames(10, true, true, false, vec![hit(7, 1.5)]); // past the 60 ms prime
     let out = r.frame(true, true, true, vec![]);
     assert_eq!((out.send_to, out.pressed), (vec![7], true));
 }
@@ -530,6 +540,9 @@ fn a_disarmed_hand_draws_nothing_sends_nothing_and_cannot_lock() {
     }
     let o = step(&mut c, true, true);
     assert_eq!(o.locked, Some(7));
+    for _ in 0..10 {
+        step(&mut c, true, true); // past the 60 ms prime
+    }
     // a lock in progress is not dropped when the gate disarms (only release/fist/loss end it)
     let o = step(&mut c, true, false);
     assert_eq!((o.locked, o.pressed), (Some(7), true));
