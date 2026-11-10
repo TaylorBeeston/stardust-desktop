@@ -3,7 +3,9 @@
 //! they do), logging every grab so a drive can check what a ray did to it.
 //!
 //! Env: `RAY_TARGET_POS=x,y,z` (client-root metres), `RAY_TARGET_MODE=align|parent|move`,
-//! `RAY_TARGET_ID=<name>` (log tag; also keeps two targets' config dirs apart).
+//! `RAY_TARGET_ID=<name>` (log tag; also keeps two targets' config dirs apart),
+//! `RAY_TARGET_SIZE=<m>` (box edge; 12 makes a catch-all field around the user, like the
+//! cylinder bead's 6 m sphere).
 //! Logs `RAY_TARGET {json}`: ready, grab_start, moved (every 5 mm), grab_stop.
 
 use glam::{Quat, Vec3};
@@ -113,8 +115,12 @@ impl Reify for State {
             Ok("move") => PointerMode::Move,
             _ => PointerMode::Align,
         };
+        let size = std::env::var("RAY_TARGET_SIZE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(SIZE);
         Entity::new(Shape::Box {
-            size: [SIZE; 3].into(),
+            size: [size; 3].into(),
         })
         .pos(self.pos)
         .rot(self.rot)

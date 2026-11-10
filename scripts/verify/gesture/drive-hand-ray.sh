@@ -9,7 +9,10 @@
 #   D. the live mode switch (hand-ray mode palm) changes the ray and a palm-mode pinch grabs;
 #   E. (M10b) a fist during a far drag releases it (Suppressed) and the target is let go;
 #   F. (M10b) quiet hover: the ray sends nothing to any app unless a pinch holds a lock;
-#   G. (M10b) intent gate: a hand beside the head is disarmed (no ray) and its pinch is ignored.
+#   G. (M10b) intent gate: a hand beside the head is disarmed (no ray) and its pinch is ignored;
+#   H. (M10c) an armed ray with nothing under it is still drawn; a catch-all field (a 12 m box
+#      standing in for the bead's 6 m sphere) is hovered, the ray stays drawn full length;
+#   I. (M10c) every lock took its aim from the pinch onset (frozen before the fingers moved).
 # The sim hand is moved clear of the lab's own fields first (they count as near reach).
 # Usage: scripts/verify/gesture/drive-hand-ray.sh  (exit 0 only if every check passes)
 set -uo pipefail
@@ -114,6 +117,16 @@ AWAY="0.45 -0.05 0.25"
   "$H" hands pinch on || fail; sleep 0.6
   "$H" hands pinch off || fail; sleep 0.4
   "$H" hands nudge $AWAY || fail; sleep 1.0   # back in front: re-arms
+
+  echo "== H. open space and a catch-all target"
+  mark open
+  sleep 1.2
+  "$H" shot open-ray >/dev/null || fail
+  mark catchall
+  "$H" client catchall examples/ray_target 'RAY_TARGET.*ready' RAY_TARGET_POS=0,0,0 RAY_TARGET_ID=catchall RAY_TARGET_SIZE=12 >/dev/null || fail
+  sleep 1.5
+  "$H" shot catchall-ray >/dev/null || fail
+  "$H" client-stop catchall
   mark end
 } 2>&1 | tee -a "$E/hand-ray.log"
 [[ -e "$E/FAILED" ]] && { echo "a drive step failed (see the log above)"; rc=1; }
@@ -146,7 +159,10 @@ def moved(name):
     return sum((a - b) ** 2 for a, b in zip(ready[0], stop[-1])) ** 0.5
 def whats(name): return [x["what"] for x in target(name) if x["what"] != "moved"]
 far, near, loss, rearm, mode, fist = ev("far", "near"), ev("near", "loss"), ev("loss", "rearm"), ev("rearm", "mode"), ev("mode", "fist"), ev("fist", "gate")
-gate = ev("gate", "end")
+gate = ev("gate", "open")
+def sts(a, b): return [json.loads(m.group(1)) for l in lines[marks[a]:marks[b]] if (m := re.search(r"RAY_STATE (\{.*\})", l))]
+open_states, catch_states = sts("open", "catchall"), sts("catchall", "end")
+all_locks = [json.loads(m.group(1)) for l in lines if (m := re.search(r"RAY_EVENT (\{.*\})", l)) and '"locked"' in l]
 states = [json.loads(m.group(1)) for l in lines if (m := re.search(r"RAY_STATE (\{.*\})", l))]
 gates = [json.loads(m.group(1)) for l in lines[marks["gate"]:marks["end"]] if (m := re.search(r"RAY_GATE (\{.*\})", l))]
 mode_lines = [l for l in lines[marks["mode"]:marks["fist"]] if "RAY_MODE" in l]
@@ -178,7 +194,10 @@ checks = {
         len(L(mode)) == 1 and L(mode)[0]["mode"] == "palm" and moved("palm") >= 0.05,
     "E. a fist during a far drag ended the lock as Suppressed": len(L(fist)) == 1 and [r["reason"] for r in R(fist)] == ["Suppressed"],
     "E. the fisted target was let go": whats("fist")[:3] == ["ready", "grab_start", "grab_stop"],
-    "F. quiet hover: the ray sent to an app only for a lock (or its release frame)": len(states) > 20 and all(x.get("sending", 0) == 0 or x.get("role") in ("locked", "release") for x in states),
+    "F. quiet hover: the ray sent to an app only for a lock, its release frame, or a catch-all hover": len(states) > 20 and all(x.get("sending", 0) == 0 or x.get("role") in ("locked", "release", "hover_catchall") for x in states),
+    "H. armed with nothing under the ray: still drawn": any(x["armed"] and x["visible"] and x["hits"] == 0 for x in open_states),
+    "H. a catch-all under the ray: drawn, hovered (sent unpressed), no compact hit": any(x["visible"] and x.get("role") == "hover_catchall" and x["sending"] >= 1 for x in catch_states),
+    "I. every lock took its aim from the pinch onset": len(all_locks) >= 4 and all(e.get("aim_from") == "onset" for e in all_locks),
     "G. the hand beside the head disarmed the gate (near_head) and hid the ray": any(g["state"] == "near_head" for g in gates) and any(e["event"] == "visibility" and not e["visible"] and e["why"] == "disarmed" for e in gate),
     "G. its pinch was ignored (NotArmed) and nothing locked": [e["reason"] for e in kind(gate, "press_ignored")] == ["NotArmed"] and not L(gate),
     "G. back in front the gate re-armed": any(g["state"] == "armed" for g in gates),
