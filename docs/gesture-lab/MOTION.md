@@ -48,6 +48,12 @@ Labels used throughout:
   - So a hand entering view already pinched never starts a drag mid-air.
 - **Cancel, don't end, when the frame of reference breaks.** A recenter, a source replacement, a profile swap or an explicit reset cancels (`Cancelled(...)`): positions before and after aren't comparable.
 
+**Where the clutch semantics live (my interpretation of "in the engine").** They are in the motion engine (`MotionEngine`), not the pose `Engine`:
+- The pose engine is unchanged. On loss it still cancels (`Cancelled(TrackingLost)`), and it knows nothing of poke or grab, so its `index_pinch` press and `palm_up_hold` events are *not* suppressed by a grab.
+- Why: changing it would bump `ENGINE_VERSION` and break replay equality for all 23 recorded takes, and every stored validation.
+- Nothing calls `set_poking` yet, so poke suppression is proven only through the API (synthetic test).
+- Open decision: should the pose engine adopt "loss = release" and "poke or grab suppresses" in a versioned engine v2?
+
 ## Profile parameters and hashes
 
 - **Storage:** motion thresholds live in the same hot-reloaded profile, as `motion.*` parameters, so the lab and the add-on read them like any other parameter.

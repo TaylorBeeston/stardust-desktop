@@ -40,6 +40,13 @@ Taylor was out of VR. The live `stardust-0` session was not touched: every drive
      - **swipe:** no clutch, palm-leading or pinch;
      - **two-hand anchored circle:** begins after 90° within 1.5 s.
 5. **Measurement on real takes** (`cf973f8`, env-gated, copy only): see below.
+
+**Where the clutch semantics live (my interpretation of "in the engine").** They are in the motion engine (`MotionEngine`), not the pose `Engine`:
+- The pose engine is unchanged. On loss it still cancels (`Cancelled(TrackingLost)`), and it knows nothing of poke or grab, so its `index_pinch` press and `palm_up_hold` events are *not* suppressed by a grab.
+- Why: changing it would bump `ENGINE_VERSION` and break replay equality for all 23 recorded takes, and every stored validation.
+- Nothing calls `set_poking` yet, so poke suppression is proven only through the API (synthetic test).
+- Open decision: should the pose engine adopt "loss = release" and "poke or grab suppresses" in a versioned engine v2?
+
 6. **Verify skill:** `verify-gesture-core/features/motion-primitives.md` (`989d222`).
 
 ### False fires on Taylor's real takes (Measured)
@@ -74,7 +81,7 @@ None of these takes was meant to contain a flick, roll, swipe or circle, so ever
 
 ### Verification
 **Code:**
-- **Workspace tests:** 241 pass, 0 fail, 1 ignored (M7 had 219). New: 16 synthetic motion tests, 2 profile-hash tests, and 2 env-gated real-data tests. One check is folded into an existing lab test.
+- **Workspace tests:** 241 pass, 0 fail, 1 ignored (242 listed). M8 adds 20 `#[test]` functions: 16 synthetic motion tests, 2 profile-hash tests and 2 env-gated real-data tests (`git grep` count: 220 → 240), plus one check folded into an existing lab test. M7's report said 219 passed; I can't attribute the other 2 of the difference.
 - **Lint:** clippy, rustdoc `-D warnings` and rustfmt are clean for hand-gestures, gesture-lab and stardust-gestures.
 - **`core-verify.sh`:** rc 0, with live invariance unchanged (`.verify-evidence/gesture-core/20261109-212309-2575160`).
 
@@ -100,6 +107,13 @@ The lab code changed only in `session.rs` (the pin constant), `validate.rs` (the
 - **No renderer:** nothing in the lab draws or binds these primitives yet. The flatscreen visualization was optional and was not built.
 - **Hash trade-off:** changing a motion *default* changes no hash. `MOTION_ALGORITHM_VERSION` travels on every motion event instead.
 - **Direction frame:** "right" and "up" are +X and +Y of the sample space (`ViewBasis::default`). Taylor's samples use a stage-reference up (+Y), with the palm at z ≈ −0.37, so +X reads as right (Inferred, not checked in the headset).
+
+- **No consumer runs `MotionEngine` yet** (not the lab, not the add-on). Hot reload of the motion thresholds is shown only by the `replace_profile` unit test. The journey's 26/26 proves the add-on still reads profiles, not that it uses motion values.
+- **Forward compatibility:** an older installed add-on would reject a profile carrying a non-default `motion.*` key as an unknown parameter. The lab can't produce one:
+  - Measured by grep: no UI or code path sets `motion.*`.
+  - Measured by test: a changed motion value is "blocked", meaning no held-out recipe validates it.
+  - Inferred from the code: Commit and Activate need a validated candidate.
+- **verify-stardust-gestures coverage:** I ran its journey and observe-only A/B drives, not the server branch's unit tests. The server branch is untouched in M8.
 
 ### Open questions for Lens
 1. **Roll dial trigger:** what separates a deliberate roll from the drift of a held pinch? (Literature on knob or twist widgets: turn rate, dwell, an affordance-first mode.)
