@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Distance pinch (M10) with the SIMULATED HAND in a private real renderer: the hand-ray client
+# plus logging Grabbable test targets (examples/ray_target, the same asteroids Grabbable as
+# protostar, the battery and the desk toys). Proves, from the clients' own logs:
+#   A. a far pinch locks the target under the ray, drags it, and releases it (shoulder mode);
+#   B. near reach wins: the ray hides and a near pinch never locks;
+#   C. tracking loss counts as release (TrackingLost, target let go) and a hand that comes
+#      back still pinched does not grab until a fresh pinch;
+#   D. the live mode switch (hand-ray mode palm) changes the ray and a palm-mode pinch grabs.
+# The sim hand is moved clear of the lab's own fields first (they count as near reach).
+# Usage: scripts/verify/gesture/drive-hand-ray.sh  (exit 0 only if every check passes)
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+H="$ROOT/scripts/verify/gesture/lab-harness.sh"
+export GESTURE_NO_DEMO=1   # also for doctor (no demo is expected)
+"$H" up || { "$H" down || true; exit 1; }
+E=$("$H" evidence)
+RUNDIR=$("$H" status | sed -n 's/^run=\([^ ]*\).*/\1/p')
+RAYLOG="$RUNDIR/logs/client-ray.log"
+rc=0
+fail() { touch "$E/FAILED"; }
+mark() { echo "MARK $1 $(grep -c '' "$RAYLOG")" >> "$E/marks.txt"; }
+# the right hand's next RAY_STATE after now (the ray as it is once the hand has settled)
+fresh_state() {
+  local n0; n0=$(grep -c '' "$RAYLOG")
+  for _ in $(seq 1 100); do
+    local l; l=$(tail -n +$((n0 + 1)) "$RAYLOG" | grep 'RAY_STATE' | grep '"side":"right"' | tail -1)
+    [[ -n "$l" ]] && { echo "${l#*RAY_STATE }"; return 0; }
+    sleep 0.1
+  done
+  return 1
+}
+# a point <dist> m along the current right-hand ray
+on_ray() { fresh_state | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); o,v=d["origin"],d["dir"]; t=float(sys.argv[1]); print(",".join(f"{o[i]+v[i]*t:.3f}" for i in range(3)))' "$1"; }
+# a point <dz> m in front (−Z) of the current pinch point
+beside_hand() { fresh_state | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); o=d["origin"]; print(f"{o[0]:.3f},{o[1]:.3f},{o[2]-float(sys.argv[1]):.3f}")' "$1"; }
+target() { "$H" client "$1" examples/ray_target 'RAY_TARGET.*ready' RAY_TARGET_POS="$2" RAY_TARGET_ID="$1" >/dev/null || fail; }
+AWAY="0.45 -0.05 0.25"
+{
+  "$H" doctor > "$E/doctor.txt" || fail
+  "$H" client ray hand-ray 'RAY_READY' || fail
+  "$H" hands nudge $AWAY || fail
+  sleep 1.5
+
+  echo "== A. far pinch (shoulder mode)"
+  mark far
+  target far "$(on_ray 0.9)"
+  sleep 1.5; "$H" shot far-hover >/dev/null || fail
+  "$H" hands pinch on || fail; sleep 0.5
+  "$H" hands glide 0.35 0.05 0.25 900 || fail
+  "$H" shot far-drag >/dev/null || fail
+  "$H" hands pinch off || fail; sleep 0.6
+  "$H" client-stop far
+
+  echo "== B. near reach wins"
+  mark near
+  target near "$(beside_hand 0.065)"
+  sleep 1.5; "$H" shot near >/dev/null || fail
+  "$H" hands pinch on || fail; sleep 0.6
+  "$H" hands pinch off || fail; sleep 0.5
+  "$H" client-stop near; sleep 1
+
+  echo "== C. tracking loss"
+  "$H" hands nudge $AWAY || fail; sleep 1.2
+  mark loss
+  target lost "$(on_ray 0.9)"
+  sleep 1.5
+  "$H" hands pinch on || fail; sleep 0.5
+  "$H" hands glide 0.40 0.0 0.25 500 || fail
+  "$H" hands hide || fail; sleep 1.0
+  "$H" hands show || fail; sleep 1.5   # still pinched: must not grab
+  mark rearm
+  "$H" hands pinch off || fail; sleep 0.6
+  "$H" hands pinch on || fail; sleep 0.6
+  "$H" hands pinch off || fail; sleep 0.4
+  "$H" client-stop lost
+
+  echo "== D. live mode switch"
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+  mark mode
+  "$H" client-exec ray mode palm || fail
+  for _ in $(seq 1 50); do tail -n +"$(sed -n 's/^MARK mode //p' "$E/marks.txt")" "$RAYLOG" | grep -q 'RAY_MODE palm' && break; sleep 0.1; done
+  sleep 0.6
+  target palm "$(on_ray 0.9)"
+  sleep 1.5
+  "$H" hands pinch on || fail; sleep 0.5
+  "$H" hands glide 0.30 -0.05 0.25 700 || fail
+  "$H" shot palm-drag >/dev/null || fail
+  "$H" hands pinch off || fail; sleep 0.5
+  "$H" client-exec ray mode shoulder || fail
+  sleep 1.2
+  mark end
+} 2>&1 | tee -a "$E/hand-ray.log"
+[[ -e "$E/FAILED" ]] && { echo "a drive step failed (see the log above)"; rc=1; }
+cp "$RAYLOG" "$E/ray-before-down.log"
+for t in far near lost palm; do cp "$RUNDIR/logs/client-$t.log" "$E/target-$t.log" 2>/dev/null || true; done
+python3 -I - "$E" <<'PY' || rc=1
+import json, re, sys
+from pathlib import Path
+E = Path(sys.argv[1])
+lines = (E / "ray-before-down.log").read_text(errors="replace").splitlines()
+marks = {}
+for l in (E / "marks.txt").read_text().splitlines():
+    _, name, n = l.split(); marks[name] = int(n)
+def ev(a, b):
+    out = []
+    for l in lines[marks[a]:marks[b]]:
+        m = re.search(r"RAY_EVENT (\{.*\})", l)
+        if m: out.append(json.loads(m.group(1)))
+    return out
+def kind(es, k): return [e for e in es if e["event"] == k]
+def target(name):
+    p = E / f"target-{name}.log"
+    if not p.exists(): return []
+    return [json.loads(m.group(1)) for l in p.read_text(errors="replace").splitlines() if (m := re.search(r"RAY_TARGET (\{.*\})", l))]
+def moved(name):
+    t = target(name)
+    ready = [x["pos"] for x in t if x["what"] == "ready"]
+    stop = [x["pos"] for x in t if x["what"] == "grab_stop"]
+    if not ready or not stop: return 0.0
+    return sum((a - b) ** 2 for a, b in zip(ready[0], stop[-1])) ** 0.5
+def whats(name): return [x["what"] for x in target(name) if x["what"] != "moved"]
+far, near, loss, rearm, mode = ev("far", "near"), ev("near", "loss"), ev("loss", "rearm"), ev("rearm", "mode"), ev("mode", "end")
+mode_lines = [l for l in lines[marks["mode"]:marks["end"]] if "RAY_MODE" in l]
+summary = {
+    "far_locks": kind(far, "locked"), "far_releases": kind(far, "released"), "far_moved_m": moved("far"),
+    "near_events": near, "loss_events": loss, "rearm_events": rearm, "mode_events": mode,
+    "palm_moved_m": moved("palm"), "lost_moved_m": moved("lost"), "mode_lines": mode_lines,
+    "targets": {n: whats(n) for n in ["far", "near", "lost", "palm"]},
+}
+L = lambda es: kind(es, "locked")
+R = lambda es: kind(es, "released")
+checks = {
+    "A. far pinch locked exactly one target (shoulder mode, head pose tracked)":
+        len(L(far)) == 1 and L(far)[0]["mode"] == "shoulder" and L(far)[0]["head"] == "tracked",
+    "A. the far target was grabbed, moved >= 15 cm and let go": whats("far") == ["ready", "grab_start", "grab_stop"] and moved("far") >= 0.15,
+    "A. the lock ended as a plain release": [r["reason"] for r in R(far)] == ["Released"],
+    "B. the ray hid for near reach before the pinch": any(e["event"] == "visibility" and not e["visible"] and e["why"] == "near" for e in near),
+    "B. the near pinch was ignored (NearReach) and nothing locked":
+        [e["reason"] for e in kind(near, "press_ignored")] == ["NearReach"] and not L(near),
+    "B. the ray never sent a grab to the near target": "grab_start" not in whats("near"),
+    "C. one lock, ended by TrackingLost": len(L(loss)) == 1 and [r["reason"] for r in R(loss)] == ["TrackingLost"],
+    "C. the target was let go where the hand was last seen": whats("lost")[:3] == ["ready", "grab_start", "grab_stop"] and moved("lost") > 0.01,
+    "C. back in view still pinched: no grab until a fresh pinch (exactly one lock after re-arming, then Released)":
+        len(L(loss)) == 1 and len(L(rearm)) == 1 and [r["reason"] for r in R(rearm)] == ["Released"],
+    "D. the mode file switched the live ray to palm and back": any("RAY_MODE palm" in l for l in mode_lines) and any("RAY_MODE shoulder" in l for l in mode_lines),
+    "D. a palm-mode pinch locked (mode logged as palm) and moved the target":
+        len(L(mode)) == 1 and L(mode)[0]["mode"] == "palm" and moved("palm") >= 0.05,
+}
+(E / "hand-ray-summary.json").write_text(json.dumps({"checks": checks, "detail": summary, "passed": all(checks.values())}, indent=1) + "\n")
+for k, v in checks.items():
+    print(("PASS " if v else "FAIL ") + k)
+sys.exit(0 if all(checks.values()) else 1)
+PY
+"$H" down || rc=1
+echo "hand-ray rc=$rc evidence=$E"
+exit "$rc"
