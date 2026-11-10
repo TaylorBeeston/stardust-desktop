@@ -22,9 +22,7 @@ Today a hand can only reach what is near it. The server's hand input method is a
 
 So a handler whose field is more than about 0.5 m from every fingertip never receives that hand (I).
 
-Only two input methods have a ray:
-- the mouse pointer (a beam, `mouse_pointer.rs` L360);
-- the controller (`oxr_controller.rs`), which is disabled when hands are tracked (bootstrap commit `2c22107`) (M).
+The mouse pointer is the only input method with a ray (a beam, `mouse_pointer.rs` L360) (M). The controller is another points method (`oxr_controller.rs` L469), and it is disabled when hands are tracked (bootstrap commit `2c22107`) (M).
 
 That is Taylor's "only what I can physically reach", in code.
 
@@ -34,7 +32,8 @@ That is Taylor's "only what I can physically reach", in code.
   - `Grabbable` grabs on `"grab"` > 0.9 (`grab_pinch_interact`) (M);
   - buttons and selects use `"select"` > 0.9 (`select_pinch_interact`) (M);
   - cylinder panels click on `"select"` and route a Pointer by ray (`crates/cylinder-shell/src/curved_pointer.rs` `snapshot_hit`) (M).
-  - So a hand-driven Pointer would move Protostar, Battery and the desk toys (all molecules `Grabbable`; M by grep) and click panels without changing those apps (I).
+  - Battery and Protostar use a `Grabbable`, and so do the desk toys (asteroids `components::Grabbable`, which wraps the molecules one: I) (M by grep).
+  - So a hand-driven Pointer would move them, and click panels, without changing those apps (I). The harness must confirm this for each app.
 - **The M8 pinch clutch** (`hand_gestures::motion`): pinch drag, flick and roll, with "tracking loss = release" and "grab or poke suppresses" (M, synthetic and replay only).
 
 ## 1. Distance pinch: aim with a hand ray, pinch to commit
@@ -48,7 +47,8 @@ That is Taylor's "only what I can physically reach", in code.
 | Palm-reach ray | `crates/palm-reach` (`palm_wm`) | Open palm *arms* a ray along the palm normal; a **fist** grabs. Fitted thresholds in STATUS.md ("Palm reach fit") (M) |
 | Bead grab | `crates/cylinder-shell/src/wire_bead.rs` | Near-field: pinch or grab within `BEAD_GRAB_M` = 4.5 cm. Far: the palm-reach ray plus a fist. A big sphere field is how far hands reach it at all (M) |
 | Panel input | `crates/cylinder-shell/src/curved_pointer.rs` | Pointer: by ray. Hand: `stable_pinch_position` within ±0.2 m of the surface. Pinch = BTN_LEFT. Open palm = slide/settle (M) |
-| Widgets | `bootstrap/org.stardustxr.Battery`, `bootstrap/org.stardustxr.Protostar/hexagon_launcher`, `crates/desk-toys` (spin sign, Newton's cradles) | molecules `Grabbable`, near-field only for hands (M by grep; reach I) |
+| Widgets | `bootstrap/org.stardustxr.Battery`, `bootstrap/org.stardustxr.Protostar/hexagon_launcher`, `crates/desk-toys` (spin sign, Newton's cradles) | `Grabbable` (molecules, or asteroids wrapping it), near-field only for hands (M by grep; reach I) |
+| Protostar fork | `~/dev/open-source/protostar-cylinder`, branch `roadie/cylinder-launch` (M) | Cylinder launch support; pushed, not installed over the live hexagon (STATUS.md) |
 | Wayland windows | cylinder panels (host-mirror / `stardust-xr-wayland-service -p stardust_cylinder_shell`) | Same as panel input (M) |
 
 **Conflict with Lens's rule:** the palm-reach path arms on a bare open palm and commits on a fist. The rule is "a bare pose is never a command; pinch commits".
@@ -132,6 +132,9 @@ That is Taylor's "only what I can physically reach", in code.
   - option B needs a server rebuild plus a stardust-session restart.
 - **Double delivery:** a widget within 0.5 m gets both Hand (points) and Pointer (ray). The arbiter must be the only thing that sends.
 - **Ranking disturbance** from option A's hand-source field (see above).
+- **Captures starve option A (I).** The repo's model of the server's hand method (the `sim_hands` header) is that while a hand is captured, it sends only to the capturer.
+  - So the ray freezes or vanishes whenever any app captures that hand. That's fine under "near wins", but it must be visible as such.
+  - The client's own field must never request a capture.
 - **Ray jitter at pinch onset:** onset motion of 6–48 mm within 150 ms (item 3 table, M) also swings a pinch-point ray. The lock must use the ray from *before* the press (G: about 50–100 ms earlier).
 
 ## 2. One-step startup and recovery
@@ -163,9 +166,11 @@ That is Taylor's "only what I can physically reach", in code.
 ### Smallest first slice Taylor can feel
 
 **Slice 2a: Super+Ctrl+R also fixes the cylinder.**
-- `stardust-recenter-all` sends `Reanchor` to the layout socket, so the gap and bead land straight ahead at a reachable height.
+- After the runtime recenter, `stardust-recenter-all` runs `stardust-cylinder-nudge reanchor <yaw> <height>`. That subcommand exists and sends `Reanchor` (M: `scripts/stardust-cylinder-nudge` L40).
+- **Inputs:** a shell script has no head pose. It sends yaw 0, meaning straight ahead in the freshly re-originated LOCAL frame, and a stored preferred height.
+  - That works only if the cylinder lives in the frame Monado's recenter moves (I; checklist item 2 proves it).
+  - If it doesn't, 2a needs cylinder-shell to read the `stardust-hmd` pose and reanchor itself. The only existing caller (`xr.rs` ~L543) sends the group's own yaw and y, and its comment calls the head-pose version a headset follow-up (M).
 - Then cylinder-shell adds the placement record for its own bead and height.
-- One script and one IPC call.
 
 **Slice 2b: Protostar, the Battery and the desk toys save on release and restore at launch.**
 - Each saves its `Placement` on grab release and restores it at launch.
@@ -178,7 +183,9 @@ That is Taylor's "only what I can physically reach", in code.
 ### Perf gate (scoped)
 
 - Extend `scripts/verify/gesture/stress-server.sh`: it already runs the private server with churn and tracks only its own PID (M).
-- Sample `nvidia-smi --query-compute-apps=pid,used_memory` (or `pmon`) for **that PID only**, every 30 s for 20–30 min.
+- Sample VRAM for **that PID only**, every 30 s for 20–30 min.
+  - `nvidia-smi --query-compute-apps=pid,used_memory` may list only compute contexts; a Vulkan renderer may show up only as a type-G process (I).
+  - The first gate run must confirm the PID appears. If it doesn't, fall back to `nvidia-smi pmon -s m` or the process table.
 - Fail if the VRAM slope is above a threshold (G: 100 MiB/hr).
 - **Not proven:** whether the flatscreen private server reproduces the leak. If it doesn't, the leak is in the XR path, and the gate has to run on the live session, which is Taylor's call.
 
@@ -210,8 +217,8 @@ That is Taylor's "only what I can physically reach", in code.
 
 - **Hand on a panel:** pinch = BTN_LEFT press and release (`curved_pointer.rs`, `pressed("select", |h| &h.index)`) (M).
 - **No hand scroll path exists** (M).
-  - Scroll comes in only as a Pointer's `"scroll"` datamap, which is the controller's key (`oxr_controller.rs` L1070) (M).
-  - The mouse beam publishes `scroll_continuous` and `scroll_discrete` instead (M), which panels receive through asteroids `MouseHandler` (`xr.rs` ~L321) (M).
+  - In `curved_pointer.rs`, scroll comes in only as an input's `"scroll"` datamap, which is the controller's key (`oxr_controller.rs` L1070) (M).
+  - The mouse beam publishes `scroll_continuous` and `scroll_discrete` instead (M). Panels probably receive those through asteroids `MouseHandler` (`xr.rs` ~L321) (I: not traced).
 - The panel side already accepts `ScrollSource::Finger` → `Touch` (`xr.rs` L125) (M). That gives GTK and Chromium kinetic scrolling with a stop on release (I).
 
 ### Data shape first
@@ -337,8 +344,8 @@ On the palm position instead of the pinch point, at 300 ms / 10 mm: 3 scroll, 3 
 
 ## Questions for Taylor (max 5)
 
-1. **Ray origin:** should the ray come from your shoulder through the pinch (Quest style, steadier) or along your palm (today's palm-reach)? And should it be visible all the time, or only while your hand is raised?
+1. **Ray origin:** should the ray come from your shoulder through the pinch (Quest style, steadier) or along your palm (today's palm-reach)?
 2. **Launching:** may the hand-ray client be launched into your live session as its own process, or should it wait until a session restart bundles everything?
-3. **Where should "home" be for the bead and widgets:** relative to where you look when you press Super+Ctrl+R, or fixed in the room? And at what height do you want the bead: chest, or lower ring as now?
+3. **Where should "home" be for the bead and widgets:** relative to where you look when you press Super+Ctrl+R, or fixed in the room?
 4. **A long still pinch on a window** (3 s, no movement): what should it do? A plain click, a right-click/long-press, or nothing?
 5. **Recovery:** when perf is bad, may one button restart WiVRn and Stardust in order without asking, or should it only show what it would restart and wait for you?
