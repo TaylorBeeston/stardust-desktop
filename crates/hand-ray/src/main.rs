@@ -13,7 +13,8 @@
 //!
 //! Usage:
 //!   hand-ray                         run (needs STARDUST_INSTANCE set explicitly;
-//!                                    HAND_RAY_NEAR_M=0.03..0.5 overrides near reach, 0.15 m)
+//!                                    HAND_RAY_NEAR_M=0.03..0.5 overrides near reach, 0.15 m;
+//!                                    HAND_RAY_GATE=0 turns the intent gate off)
 //!   hand-ray mode shoulder|palm|toggle|show   switch the live ray origin (bind to a key)
 //! Logs `RAY_READY`, `RAY_MODE`, `RAY_EVENT {json}` (locked / released / press_ignored /
 //! visibility) and `RAY_STATE {json}` (twice a second per tracked hand).
@@ -28,8 +29,8 @@ use gluon_ipc::{Liveness as _, Node};
 use hand_ray::controller::is_near;
 use hand_ray::mode::{mode_path, read_mode, write_mode};
 use hand_ray::{
-    Event, FrameIn, HandGeom, HeadPose, Hit, Out, Phase, RayController, RayMode, RaySmoother,
-    Settings, lookback_ms_for, rank_hits, ray_for,
+    Event, FrameIn, GateSettings, GateWhy, HandGeom, HeadPose, Hit, IntentGate, Out, Phase,
+    RayController, RayMode, RaySmoother, Settings, gate, lookback_ms_for, rank_hits, ray_for,
 };
 use serde_json::json;
 use stardust_gestures::GestureObserver;
@@ -150,6 +151,8 @@ struct HandRig {
     side: Side,
     ctl: RayController,
     smoother: RaySmoother,
+    gate: IntentGate,
+    gate_why: Option<GateWhy>,
     shared: Arc<Mutex<Publish>>,
     beam: Node<InputMethod<Beam>>,
     beam_spatial: Spatial,
@@ -267,6 +270,8 @@ async fn new_rig(
     Ok(HandRig {
         side,
         ctl: RayController::new(settings),
+        gate: IntentGate::new(GateSettings::default()),
+        gate_why: None,
         smoother: RaySmoother::default(),
         shared,
         beam,
@@ -299,6 +304,8 @@ async fn main() {
         panic!("refusing to guess a server: set STARDUST_INSTANCE explicitly");
     }
     let debug_hits = std::env::var_os("HAND_RAY_DEBUG_HITS").is_some();
+    // HAND_RAY_GATE=0 turns the intent gate off (always armed); hover stays quiet either way
+    let gate_enabled = std::env::var("HAND_RAY_GATE").map_or(true, |v| v != "0");
     // near reach is tunable without a rebuild (the wrist menu's field sits ~15 cm from the
     // left pinch point, right at the default)
     let mut settings = Settings::default();
@@ -353,7 +360,7 @@ async fn main() {
     let mut adapter = SuisAdapter::new();
     let start = Instant::now();
     info!(
-        "RAY_READY mode={} near_m={} mode_file={} (set={from_file}) hmd={} profile_dir={}",
+        "RAY_READY mode={} near_m={} gate={gate_enabled} mode_file={} (set={from_file}) hmd={} profile_dir={}",
         mode.as_str(),
         settings.near_m,
         mode_file.display(),
@@ -491,6 +498,30 @@ async fn main() {
                 .map(|(id, e)| (id.id, e.value.distance))
                 .collect();
             let near = tracked && sensed.iter().any(|(_, d)| is_near(*d, &rig.ctl.settings));
+            // the intent gate: the ray is drawn, and a pinch may lock, only while armed
+            let curl = sample.and_then(|(_, p, _)| p.curl());
+            let gate_why = rig.gate.step(now_ms, geom.map(|g| (g.pinch, curl)), &head);
+            let armed = !gate_enabled || rig.gate.armed();
+            let feats = geom.map(|g| gate::features(g.pinch, &head));
+            // log arm / disarm transitions (not every settling flicker between disarm reasons)
+            let was_live = matches!(rig.gate_why, Some(GateWhy::Armed | GateWhy::Settling));
+            let is_live = matches!(gate_why, GateWhy::Armed | GateWhy::Settling);
+            if rig.gate_why != Some(gate_why) && (was_live || is_live || rig.gate_why.is_none()) {
+                info!(
+                    "RAY_GATE {}",
+                    json!({
+                        "side": side_name(rig.side),
+                        "state": gate_why.as_str(),
+                        "head": head_src,
+                        "forward_m": feats.map(|f| f.forward),
+                        "height_m": feats.map(|f| f.height),
+                        "dist_head_m": feats.map(|f| f.dist_head),
+                        "curl_m": curl,
+                        "at_ms": now_ms.round(),
+                    })
+                );
+            }
+            rig.gate_why = Some(gate_why);
             let raw_hits: Vec<Hit> = rig
                 .beam
                 .handler()
@@ -518,6 +549,7 @@ async fn main() {
                 held: matches!(clutch, Some(ClutchState::Held { .. })),
                 suppressed: matches!(clutch, Some(ClutchState::Suppressed(_))),
                 near,
+                armed,
                 ray,
                 ranked: ranked.clone(),
             });
@@ -550,6 +582,10 @@ async fn main() {
                     "mode": mode.as_str(),
                     "head": head_src,
                     "at_ms": now_ms.round(),
+                    "gate": gate_why.as_str(),
+                    "forward_m": feats.map(|f| f.forward),
+                    "dist_head_m": feats.map(|f| f.dist_head),
+                    "height_m": feats.map(|f| f.height),
                 });
                 let detail = match ev {
                     Event::Locked {
@@ -584,6 +620,7 @@ async fn main() {
                     Phase::Locked { .. } => "locked",
                     Phase::NearOwned => "near_owned",
                     Phase::EmptyPinch => "empty_pinch",
+                    Phase::Disarmed => "disarmed_pinch",
                 };
                 info!(
                     "RAY_STATE {}",
@@ -594,6 +631,9 @@ async fn main() {
                         "phase": phase,
                         "visible": out.visible,
                         "near": near,
+                        "armed": armed,
+                        "gate": gate_why.as_str(),
+                        "sending": out.send_to.len(),
                         "held": matches!(clutch, Some(ClutchState::Held { .. })),
                         "origin": ray.map(|r| r.origin.to_array()),
                         "dir": ray.map(|r| r.dir.to_array()),

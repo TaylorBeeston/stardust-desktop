@@ -42,6 +42,7 @@ impl Rig {
             held,
             suppressed: false,
             near,
+            armed: true,
             ray: tracked.then(ray),
             ranked,
         })
@@ -244,11 +245,12 @@ fn ranking_drops_misses_and_our_own_field_and_puts_catch_alls_last() {
 }
 
 #[test]
-fn hover_sends_to_every_hit_and_a_pinch_locks_the_target_under_the_ray() {
+fn hover_is_quiet_and_a_pinch_locks_the_target_under_the_ray() {
     let mut r = Rig::new();
     let out = r.frame(true, false, false, vec![hit(7, 1.5), hit(8, 2.0)]);
     assert!(out.visible && !out.pressed);
-    assert_eq!(out.send_to, vec![7, 8]);
+    // quiet hover (M10b): drawn with a marker on the top hit, but nothing is sent
+    assert!(out.send_to.is_empty() && out.hit_point.is_some());
     r.frames(10, true, false, false, vec![hit(7, 1.5)]);
     let out = r.frame(true, true, false, vec![hit(7, 1.5)]);
     assert_eq!(locked(&out.events), vec![7]);
@@ -267,7 +269,10 @@ fn hover_sends_to_every_hit_and_a_pinch_locks_the_target_under_the_ray() {
         "one unpressed frame to the target"
     );
     let out = r.frame(true, false, false, vec![hit(9, 1.0)]);
-    assert_eq!(out.send_to, vec![9], "then back to hovering");
+    assert!(
+        out.send_to.is_empty() && out.visible,
+        "then back to quiet hovering"
+    );
 }
 
 #[test]
@@ -364,6 +369,7 @@ fn a_suppression_ends_the_lock() {
         held: false,
         suppressed: true,
         near: false,
+        armed: true,
         ray: Some(ray()),
         ranked: vec![hit(7, 1.5)],
     });
@@ -420,6 +426,7 @@ fn the_aim_from_before_the_press_is_kept_for_the_whole_drag() {
             held,
             suppressed: false,
             near: false,
+            armed: true,
             ray: Some(r),
             ranked: vec![hit(7, 1.5)],
         })
@@ -466,6 +473,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
             held: false,
             suppressed: false,
             near: false,
+            armed: true,
             ray: Some(turned(d)),
             ranked: vec![hit(7, 1.5)],
         });
@@ -477,6 +485,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
         held: true,
         suppressed: false,
         near: false,
+        armed: true,
         ray: Some(turned(40.0)),
         ranked: vec![hit(7, 1.5)],
     });
@@ -484,4 +493,94 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
         out.ray.unwrap().angle_to(&turned(40.0)).to_degrees() < 0.1,
         "40° is not corrected"
     );
+}
+
+#[test]
+fn a_disarmed_hand_draws_nothing_sends_nothing_and_cannot_lock() {
+    let mut c = RayController::new(Settings::default());
+    let mut t = 0.0;
+    let mut step = |c: &mut RayController, held: bool, armed: bool| {
+        t += DT;
+        c.step(FrameIn {
+            at_ms: t,
+            tracked: true,
+            held,
+            suppressed: false,
+            near: false,
+            armed,
+            ray: Some(ray()),
+            ranked: vec![hit(7, 1.5)],
+        })
+    };
+    for _ in 0..30 {
+        let o = step(&mut c, false, false);
+        assert!(!o.visible && o.send_to.is_empty());
+    }
+    let o = step(&mut c, true, false);
+    assert!(o.events.contains(&Event::PressIgnored {
+        reason: IgnoreReason::NotArmed
+    }));
+    assert!(o.send_to.is_empty() && !o.visible);
+    // arming while still pinched does not grab: release first
+    for _ in 0..30 {
+        assert!(step(&mut c, true, true).send_to.is_empty());
+    }
+    for _ in 0..30 {
+        step(&mut c, false, true);
+    }
+    let o = step(&mut c, true, true);
+    assert_eq!(o.locked, Some(7));
+    // a lock in progress is not dropped when the gate disarms (only release/fist/loss end it)
+    let o = step(&mut c, true, false);
+    assert_eq!((o.locked, o.pressed), (Some(7), true));
+}
+
+#[test]
+fn the_intent_gate_arms_after_a_dwell_in_front_and_disarms_near_the_head_or_on_a_fist() {
+    use hand_ray::{GateSettings, GateWhy, HeadPose, IntentGate};
+    let head = HeadPose {
+        position: Vec3::new(0.0, 1.6, 0.0),
+        orientation: Quat::IDENTITY,
+    };
+    let mut g = IntentGate::new(GateSettings::default());
+    let aim = Vec3::new(0.15, 1.35, -0.45); // in front, chest-high, 0.5 m from the head
+    let mut t = 0.0;
+    let mut go = |g: &mut IntentGate, p: Option<(Vec3, Option<f32>)>, ms: f64| {
+        let mut why = GateWhy::Untracked;
+        let end = t + ms;
+        while t < end {
+            t += DT;
+            why = g.step(t, p, &head);
+        }
+        why
+    };
+    assert_eq!(
+        go(&mut g, Some((aim, Some(0.12))), 100.0),
+        GateWhy::Settling
+    );
+    assert_eq!(go(&mut g, Some((aim, Some(0.12))), 100.0), GateWhy::Armed);
+    // scratching the head: the hand right beside the head
+    assert_eq!(
+        go(
+            &mut g,
+            Some((Vec3::new(0.12, 1.7, -0.05), Some(0.12))),
+            20.0
+        ),
+        GateWhy::NearHead
+    );
+    assert!(!g.armed());
+    // back in front, then a fist
+    go(&mut g, Some((aim, Some(0.12))), 200.0);
+    assert!(g.armed());
+    assert_eq!(go(&mut g, Some((aim, Some(0.05))), 20.0), GateWhy::Fist);
+    // a dropped hand (by the hip) and a hand behind the face plane
+    assert_eq!(
+        go(&mut g, Some((Vec3::new(0.2, 0.7, -0.3), Some(0.12))), 20.0),
+        GateWhy::Dropped
+    );
+    assert_eq!(
+        go(&mut g, Some((Vec3::new(0.4, 1.4, 0.0), Some(0.12))), 20.0),
+        GateWhy::Behind
+    );
+    assert_eq!(go(&mut g, None, 20.0), GateWhy::Untracked);
 }

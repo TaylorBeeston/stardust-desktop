@@ -120,6 +120,8 @@ pub struct FrameIn {
     /// The M8 clutch is `Suppressed` (fist or poke).
     pub suppressed: bool,
     pub near: bool,
+    /// The intent gate ([`crate::gate::IntentGate`]) is armed: the hand is up to aim.
+    pub armed: bool,
     pub ray: Option<Ray>,
     /// From [`rank_hits`], for the current ray.
     pub ranked: Vec<Hit>,
@@ -140,12 +142,16 @@ pub enum Phase {
     NearOwned,
     /// Pinched with nothing under the (look-back) ray: no lock until release.
     EmptyPinch,
+    /// Pinched while the intent gate was not armed: nothing until release.
+    Disarmed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IgnoreReason {
     NearReach,
     NoTarget,
+    /// The intent gate was not armed (now or at the look-back).
+    NotArmed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,8 +205,8 @@ pub struct RayController {
     phase: Phase,
     prev_held: bool,
     last_ray: Option<Ray>,
-    /// (at, top hit, ray) per frame, newest last; trimmed to a second.
-    history: VecDeque<(f64, Option<Hit>, Option<Ray>)>,
+    /// (at, top hit, ray, armed) per frame, newest last; trimmed to a second.
+    history: VecDeque<(f64, Option<Hit>, Option<Ray>, bool)>,
     visible: Option<(bool, &'static str)>,
 }
 
@@ -221,15 +227,15 @@ impl RayController {
 
     /// The top hit and ray as they were `lookback_ms` before `at`: the newest entry at or
     /// before that time, else the oldest one there is.
-    fn aimed(&self, at: f64) -> (Option<Hit>, Option<Ray>) {
+    fn aimed(&self, at: f64) -> (Option<Hit>, Option<Ray>, bool) {
         let cut = at - self.settings.lookback_ms;
         self.history
             .iter()
             .rev()
             .find(|(t, ..)| *t <= cut)
             .or(self.history.front())
-            .map(|(_, h, r)| (*h, *r))
-            .unwrap_or((None, None))
+            .map(|(_, h, r, a)| (*h, *r, *a))
+            .unwrap_or((None, None, false))
     }
     /// The rotation taking `live` back to `aimed`, if within `max_correction_deg`.
     fn correction(&self, live: Option<Ray>, aimed: Option<Ray>) -> (Quat, f32) {
@@ -299,7 +305,7 @@ impl RayController {
                     }
                 }
             }
-            Phase::NearOwned | Phase::EmptyPinch if f.held && f.tracked => {
+            Phase::NearOwned | Phase::EmptyPinch | Phase::Disarmed if f.held && f.tracked => {
                 out.visible = matches!(self.phase, Phase::EmptyPinch) && f.ray.is_some() && !f.near;
                 out.ray = f.ray;
             }
@@ -311,7 +317,12 @@ impl RayController {
                             reason: IgnoreReason::NearReach,
                         });
                         self.phase = Phase::NearOwned;
-                    } else if let (Some(h), aimed_ray) = self.aimed(f.at_ms) {
+                    } else if !f.armed && !self.aimed(f.at_ms).2 {
+                        out.events.push(Event::PressIgnored {
+                            reason: IgnoreReason::NotArmed,
+                        });
+                        self.phase = Phase::Disarmed;
+                    } else if let (Some(h), aimed_ray, _) = self.aimed(f.at_ms) {
                         let (correction, correction_deg) = self.correction(f.ray, aimed_ray);
                         out.events.push(Event::Locked {
                             target: h.target,
@@ -343,13 +354,15 @@ impl RayController {
                         out.visible = f.ray.is_some();
                     }
                 } else if f.tracked
+                    && f.armed
                     && !f.near
                     && !f.held
                     && let Some(r) = f.ray
                 {
+                    // quiet hover: drawn (with our own hit marker) but nothing is sent, so
+                    // no app and no desktop cursor hears the ray until a pinch locks
                     out.ray = Some(r);
                     out.visible = true;
-                    out.send_to = f.ranked.iter().map(|h| h.target).collect();
                     out.hit_point = f.ranked.first().map(|h| r.at(h.deepest));
                 }
             }
@@ -357,7 +370,7 @@ impl RayController {
         // history of what the ray was on (only while tracked)
         if f.tracked {
             self.history
-                .push_back((f.at_ms, f.ranked.first().copied(), f.ray));
+                .push_back((f.at_ms, f.ranked.first().copied(), f.ray, f.armed));
             while self
                 .history
                 .front()
@@ -373,6 +386,8 @@ impl RayController {
             "shown"
         } else if f.near {
             "near"
+        } else if !f.armed {
+            "disarmed"
         } else if f.ray.is_none() {
             "no-ray"
         } else {
