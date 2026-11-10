@@ -35,6 +35,8 @@ pub enum Unit {
     Metres,
     Ratio,
     Millis,
+    MetresPerSecond,
+    Degrees,
 }
 impl Unit {
     /// Display scale and suffix (metres shown in millimetres).
@@ -43,6 +45,8 @@ impl Unit {
             Unit::Metres => format!("{:.1} mm", v * 1000.0),
             Unit::Ratio => format!("{v:.2}"),
             Unit::Millis => format!("{v:.0} ms"),
+            Unit::MetresPerSecond => format!("{v:.2} m/s"),
+            Unit::Degrees => format!("{v:.0}°"),
         }
     }
 }
@@ -153,6 +157,23 @@ pub mod ids {
     pub const PINCH_REARM_MS: &str = "gesture.index_pinch.rearm_ms";
     pub const MAX_GAP_MS: &str = "engine.max_gap_ms";
     pub const STALE_AFTER_MS: &str = "engine.stale_after_ms";
+
+    // Motion primitives (`crate::motion`). Stored and hashed only when not at their default.
+    pub const DRAG_START_M: &str = "motion.drag.start_m";
+    pub const FLICK_MIN_SPEED: &str = "motion.flick.min_speed_mps";
+    pub const FLICK_WINDOW_MS: &str = "motion.flick.window_ms";
+    pub const FLICK_COOLDOWN_MS: &str = "motion.flick.cooldown_ms";
+    pub const ROLL_START_DEG: &str = "motion.roll.start_deg";
+    pub const GRAB_CURL_M: &str = "motion.grab.curl_m";
+    pub const SWIPE_MIN_DISTANCE_M: &str = "motion.swipe.min_distance_m";
+    pub const SWIPE_MIN_SPEED: &str = "motion.swipe.min_speed_mps";
+    pub const SWIPE_MAX_DURATION_MS: &str = "motion.swipe.max_duration_ms";
+    pub const SWIPE_COOLDOWN_MS: &str = "motion.swipe.cooldown_ms";
+    pub const CIRCLE_START_DEG: &str = "motion.circle.start_deg";
+    pub const CIRCLE_START_WINDOW_MS: &str = "motion.circle.start_window_ms";
+    pub const CIRCLE_MIN_RADIUS_M: &str = "motion.circle.min_radius_m";
+    pub const CIRCLE_MAX_RADIUS_M: &str = "motion.circle.max_radius_m";
+    pub const POINT_LEAD_M: &str = "motion.point.lead_m";
 }
 
 struct Def {
@@ -292,6 +313,183 @@ const DEFS: &[Def] = &[
     },
 ];
 
+const fn mdef(
+    id: &'static str,
+    label: &'static str,
+    unit: Unit,
+    default: f64,
+    min: f64,
+    max: f64,
+    per_turn: f64,
+) -> Def {
+    Def {
+        id,
+        label,
+        unit,
+        default,
+        min,
+        max,
+        per_turn,
+        constraint: None,
+        related: &[],
+    }
+}
+
+/// Motion thresholds (`crate::motion`). Provisional starter guesses, not fitted. A value equal
+/// to its default is not stored, so it never enters the definition hash: profiles written
+/// before these existed keep their exact hashes.
+const MOTION_DEFS: &[Def] = &[
+    mdef(
+        ids::DRAG_START_M,
+        "Pinch drag: begins after moving",
+        Unit::Metres,
+        0.010,
+        0.0,
+        0.10,
+        0.010,
+    ),
+    mdef(
+        ids::FLICK_MIN_SPEED,
+        "Pinch flick: release speed ≥",
+        Unit::MetresPerSecond,
+        0.70,
+        0.10,
+        5.0,
+        0.50,
+    ),
+    mdef(
+        ids::FLICK_WINDOW_MS,
+        "Pinch flick: velocity window",
+        Unit::Millis,
+        80.0,
+        20.0,
+        300.0,
+        50.0,
+    ),
+    mdef(
+        ids::FLICK_COOLDOWN_MS,
+        "Pinch flick: cooldown",
+        Unit::Millis,
+        250.0,
+        0.0,
+        2000.0,
+        250.0,
+    ),
+    mdef(
+        ids::ROLL_START_DEG,
+        "Pinch roll: begins after turning",
+        Unit::Degrees,
+        15.0,
+        1.0,
+        90.0,
+        10.0,
+    ),
+    mdef(
+        ids::GRAB_CURL_M,
+        "Grab: all fingertips within",
+        Unit::Metres,
+        0.050,
+        0.020,
+        0.090,
+        0.010,
+    ),
+    mdef(
+        ids::SWIPE_MIN_DISTANCE_M,
+        "Swipe (experiment): distance ≥",
+        Unit::Metres,
+        0.15,
+        0.03,
+        0.60,
+        0.05,
+    ),
+    mdef(
+        ids::SWIPE_MIN_SPEED,
+        "Swipe (experiment): speed ≥",
+        Unit::MetresPerSecond,
+        0.80,
+        0.10,
+        5.0,
+        0.50,
+    ),
+    mdef(
+        ids::SWIPE_MAX_DURATION_MS,
+        "Swipe (experiment): within",
+        Unit::Millis,
+        450.0,
+        100.0,
+        2000.0,
+        250.0,
+    ),
+    mdef(
+        ids::SWIPE_COOLDOWN_MS,
+        "Swipe (experiment): cooldown",
+        Unit::Millis,
+        400.0,
+        0.0,
+        3000.0,
+        250.0,
+    ),
+    mdef(
+        ids::CIRCLE_START_DEG,
+        "Circle (experiment): begins after",
+        Unit::Degrees,
+        90.0,
+        10.0,
+        360.0,
+        30.0,
+    ),
+    mdef(
+        ids::CIRCLE_START_WINDOW_MS,
+        "Circle (experiment): …within",
+        Unit::Millis,
+        1500.0,
+        200.0,
+        5000.0,
+        500.0,
+    ),
+    mdef(
+        ids::CIRCLE_MIN_RADIUS_M,
+        "Circle (experiment): radius ≥",
+        Unit::Metres,
+        0.020,
+        0.005,
+        0.10,
+        0.010,
+    ),
+    mdef(
+        ids::CIRCLE_MAX_RADIUS_M,
+        "Circle (experiment): radius ≤",
+        Unit::Metres,
+        0.20,
+        0.05,
+        0.50,
+        0.05,
+    ),
+    mdef(
+        ids::POINT_LEAD_M,
+        "Point (experiment): index leads by",
+        Unit::Metres,
+        0.025,
+        0.005,
+        0.080,
+        0.010,
+    ),
+];
+
+fn def_of(id: &str) -> Option<(&'static Def, bool)> {
+    DEFS.iter()
+        .find(|d| d.id == id)
+        .map(|d| (d, false))
+        .or_else(|| MOTION_DEFS.iter().find(|d| d.id == id).map(|d| (d, true)))
+}
+
+fn value_or_default(values: &BTreeMap<ParameterId, f64>, id: &str) -> Option<f64> {
+    values
+        .get(&ParameterId::new(id))
+        .copied()
+        .or_else(|| def_of(id).map(|(d, _)| d.default))
+}
+
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in bytes {
@@ -347,8 +545,33 @@ impl Profile {
     pub fn values(&self) -> &BTreeMap<ParameterId, f64> {
         &self.values
     }
+    /// A parameter's value (a motion parameter not stored is at its default). Panics on an id
+    /// that is not in the catalogue.
     pub fn value(&self, id: &str) -> f64 {
-        self.values[&ParameterId::new(id)]
+        value_or_default(&self.values, id).unwrap_or_else(|| panic!("unknown parameter {id}"))
+    }
+    /// Thresholds for [`crate::motion`], with the engine's gap and staleness limits.
+    pub fn motion(&self) -> crate::motion::MotionSettings {
+        let v = |id: &str| self.value(id) as f32;
+        crate::motion::MotionSettings {
+            drag_start_m: v(ids::DRAG_START_M),
+            flick_min_speed_mps: v(ids::FLICK_MIN_SPEED),
+            flick_window_ms: v(ids::FLICK_WINDOW_MS),
+            flick_cooldown_ms: v(ids::FLICK_COOLDOWN_MS),
+            roll_start_rad: v(ids::ROLL_START_DEG).to_radians(),
+            grab_curl_m: v(ids::GRAB_CURL_M),
+            swipe_min_distance_m: v(ids::SWIPE_MIN_DISTANCE_M),
+            swipe_min_speed_mps: v(ids::SWIPE_MIN_SPEED),
+            swipe_max_duration_ms: v(ids::SWIPE_MAX_DURATION_MS),
+            swipe_cooldown_ms: v(ids::SWIPE_COOLDOWN_MS),
+            circle_start_rad: v(ids::CIRCLE_START_DEG).to_radians(),
+            circle_start_window_ms: v(ids::CIRCLE_START_WINDOW_MS),
+            circle_min_radius_m: v(ids::CIRCLE_MIN_RADIUS_M),
+            circle_max_radius_m: v(ids::CIRCLE_MAX_RADIUS_M),
+            point_lead_m: v(ids::POINT_LEAD_M),
+            max_gap_ms: self.engine.max_gap_ms as f32,
+            stale_after_ms: self.engine.stale_after_ms as f32,
+        }
     }
     pub fn parameters(&self) -> &[ParameterDescriptor] {
         &self.catalogue
@@ -383,15 +606,13 @@ impl Profile {
 
 impl ProfileDraft {
     pub fn get(&self, id: &str) -> Option<f64> {
-        self.values.get(&ParameterId::new(id)).copied()
+        value_or_default(&self.values, id)
     }
     /// Range-checked set. Cross-parameter constraints are checked in [`Self::validate`], and are
     /// reported, never silently "fixed".
     pub fn set(&mut self, id: &ParameterId, value: f64) -> Result<(), Error> {
-        let def = DEFS
-            .iter()
-            .find(|d| d.id == id.as_str())
-            .ok_or_else(|| Error::UnknownParameter(id.0.clone()))?;
+        let (def, motion) =
+            def_of(id.as_str()).ok_or_else(|| Error::UnknownParameter(id.0.clone()))?;
         if !value.is_finite() || value < def.min || value > def.max {
             return Err(Error::ParameterOutOfRange {
                 id: id.0.clone(),
@@ -400,7 +621,12 @@ impl ProfileDraft {
                 max: def.max,
             });
         }
-        self.values.insert(id.clone(), value);
+        if motion && value == def.default {
+            // at its default a motion value is not stored, so it cannot change the hash
+            self.values.remove(id);
+        } else {
+            self.values.insert(id.clone(), value);
+        }
         Ok(())
     }
     pub fn revision(mut self, revision: u64) -> Self {
@@ -409,8 +635,11 @@ impl ProfileDraft {
     }
 
     pub fn validate(self) -> Result<Profile, Error> {
-        let v = |id: &str| self.values[&ParameterId::new(id)];
+        let v = |id: &str| value_or_default(&self.values, id).expect("catalogued id");
         let mut problems = Vec::new();
+        if v(ids::CIRCLE_MIN_RADIUS_M) >= v(ids::CIRCLE_MAX_RADIUS_M) {
+            problems.push("circle min radius must be < max radius".to_string());
+        }
         if v(ids::PINCH_GAP_EXIT) < v(ids::PINCH_GAP_ENTER) + 0.002 - 1e-9 {
             problems.push(format!(
                 "pinch release gap {} must be ≥ enter {} + 2 mm",
@@ -514,6 +743,7 @@ impl ProfileDraft {
         };
         let catalogue = DEFS
             .iter()
+            .chain(MOTION_DEFS)
             .map(|d| ParameterDescriptor {
                 id: ParameterId::new(d.id),
                 label: d.label.into(),

@@ -123,3 +123,27 @@ fn guided_save_on_the_real_session_refuses_in_plain_words_where_the_old_flow_pas
     assert_eq!(s.store().head().unwrap(), 2, "head unchanged");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Milestone 8 added `motion.*` parameters. Every stored revision and every recorded take of
+/// the real session must still rebuild to its recorded definition hash, and every take must
+/// still replay to exactly its live event log.
+#[test]
+fn real_revisions_and_takes_keep_their_hashes_after_motion_parameters() {
+    let Some(dir) = data() else { return };
+    let store = gesture_lab::store::ProfileStore::open(&dir, "local-user").unwrap();
+    let history = store.history().unwrap();
+    assert!(!history.is_empty(), "the real session committed revisions");
+    for r in &history {
+        let p = gesture_lab::replay::profile_of(&r.values, r.revision).unwrap();
+        assert_eq!(p.definition_hash(), r.definition_hash, "revision {}", r.revision);
+    }
+    store.load_head_profile().unwrap();
+    let mut n = 0;
+    for id in take::list_takes(&dir) {
+        let t = take::load_take(&dir, &id).unwrap();
+        let c = gesture_lab::replay::compare_with_live(&t).unwrap();
+        assert!(c.equal, "{id}: {:?}", c.first_difference);
+        n += 1;
+    }
+    println!("M8 HASHES: {} revisions and {n} takes unchanged", history.len());
+}

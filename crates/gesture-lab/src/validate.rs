@@ -147,11 +147,17 @@ pub const VALIDATABLE: &[&str] = &["index_pinch", "palm_up_hold", crate::fit::OP
 pub fn changed_gestures(candidate: &Profile, baseline: &Profile) -> (Vec<String>, Vec<String>) {
     let mut gestures = std::collections::BTreeSet::new();
     let mut blocked = Vec::new();
-    for (k, v) in candidate.values() {
-        if (baseline.value(k.as_str()) - v).abs() < 1e-12 {
+    // the union of both maps: a motion value reset to its default is absent from one of them
+    let keys: std::collections::BTreeSet<&str> = candidate
+        .values()
+        .keys()
+        .chain(baseline.values().keys())
+        .map(|k| k.as_str())
+        .collect();
+    for id in keys {
+        if (baseline.value(id) - candidate.value(id)).abs() < 1e-12 {
             continue;
         }
-        let id = k.as_str();
         if id.starts_with("pose.index_pinch.") || id.starts_with("gesture.index_pinch.") {
             gestures.insert("index_pinch".to_string());
         } else if id.starts_with("pose.palm_up.") || id.starts_with("gesture.palm_up_hold.") {

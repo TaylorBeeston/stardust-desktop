@@ -832,6 +832,16 @@ fn changed_parameters_without_a_recipe_block_validation() {
     // open hand has a (pose-level) recipe since milestone 5; engine settings still have none
     assert_eq!(g, vec!["open_hand".to_string()]);
     assert_eq!(blocked, vec![ids::MAX_GAP_MS.to_string()]);
+
+    // motion thresholds have no lab recipe yet: changing one blocks, in either direction
+    let mut d = head.edit();
+    d.set(&ParameterId::new(ids::FLICK_MIN_SPEED), 1.5).unwrap();
+    let flick = d.validate().unwrap();
+    let (g, blocked) = gesture_lab::validate::changed_gestures(&flick, &head);
+    assert!(g.is_empty());
+    assert_eq!(blocked, vec![ids::FLICK_MIN_SPEED.to_string()]);
+    let (_, blocked) = gesture_lab::validate::changed_gestures(&head, &flick);
+    assert_eq!(blocked, vec![ids::FLICK_MIN_SPEED.to_string()], "reset to default");
 }
 
 // ---------------- time-range labels ----------------
