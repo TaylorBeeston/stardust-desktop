@@ -14,6 +14,19 @@ Source paths are relative to:
 - **`molecules`**, the crates.io `stardust-xr-molecules 0.53.0-rc.1`;
 - **`asteroids`**, the git checkout `05aea7b` that `Cargo.lock` resolves through `[patch.crates-io]` (M).
 
+## Taylor's answers (Nov 10, 1:07 PM) and what changed
+
+1. **Ray origin:** build both (shoulder through the pinch, and along the palm), with a live
+   switch. The default is shoulder, and each commit logs its mode. Built in M10: see
+   `HAND-RAY.md`.
+2. **Launching:** OK into the live session once the private-server sim tests pass. Roadie
+   does the launch.
+3. **Recenter:** the bead and widgets stay fixed in the room, as now. Head-relative placement
+   is dropped from item 2.
+4. **A long still pinch on a window** is a **right-click**. That's for the later scroll slice
+   (item 3); not built.
+5. **No recovery tool:** restarting WiVRn covers it. Dropped from scope.
+
 ## The one finding behind all three items
 
 Today a hand can only reach what is near it. The server's hand input method is a *points* query:
