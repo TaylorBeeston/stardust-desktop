@@ -69,15 +69,21 @@ hand-ray mode shoulder|palm|toggle|show
 
 ## Launching into the live session (Roadie)
 
-Only after the private-server drive passes; see Verification.
+Only after the private-server drive passes; see Verification. **Read the first risk below
+(host-mirror panels) before launching.**
 
 ```
 W=/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab
-STARDUST_INSTANCE=stardust-0 setsid nohup "$W/target/gesture-verify/release/hand-ray" \
-  >> "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hand-ray.log" 2>&1 < /dev/null &
-echo $! > "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hand-ray.pid"
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+pid=$(bash -c 'STARDUST_INSTANCE=stardust-0 setsid nohup "$1" >> "$2/hand-ray.log" 2>&1 < /dev/null & echo $!' \
+  _ "$W/target/gesture-verify/release/hand-ray" "$RUN")
+sleep 0.5; [ "$(cat /proc/$pid/comm 2>/dev/null)" = hand-ray ] && echo "$pid" > "$RUN/hand-ray.pid"
 ```
 
+- **Why `bash -c`:** there's no job control in it, so `setsid` doesn't fork and `$!` is the
+  real PID. The `comm` check confirms it before the PID file is written.
+- **Optional:** add `HAND_RAY_NEAR_M=0.10` after `STARDUST_INSTANCE=stardust-0` to shrink
+  near reach (see the wrist-menu risk). The default is 0.15.
 - **To stop it:** kill that recorded PID only.
 - **No restart needed:** it's an ordinary client.
 - **Watch it:** `grep -E 'RAY_(READY|MODE|EVENT)' "$XDG_RUNTIME_DIR/hand-ray.log"`.
@@ -106,10 +112,31 @@ echo $! > "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hand-ray.pid"
       hand was last seen. A hand back in view still pinched doesn't grab until a fresh pinch.
     - **D.** `hand-ray mode palm` switches the live ray, a palm-mode pinch locks (logged
       `mode: palm`) and moves the target, and it switches back.
-  - Screenshots: far hover, far drag (orange locked ray on the green box), near, palm drag.
+  - Screenshots:
+    - **far drag:** the orange locked ray and marker on the green box, beside the lab panel;
+    - **near:** the box next to the hand, and no ray;
+    - **palm drag:** an orange ray into the box, turned to face along the ray (Align mode).
+    - The sim hand itself isn't drawn; the hand shown is the lab's guide hand.
 
 ## Known risks
 
+- **It will act on Taylor's host-mirror panels (M: code).**
+  - Panels route a `Pointer` by its ray (`curved_pointer.rs` `snapshot_hit`), feed the
+    hovering input to `on_motion` (the host cursor), and click on `select` > 0.5. The
+    open-palm suppression filters only `Hand` input, not a `Pointer`.
+  - hand-ray hovers like a mouse: an unpressed Pointer goes to every hit. So while a ray
+    crosses comms, jira or the terminal, it will **probably move the real desktop cursor**,
+    competing with his mouse. A pinch there locks the panel and **clicks or drags** in that
+    window.
+  - That is the M9 goal ("usable on Wayland windows"), but the hover-moves-cursor part may be
+    unwelcome. Whether to launch before panels are excluded or hover-only is limited is
+    **Roadie's or Taylor's call**. I added no heuristic.
+- **The wrist menu may hide the left-hand ray (I).**
+  - `wrist-menu` runs live and keeps a box field 4.5 cm up and 7.5 cm back from the left palm
+    (`wrist_menu.rs` L679 and L660). By the synthetic hand's proportions, that's roughly
+    15 cm from the left pinch point, right at the near-reach default.
+  - The left ray may flicker or stay hidden whenever the menu shows. `HAND_RAY_NEAR_M=0.10`
+    is the knob; check in the headset.
 - **Another client holding the hand (I).** While a hand is captured, the server sends it
   only to the capturer. That is the repo's model, which `sim_hands` copies.
   - So hand-ray sees no hand data, and treats it like tracking loss: the ray hides, and a lock
@@ -143,8 +170,11 @@ echo $! > "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hand-ray.pid"
 
 ## Headset checklist (Taylor)
 
+0. Point the ray across a host-mirror window without pinching. Does the desktop cursor
+   follow the ray? If that's unwanted, stop the app and tell Roadie.
 1. With the app launched, a grey ray comes from each hand. It hides when your hand is within
-   a hand's width of a widget.
+   a hand's width of a widget. Raise your left wrist with the wrist menu showing: does the
+   left ray stay hidden?
 2. Point at the battery 1–2 m away. The ray turns cyan; pinch and it turns orange. Move your
    hand and the battery follows; let go and it stays.
 3. Do the same with Protostar's hexagon and a desk toy.
