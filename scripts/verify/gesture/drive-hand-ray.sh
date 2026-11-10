@@ -7,7 +7,9 @@
 #   C. tracking loss counts as release (TrackingLost, target let go) and a hand that comes
 #      back still pinched does not grab until a fresh pinch;
 #   D. the live mode switch (hand-ray mode palm) changes the ray and a palm-mode pinch grabs;
-#   E. (M10b) a fist during a far drag releases it (Suppressed) and the target is let go.
+#   E. (M10b) a fist during a far drag releases it (Suppressed) and the target is let go;
+#   F. (M10b) quiet hover: the ray sends nothing to any app unless a pinch holds a lock;
+#   G. (M10b) intent gate: a hand beside the head is disarmed (no ray) and its pinch is ignored.
 # The sim hand is moved clear of the lab's own fields first (they count as near reach).
 # Usage: scripts/verify/gesture/drive-hand-ray.sh  (exit 0 only if every check passes)
 set -uo pipefail
@@ -102,6 +104,16 @@ AWAY="0.45 -0.05 0.25"
   "$H" hands pose 0.015 -0.2 0.04 || fail; sleep 0.8   # close the pinch into a fist
   "$H" shot fist >/dev/null || fail
   "$H" hands pinch off || fail; sleep 0.5
+  "$H" client-stop fist
+
+  echo "== G. a hand at the head is disarmed"
+  # pinch point ~(0.12, -0.05, -0.08) from the eye point: beside the head (scratching)
+  mark gate
+  "$H" hands nudge 0.16 0.18 0.43 || fail; sleep 1.0
+  "$H" shot gate-at-head >/dev/null || fail
+  "$H" hands pinch on || fail; sleep 0.6
+  "$H" hands pinch off || fail; sleep 0.4
+  "$H" hands nudge $AWAY || fail; sleep 1.0   # back in front: re-arms
   mark end
 } 2>&1 | tee -a "$E/hand-ray.log"
 [[ -e "$E/FAILED" ]] && { echo "a drive step failed (see the log above)"; rc=1; }
@@ -133,13 +145,17 @@ def moved(name):
     if not ready or not stop: return 0.0
     return sum((a - b) ** 2 for a, b in zip(ready[0], stop[-1])) ** 0.5
 def whats(name): return [x["what"] for x in target(name) if x["what"] != "moved"]
-far, near, loss, rearm, mode, fist = ev("far", "near"), ev("near", "loss"), ev("loss", "rearm"), ev("rearm", "mode"), ev("mode", "fist"), ev("fist", "end")
+far, near, loss, rearm, mode, fist = ev("far", "near"), ev("near", "loss"), ev("loss", "rearm"), ev("rearm", "mode"), ev("mode", "fist"), ev("fist", "gate")
+gate = ev("gate", "end")
+states = [json.loads(m.group(1)) for l in lines if (m := re.search(r"RAY_STATE (\{.*\})", l))]
+gates = [json.loads(m.group(1)) for l in lines[marks["gate"]:marks["end"]] if (m := re.search(r"RAY_GATE (\{.*\})", l))]
 mode_lines = [l for l in lines[marks["mode"]:marks["fist"]] if "RAY_MODE" in l]
 summary = {
     "far_locks": kind(far, "locked"), "far_releases": kind(far, "released"), "far_moved_m": moved("far"),
     "near_events": near, "loss_events": loss, "rearm_events": rearm, "mode_events": mode,
     "palm_moved_m": moved("palm"), "lost_moved_m": moved("lost"), "mode_lines": mode_lines,
-    "fist_events": fist, "fist_moved_m": moved("fist"),
+    "fist_events": fist, "fist_moved_m": moved("fist"), "gate_events": gate, "gate_lines": gates,
+    "states_hover_sending": sum(1 for x in states if x.get("sending", 0) > 0 and x.get("role") not in ("locked", "release")), "states": len(states),
     "targets": {n: whats(n) for n in ["far", "near", "lost", "palm", "fist"]},
 }
 L = lambda es: kind(es, "locked")
@@ -162,6 +178,10 @@ checks = {
         len(L(mode)) == 1 and L(mode)[0]["mode"] == "palm" and moved("palm") >= 0.05,
     "E. a fist during a far drag ended the lock as Suppressed": len(L(fist)) == 1 and [r["reason"] for r in R(fist)] == ["Suppressed"],
     "E. the fisted target was let go": whats("fist")[:3] == ["ready", "grab_start", "grab_stop"],
+    "F. quiet hover: the ray sent to an app only for a lock (or its release frame)": len(states) > 20 and all(x.get("sending", 0) == 0 or x.get("role") in ("locked", "release") for x in states),
+    "G. the hand beside the head disarmed the gate (near_head) and hid the ray": any(g["state"] == "near_head" for g in gates) and any(e["event"] == "visibility" and not e["visible"] and e["why"] == "disarmed" for e in gate),
+    "G. its pinch was ignored (NotArmed) and nothing locked": [e["reason"] for e in kind(gate, "press_ignored")] == ["NotArmed"] and not L(gate),
+    "G. back in front the gate re-armed": any(g["state"] == "armed" for g in gates),
     "M10b. every lock logged its aim correction": all("aim_correction_deg" in e for e in L(far) + L(loss) + L(rearm) + L(mode) + L(fist)),
 }
 (E / "hand-ray-summary.json").write_text(json.dumps({"checks": checks, "detail": summary, "passed": all(checks.values())}, indent=1) + "\n")
