@@ -126,6 +126,9 @@ pub struct FrameIn {
     pub near: bool,
     /// The intent gate ([`crate::gate::IntentGate`]) is armed: the hand is up to aim.
     pub armed: bool,
+    /// While a pinch closure is active ([`crate::onset::PinchOnset`]): when it started (the
+    /// gap's last peak, before the fingers moved).
+    pub onset: Option<f64>,
     pub ray: Option<Ray>,
     /// From [`rank_hits`], for the current ray.
     pub ranked: Vec<Hit>,
@@ -137,10 +140,18 @@ pub enum Phase {
     Locked {
         target: TargetId,
         since_ms: f64,
-        distance: f32,
-        /// Rotation from the live ray at the press back to the aimed (look-back) ray, kept for
-        /// the whole lock so the pinch's aim shift never reaches the target.
+        /// Along the ray to the hit (None for a catch-all target such as the bead's sphere).
+        distance: Option<f32>,
+        /// Rotation from the live ray back to the aim, kept for the whole lock so the
+        /// pinch's aim shift never reaches the target.
         correction: Quat,
+        /// The aim at the lock (the pre-onset ray, or the look-back one).
+        aim: Ray,
+        /// Origin offset from the live ray to the aim (kept, like `correction`).
+        offset: Vec3,
+        /// While the pinch is still closing / settling the published ray *is* `aim`, exactly;
+        /// `correction` and `offset` are re-taken each frame so the hand-over is seamless.
+        pinned: bool,
     },
     /// Pinched while in near reach: the ray stays out until release.
     NearOwned,
@@ -173,6 +184,9 @@ pub enum Event {
         distance: f32,
         /// How far the press had swung the ray from the aimed one (degrees, before correction).
         correction_deg: f32,
+        /// The aim came from the pinch onset (frozen before the fingers moved), not the
+        /// fixed look-back.
+        from_onset: bool,
     },
     Released {
         target: TargetId,
@@ -212,7 +226,17 @@ pub struct RayController {
     /// (at, top hit, ray, armed) per frame, newest last; trimmed to a second.
     history: VecDeque<(f64, Option<Hit>, Option<Ray>, bool)>,
     visible: Option<(bool, &'static str)>,
+    /// The aim frozen at the pinch onset: (top hit, ray, armed) from just before it.
+    frozen: Option<(Option<Hit>, Option<Ray>, bool)>,
 }
+
+/// A compact target (not a catch-all field the ray starts inside).
+fn compact(h: &Hit, s: &Settings) -> bool {
+    h.min_distance >= -s.catch_all_depth_m
+}
+
+/// The length of the drawn ray when it hits nothing compact.
+pub const OPEN_RAY_M: f32 = 4.0;
 
 impl RayController {
     pub fn new(settings: Settings) -> Self {
@@ -223,6 +247,7 @@ impl RayController {
             last_ray: None,
             history: VecDeque::new(),
             visible: None,
+            frozen: None,
         }
     }
     pub fn phase(&self) -> Phase {
@@ -237,6 +262,16 @@ impl RayController {
             .iter()
             .rev()
             .find(|(t, ..)| *t <= cut)
+            .or(self.history.front())
+            .map(|(_, h, r, a)| (*h, *r, *a))
+            .unwrap_or((None, None, false))
+    }
+    /// The newest history entry at or before `at` (else the oldest).
+    fn entry_at(&self, at: f64) -> (Option<Hit>, Option<Ray>, bool) {
+        self.history
+            .iter()
+            .rev()
+            .find(|(t, ..)| *t <= at)
             .or(self.history.front())
             .map(|(_, h, r, a)| (*h, *r, *a))
             .unwrap_or((None, None, false))
@@ -265,15 +300,43 @@ impl RayController {
         if !f.tracked {
             self.history.clear();
         }
+        // freeze the aim the moment a closure starts (from just before it); drop it when the
+        // closure ends without a lock
+        if !matches!(self.phase, Phase::Locked { .. }) {
+            match f.onset {
+                Some(start) if self.frozen.is_none() => self.frozen = Some(self.entry_at(start)),
+                Some(_) => {}
+                None => self.frozen = None,
+            }
+        }
         match self.phase {
             Phase::Locked {
                 target,
                 since_ms,
                 distance,
-                correction,
+                mut correction,
+                aim,
+                mut offset,
+                pinned,
             } => {
+                // still closing / settling: re-take the correction so the published ray stays
+                // exactly the aim; once settled, keep it
+                let pinned = pinned && f.onset.is_some();
+                if pinned && let Some(live) = f.ray {
+                    correction = Quat::from_rotation_arc(live.dir, aim.dir);
+                    offset = aim.origin - live.origin;
+                }
+                self.phase = Phase::Locked {
+                    target,
+                    since_ms,
+                    distance,
+                    correction,
+                    aim,
+                    offset,
+                    pinned,
+                };
                 let fix = |r: Ray| Ray {
-                    origin: r.origin,
+                    origin: r.origin + offset,
                     dir: (correction * r.dir).normalize(),
                 };
                 let end = if !f.tracked {
@@ -300,12 +363,16 @@ impl RayController {
                         self.phase = Phase::Idle;
                     }
                     None => {
-                        out.ray = self.last_ray.map(fix);
+                        out.ray = if pinned {
+                            Some(aim)
+                        } else {
+                            self.last_ray.map(fix)
+                        };
                         out.send_to = vec![target];
                         out.pressed = f.at_ms - since_ms >= self.settings.prime_ms;
                         out.locked = Some(target);
                         out.visible = f.ray.is_some();
-                        out.hit_point = out.ray.map(|r| r.at(distance));
+                        out.hit_point = distance.and_then(|d| out.ray.map(|r| r.at(d)));
                     }
                 }
             }
@@ -321,29 +388,62 @@ impl RayController {
                             reason: IgnoreReason::NearReach,
                         });
                         self.phase = Phase::NearOwned;
-                    } else if !f.armed && !self.aimed(f.at_ms).2 {
+                    } else if !f.armed && !self.frozen.unwrap_or(self.aimed(f.at_ms)).2 {
                         out.events.push(Event::PressIgnored {
                             reason: IgnoreReason::NotArmed,
                         });
                         self.phase = Phase::Disarmed;
-                    } else if let (Some(h), aimed_ray, _) = self.aimed(f.at_ms) {
-                        let (correction, correction_deg) = self.correction(f.ray, aimed_ray);
+                    } else if let (Some(h), aimed_ray, _) =
+                        self.frozen.unwrap_or_else(|| self.aimed(f.at_ms))
+                    {
+                        let from_onset = self.frozen.is_some();
+                        let (correction, correction_deg) = if from_onset {
+                            // zero blending: the pre-onset aim, however far the closure swung
+                            match (f.ray, aimed_ray) {
+                                (Some(l), Some(a)) => (
+                                    Quat::from_rotation_arc(l.dir, a.dir),
+                                    l.angle_to(&a).to_degrees(),
+                                ),
+                                _ => (Quat::IDENTITY, 0.0),
+                            }
+                        } else {
+                            self.correction(f.ray, aimed_ray)
+                        };
+                        let distance = compact(&h, &self.settings).then_some(h.deepest);
+                        let live = f.ray;
+                        let aim = aimed_ray.or(live).unwrap_or(Ray {
+                            origin: Vec3::ZERO,
+                            dir: Vec3::NEG_Z,
+                        });
+                        let offset = match (from_onset, live) {
+                            (true, Some(l)) => aim.origin - l.origin,
+                            _ => Vec3::ZERO,
+                        };
                         out.events.push(Event::Locked {
                             target: h.target,
                             at_ms: f.at_ms,
                             distance: h.deepest,
                             correction_deg,
+                            from_onset,
                         });
                         self.phase = Phase::Locked {
                             target: h.target,
                             since_ms: f.at_ms,
-                            distance: h.deepest,
+                            distance,
                             correction,
+                            aim,
+                            offset,
+                            pinned: from_onset,
                         };
-                        out.ray = f.ray.map(|r| Ray {
-                            origin: r.origin,
-                            dir: (correction * r.dir).normalize(),
-                        });
+                        self.frozen = None;
+                        out.ray = if from_onset {
+                            Some(aim)
+                        } else {
+                            f.ray.map(|r| Ray {
+                                origin: r.origin,
+                                dir: (correction * r.dir).normalize(),
+                            })
+                        };
                         // with quiet hover the target has not seen the ray yet: unpressed for
                         // `prime_ms` first (as a mouse moves onto something before it clicks),
                         // so the press is an edge it can act on
@@ -351,7 +451,7 @@ impl RayController {
                         out.pressed = false;
                         out.locked = Some(h.target);
                         out.visible = f.ray.is_some();
-                        out.hit_point = out.ray.map(|r| r.at(h.deepest));
+                        out.hit_point = distance.and_then(|d| out.ray.map(|r| r.at(d)));
                     } else {
                         out.events.push(Event::PressIgnored {
                             reason: IgnoreReason::NoTarget,
@@ -366,11 +466,26 @@ impl RayController {
                     && !f.held
                     && let Some(r) = f.ray
                 {
-                    // quiet hover: drawn (with our own hit marker) but nothing is sent, so
-                    // no app and no desktop cursor hears the ray until a pinch locks
-                    out.ray = Some(r);
+                    // quiet hover: drawn (with our own hit marker) but nothing compact hears it,
+                    // so no panel and no desktop cursor moves until a pinch locks. Catch-all
+                    // targets (the bead's sphere) do get it, unpressed, so the bead can show
+                    // it is under the ray. While a closure is active the ray is frozen.
+                    let (fh, fr) = match self.frozen {
+                        Some((h, Some(fr), _)) => (h.into_iter().collect::<Vec<_>>(), fr),
+                        _ => (f.ranked.clone(), r),
+                    };
+                    out.ray = Some(fr);
                     out.visible = true;
-                    out.hit_point = f.ranked.first().map(|h| r.at(h.deepest));
+                    out.hit_point = fh
+                        .iter()
+                        .find(|h| compact(h, &self.settings))
+                        .map(|h| fr.at(h.deepest));
+                    out.send_to = f
+                        .ranked
+                        .iter()
+                        .filter(|h| !compact(h, &self.settings))
+                        .map(|h| h.target)
+                        .collect();
                 }
             }
         }

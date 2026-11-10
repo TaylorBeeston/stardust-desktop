@@ -535,6 +535,7 @@ fn ray_aim_shift_at_real_pinch_onsets() {
                     suppressed: false,
                     near: false,
                     armed: true,
+                    onset: None,
                     ray: r,
                     ranked: vec![Hit {
                         target: 1,

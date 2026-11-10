@@ -43,6 +43,7 @@ impl Rig {
             suppressed: false,
             near,
             armed: true,
+            onset: None,
             ray: tracked.then(ray),
             ranked,
         })
@@ -380,6 +381,7 @@ fn a_suppression_ends_the_lock() {
         suppressed: true,
         near: false,
         armed: true,
+        onset: None,
         ray: Some(ray()),
         ranked: vec![hit(7, 1.5)],
     });
@@ -437,6 +439,7 @@ fn the_aim_from_before_the_press_is_kept_for_the_whole_drag() {
             suppressed: false,
             near: false,
             armed: true,
+            onset: None,
             ray: Some(r),
             ranked: vec![hit(7, 1.5)],
         })
@@ -484,6 +487,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
             suppressed: false,
             near: false,
             armed: true,
+            onset: None,
             ray: Some(turned(d)),
             ranked: vec![hit(7, 1.5)],
         });
@@ -496,6 +500,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
         suppressed: false,
         near: false,
         armed: true,
+        onset: None,
         ray: Some(turned(40.0)),
         ranked: vec![hit(7, 1.5)],
     });
@@ -518,6 +523,7 @@ fn a_disarmed_hand_draws_nothing_sends_nothing_and_cannot_lock() {
             suppressed: false,
             near: false,
             armed,
+            onset: None,
             ray: Some(ray()),
             ranked: vec![hit(7, 1.5)],
         })
@@ -596,4 +602,180 @@ fn the_intent_gate_arms_after_a_dwell_in_front_and_disarms_near_the_head_or_on_a
         GateWhy::Behind
     );
     assert_eq!(go(&mut g, None, 20.0), GateWhy::Untracked);
+}
+
+#[test]
+fn pinch_onset_traces_a_closure_back_to_where_it_began_and_cancels_a_near_miss() {
+    use hand_ray::PinchOnset;
+    let mut o = PinchOnset::default();
+    let mut t = 0.0;
+    let mut feed = |o: &mut PinchOnset, gap: f32, held: bool| {
+        t += DT;
+        (t, o.step(t, Some(gap), held))
+    };
+    // open and still for 300 ms
+    let mut t_start = 0.0;
+    for _ in 0..27 {
+        let (now, s) = feed(&mut o, 0.070, false);
+        assert_eq!(s, None);
+        t_start = now;
+    }
+    // the closure begins after the last open frame (t_start), 70 -> 10 mm over 300 ms
+    let mut seen = None;
+    for i in 1..=27 {
+        let g = 0.070 - 0.060 * i as f32 / 27.0;
+        let (now, s) = feed(&mut o, g, false);
+        if let Some(s) = s {
+            seen.get_or_insert((now, s));
+        }
+    }
+    let (detected, start) = seen.expect("onset detected before the latch");
+    assert!(
+        detected > t_start + 50.0,
+        "detected when the gap is under the approach"
+    );
+    assert!(
+        (start - t_start).abs() <= DT + 1e-6,
+        "start {start} vs {t_start}"
+    );
+    // latched, then settles: the closure ends
+    let mut ended = false;
+    for _ in 0..40 {
+        if feed(&mut o, 0.010, true).1.is_none() {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "settled after the latch");
+    // a near-miss: closes to 35 mm, reopens without a pinch -> cancelled
+    let mut o = PinchOnset::default();
+    for _ in 0..20 {
+        feed(&mut o, 0.070, false);
+    }
+    let mut any = false;
+    for i in 1..=20 {
+        any |= feed(&mut o, 0.070 - 0.035 * i as f32 / 20.0, false)
+            .1
+            .is_some();
+    }
+    assert!(any);
+    let mut cancelled = false;
+    for i in 1..=20 {
+        cancelled |= feed(&mut o, 0.035 + 0.030 * i as f32 / 20.0, false)
+            .1
+            .is_none();
+    }
+    assert!(cancelled, "reopening cancels it");
+}
+
+#[test]
+fn the_aim_is_frozen_at_the_onset_and_the_lock_is_exactly_that_ray() {
+    // aimed straight ahead; the closure starts at frame 30 and swings the ray 8° by the
+    // latch at frame 50; the lock (and the drag while settling) is exactly the pre-onset ray
+    let turned = |deg: f32| Ray {
+        origin: ray().origin + Vec3::X * deg * 0.001,
+        dir: Quat::from_rotation_y(-deg.to_radians()) * Vec3::NEG_Z,
+    };
+    let mut c = RayController::new(Settings::default());
+    let mut t = 0.0;
+    let mut onset_start = None;
+    let mut last = hand_ray::Out::default();
+    for i in 0..80 {
+        t += DT;
+        let closing = i >= 30;
+        if i == 30 {
+            onset_start = Some(t);
+        }
+        let swing = if closing {
+            (8.0 * (i - 30) as f32 / 20.0).min(8.0)
+        } else {
+            0.0
+        };
+        let held = i >= 50;
+        last = c.step(FrameIn {
+            at_ms: t,
+            tracked: true,
+            held,
+            suppressed: false,
+            near: false,
+            armed: true,
+            // the detector reports the start while closing / settling (until frame 65)
+            onset: if (32..65).contains(&i) {
+                onset_start
+            } else {
+                None
+            },
+            ray: Some(turned(swing)),
+            ranked: vec![hit(7, 1.5)],
+        });
+        if (32..65).contains(&i) {
+            let r = last.ray.unwrap();
+            assert!(
+                r.angle_to(&turned(0.0)).to_degrees() < 1e-3,
+                "frame {i}: frozen"
+            );
+            assert!(
+                (r.origin - turned(0.0).origin).length() < 1e-5,
+                "frame {i}: origin frozen"
+            );
+        }
+        if i == 50 {
+            let from = last.events.iter().find_map(|e| match e {
+                Event::Locked {
+                    from_onset,
+                    correction_deg,
+                    ..
+                } => Some((*from_onset, *correction_deg)),
+                _ => None,
+            });
+            assert_eq!(from.map(|f| f.0), Some(true));
+            assert!((from.unwrap().1 - 8.0).abs() < 0.1);
+        }
+    }
+    // settled: the hand turning further moves the ray from the frozen aim by the same amount
+    t += DT;
+    let out = c.step(FrameIn {
+        at_ms: t,
+        tracked: true,
+        held: true,
+        suppressed: false,
+        near: false,
+        armed: true,
+        onset: None,
+        ray: Some(turned(18.0)),
+        ranked: vec![hit(7, 1.5)],
+    });
+    let a = out.ray.unwrap().angle_to(&turned(10.0)).to_degrees();
+    assert!(
+        a < 0.05,
+        "after settling the drag follows the hand from the frozen aim ({a}°)"
+    );
+    let _ = last;
+}
+
+#[test]
+fn an_armed_ray_is_drawn_into_open_space_and_a_catch_all_target_is_hovered_not_hit() {
+    let mut r = Rig::new();
+    // nothing under the ray: still drawn, no marker, nothing sent
+    let out = r.frame(true, false, false, vec![]);
+    assert!(out.visible && out.hit_point.is_none() && out.send_to.is_empty());
+    // only the bead's 6 m catch-all sphere under the ray: no hit point at the ray origin
+    // (it used to draw the ray zero-length), and the bead hears the hover so it can show it
+    let bead = Hit {
+        target: 24,
+        min_distance: -5.4,
+        deepest: 0.001,
+    };
+    let out = r.frame(true, false, false, vec![bead]);
+    assert!(out.visible && out.hit_point.is_none());
+    assert_eq!((out.send_to.clone(), out.pressed), (vec![24], false));
+    // a compact panel in front of it: the marker is on the panel, and the panel hears nothing
+    let out = r.frame(true, false, false, vec![hit(7, 1.5), bead]);
+    assert!((out.hit_point.unwrap() - ray().at(1.5)).length() < 1e-5);
+    assert_eq!(out.send_to, vec![24]);
+    // pinching on the bead alone locks it (target 24) with no hit point
+    r.frames(20, true, false, false, vec![bead]);
+    let out = r.frame(true, true, false, vec![bead]);
+    assert_eq!(out.locked, Some(24));
+    assert!(out.hit_point.is_none());
 }

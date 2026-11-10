@@ -30,7 +30,8 @@ use hand_ray::controller::is_near;
 use hand_ray::mode::{mode_path, read_mode, write_mode};
 use hand_ray::{
     Event, FrameIn, GateSettings, GateWhy, HandGeom, HeadPose, Hit, IntentGate, Out, Phase,
-    RayController, RayMode, RaySmoother, Settings, gate, lookback_ms_for, rank_hits, ray_for,
+    PinchOnset, RayController, RayMode, RaySmoother, Settings, controller::OPEN_RAY_M, gate,
+    lookback_ms_for, rank_hits, ray_for,
 };
 use serde_json::json;
 use stardust_gestures::GestureObserver;
@@ -151,6 +152,7 @@ struct HandRig {
     side: Side,
     ctl: RayController,
     smoother: RaySmoother,
+    onset: PinchOnset,
     gate: IntentGate,
     gate_why: Option<GateWhy>,
     shared: Arc<Mutex<Publish>>,
@@ -188,13 +190,27 @@ fn ray_lines(out: &Out) -> Vec<Line> {
     let color = match (out.locked, out.hit_point) {
         (Some(_), _) => rgba_linear!(1.0, 0.55, 0.1, 1.0),
         (None, Some(_)) => rgba_linear!(0.3, 0.9, 1.0, 0.9),
-        (None, None) => rgba_linear!(0.9, 0.9, 1.0, 0.45),
+        (None, None) => rgba_linear!(0.9, 0.9, 1.0, 0.6),
     };
-    let end = out.hit_point.unwrap_or_else(|| r.at(1.5));
+    // armed: always drawn, to the compact hit or a fixed length into open space (M10c)
+    let end = out.hit_point.unwrap_or_else(|| r.at(OPEN_RAY_M));
     let mut lines = vec![Line {
-        points: vec![lp(r.origin, 0.002, color), lp(end, 0.004, color)],
+        points: vec![lp(r.origin, 0.003, color), lp(end, 0.003, color)],
         cyclic: false,
     }];
+    if out.hit_point.is_none() {
+        // a faint dot at the end, so the far end of an open ray is findable
+        let dot = rgba_linear!(0.9, 0.9, 1.0, 0.35);
+        for axis in [Vec3::X, Vec3::Y] {
+            lines.push(Line {
+                points: vec![
+                    lp(end - axis * 0.02, 0.012, dot),
+                    lp(end + axis * 0.02, 0.012, dot),
+                ],
+                cyclic: false,
+            });
+        }
+    }
     if let Some(h) = out.hit_point {
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             lines.push(Line {
@@ -270,6 +286,7 @@ async fn new_rig(
     Ok(HandRig {
         side,
         ctl: RayController::new(settings),
+        onset: PinchOnset::default(),
         gate: IntentGate::new(GateSettings::default()),
         gate_why: None,
         smoother: RaySmoother::default(),
@@ -498,6 +515,16 @@ async fn main() {
                 .map(|(id, e)| (id.id, e.value.distance))
                 .collect();
             let near = tracked && sensed.iter().any(|(_, d)| is_near(*d, &rig.ctl.settings));
+            // pinch onset: freezes the aim from before the fingers started closing (M10c)
+            let gap = sample.and_then(|(_, p, _)| {
+                let (a, b) = (p.thumb_tip?, p.index_tip?);
+                Some(Vec3::from(a).distance(Vec3::from(b)))
+            });
+            let onset = rig.onset.step(
+                now_ms,
+                gap,
+                matches!(clutch, Some(ClutchState::Held { .. })),
+            );
             // the intent gate: the ray is drawn, and a pinch may lock, only while armed
             let curl = sample.and_then(|(_, p, _)| p.curl());
             let gate_why = rig.gate.step(now_ms, geom.map(|g| (g.pinch, curl)), &head);
@@ -550,6 +577,7 @@ async fn main() {
                 suppressed: matches!(clutch, Some(ClutchState::Suppressed(_))),
                 near,
                 armed,
+                onset,
                 ray,
                 ranked: ranked.clone(),
             });
@@ -592,9 +620,10 @@ async fn main() {
                         target,
                         distance,
                         correction_deg,
+                        from_onset,
                         ..
                     } => {
-                        json!({"event": "locked", "target": target, "distance_m": distance, "aim_correction_deg": correction_deg})
+                        json!({"event": "locked", "target": target, "distance_m": distance, "aim_correction_deg": correction_deg, "aim_from": if *from_onset { "onset" } else { "lookback" }})
                     }
                     Event::Released {
                         target,
@@ -634,7 +663,7 @@ async fn main() {
                         "armed": armed,
                         "gate": gate_why.as_str(),
                         "sending": out.send_to.len(),
-                        "role": if out.send_to.is_empty() { "none" } else if out.locked.is_some() { "locked" } else { "release" },
+                        "role": if out.send_to.is_empty() { "none" } else if out.locked.is_some() { "locked" } else if matches!(rig.ctl.phase(), Phase::Idle) && out.ray.is_some() && out.visible { "hover_catchall" } else { "release" },
                         "held": matches!(clutch, Some(ClutchState::Held { .. })),
                         "origin": ray.map(|r| r.origin.to_array()),
                         "dir": ray.map(|r| r.dir.to_array()),
