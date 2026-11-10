@@ -19,6 +19,8 @@
 //!   carry `<x0> <y0> <z0> <x1> <y1> <z1>`  reach, pinch at the first point, carry, let go
 //!                       3 cm above the second (the playground)
 //!   pinch on|off        hold a pinch (or relax) where the hand is, without moving it
+//!   pose `<pinch_gap_m> <palm_up> <spread_m>`  hold any synthetic pose in place (e.g. a fist:
+//!                       `pose 0.015 -0.2 0.04`)
 //!   glide `<dx> <dy> <dz> <ms>`  move the hand smoothly to that offset from home over `ms`,
 //!                       keeping its pose (a pinched drag at a distance)
 //! Positions are client-root metres (all clients share the root in flatscreen).
@@ -334,6 +336,25 @@ fn command(state: &Mutex<SimState>, line: &str) {
                 synthetic::PoseParams::RELAXED
             };
             info!("SCRIPT_DONE pinch {on} frames=0");
+        }
+        (Some("pose"), Some(first)) => {
+            let v: Vec<f32> = std::iter::once(first)
+                .chain(parts.by_ref())
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            if let [pinch_gap_m, palm_up, spread_m] = v[..] {
+                s.playing = None;
+                s.moving = None;
+                s.visible = true;
+                s.pose = synthetic::PoseParams {
+                    pinch_gap_m,
+                    palm_up,
+                    spread_m,
+                };
+                info!("SCRIPT_DONE pose frames=0");
+            } else {
+                info!("SCRIPT_DONE {line} error=bad-pose");
+            }
         }
         (Some("glide"), Some(first)) => {
             let v: Vec<f64> = std::iter::once(first)

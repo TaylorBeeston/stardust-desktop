@@ -6,7 +6,8 @@
 #   B. near reach wins: the ray hides and a near pinch never locks;
 #   C. tracking loss counts as release (TrackingLost, target let go) and a hand that comes
 #      back still pinched does not grab until a fresh pinch;
-#   D. the live mode switch (hand-ray mode palm) changes the ray and a palm-mode pinch grabs.
+#   D. the live mode switch (hand-ray mode palm) changes the ray and a palm-mode pinch grabs;
+#   E. (M10b) a fist during a far drag releases it (Suppressed) and the target is let go.
 # The sim hand is moved clear of the lab's own fields first (they count as near reach).
 # Usage: scripts/verify/gesture/drive-hand-ray.sh  (exit 0 only if every check passes)
 set -uo pipefail
@@ -89,11 +90,23 @@ AWAY="0.45 -0.05 0.25"
   "$H" hands pinch off || fail; sleep 0.5
   "$H" client-exec ray mode shoulder || fail
   sleep 1.2
+  "$H" client-stop palm
+
+  echo "== E. a fist releases a far drag"
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+  mark fist
+  target fist "$(on_ray 0.9)"
+  sleep 1.5
+  "$H" hands pinch on || fail; sleep 0.5
+  "$H" hands glide 0.40 0.0 0.25 500 || fail
+  "$H" hands pose 0.015 -0.2 0.04 || fail; sleep 0.8   # close the pinch into a fist
+  "$H" shot fist >/dev/null || fail
+  "$H" hands pinch off || fail; sleep 0.5
   mark end
 } 2>&1 | tee -a "$E/hand-ray.log"
 [[ -e "$E/FAILED" ]] && { echo "a drive step failed (see the log above)"; rc=1; }
 cp "$RAYLOG" "$E/ray-before-down.log"
-for t in far near lost palm; do cp "$RUNDIR/logs/client-$t.log" "$E/target-$t.log" 2>/dev/null || true; done
+for t in far near lost palm fist; do cp "$RUNDIR/logs/client-$t.log" "$E/target-$t.log" 2>/dev/null || true; done
 python3 -I - "$E" <<'PY' || rc=1
 import json, re, sys
 from pathlib import Path
@@ -120,13 +133,14 @@ def moved(name):
     if not ready or not stop: return 0.0
     return sum((a - b) ** 2 for a, b in zip(ready[0], stop[-1])) ** 0.5
 def whats(name): return [x["what"] for x in target(name) if x["what"] != "moved"]
-far, near, loss, rearm, mode = ev("far", "near"), ev("near", "loss"), ev("loss", "rearm"), ev("rearm", "mode"), ev("mode", "end")
-mode_lines = [l for l in lines[marks["mode"]:marks["end"]] if "RAY_MODE" in l]
+far, near, loss, rearm, mode, fist = ev("far", "near"), ev("near", "loss"), ev("loss", "rearm"), ev("rearm", "mode"), ev("mode", "fist"), ev("fist", "end")
+mode_lines = [l for l in lines[marks["mode"]:marks["fist"]] if "RAY_MODE" in l]
 summary = {
     "far_locks": kind(far, "locked"), "far_releases": kind(far, "released"), "far_moved_m": moved("far"),
     "near_events": near, "loss_events": loss, "rearm_events": rearm, "mode_events": mode,
     "palm_moved_m": moved("palm"), "lost_moved_m": moved("lost"), "mode_lines": mode_lines,
-    "targets": {n: whats(n) for n in ["far", "near", "lost", "palm"]},
+    "fist_events": fist, "fist_moved_m": moved("fist"),
+    "targets": {n: whats(n) for n in ["far", "near", "lost", "palm", "fist"]},
 }
 L = lambda es: kind(es, "locked")
 R = lambda es: kind(es, "released")
@@ -146,6 +160,9 @@ checks = {
     "D. the mode file switched the live ray to palm and back": any("RAY_MODE palm" in l for l in mode_lines) and any("RAY_MODE shoulder" in l for l in mode_lines),
     "D. a palm-mode pinch locked (mode logged as palm) and moved the target":
         len(L(mode)) == 1 and L(mode)[0]["mode"] == "palm" and moved("palm") >= 0.05,
+    "E. a fist during a far drag ended the lock as Suppressed": len(L(fist)) == 1 and [r["reason"] for r in R(fist)] == ["Suppressed"],
+    "E. the fisted target was let go": whats("fist")[:3] == ["ready", "grab_start", "grab_stop"],
+    "M10b. every lock logged its aim correction": all("aim_correction_deg" in e for e in L(far) + L(loss) + L(rearm) + L(mode) + L(fist)),
 }
 (E / "hand-ray-summary.json").write_text(json.dumps({"checks": checks, "detail": summary, "passed": all(checks.values())}, indent=1) + "\n")
 for k, v in checks.items():
