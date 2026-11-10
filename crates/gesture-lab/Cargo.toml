@@ -37,3 +37,6 @@ derive-where = "1"
 [dependencies.stardust-xr-asteroids]
 version = "0.53.0-rc.1"
 git = "https://github.com/StardustXR/asteroids.git"
+
+[dev-dependencies]
+hand-ray = { path = "../hand-ray" }

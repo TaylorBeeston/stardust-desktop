@@ -425,3 +425,195 @@ fn motion_false_fires_on_real_takes() {
         ub(virt_begins_any, minutes)
     );
 }
+
+/// M10b: how far the hand ray swings while a pinch closes, on the real takes, before and after
+/// the aim stabilisation. The takes have no head pose: the head is assumed at the lab root
+/// (`HeadPose::ASSUMED`), so the shoulder is a fixed point. "Aim" is the ray 300 ms (and
+/// 250 ms) before the pinch latches, with the fingers still open; the error is the angle
+/// between the ray the target gets and that aim, at the press and 100 / 200 ms into the hold.
+/// Prints `M10B …` lines (p50 / max over the pinches).
+#[test]
+fn ray_aim_shift_at_real_pinch_onsets() {
+    use glam::Vec3;
+    use hand_gestures::{Finger, JointId, PoseLatch, ids};
+    use hand_ray::{
+        FrameIn, HandGeom, HeadPose, Hit, Ray, RayController, RayMode, RaySmoother, Settings,
+        lookback_ms_for, ray_for, shoulder,
+    };
+    let Some(dir) = data() else { return };
+    let head = HeadPose::ASSUMED;
+    // per pinch: (t ms relative to the latch, geometry)
+    let mut pinches: Vec<Vec<(f64, HandGeom)>> = Vec::new();
+    for id in take::list_takes(&dir) {
+        let t = take::load_take(&dir, &id).unwrap();
+        let profile =
+            gesture_lab::replay::profile_of(&t.header.profile_values, t.header.profile_revision)
+                .unwrap();
+        let mut e = hand_gestures::Engine::new(profile);
+        let mut series: Vec<(f64, HandGeom, PoseLatch)> = Vec::new();
+        for input in &t.inputs {
+            let f = e.push(input.clone()).unwrap();
+            let hand_gestures::EngineInput::Observed(s) = input else {
+                continue;
+            };
+            let latch = f
+                .latches
+                .iter()
+                .find(|l| l.track == s.track() && l.pose == ids::INDEX_PINCH)
+                .map(|l| l.latch)
+                .unwrap_or(PoseLatch::Inactive);
+            let p = hand_gestures::TrajectoryPoint::from_sample(s);
+            let root = s.joint(JointId::Metacarpal(Finger::Index)).known();
+            let (Some(pinch), Some(palm), Some(n), Some(root)) =
+                (p.pinch_point(), p.palm_position(), p.palm_normal(), root)
+            else {
+                continue;
+            };
+            let g = HandGeom {
+                right: s.side() == hand_gestures::Side::Right,
+                pinch: Vec3::from(pinch),
+                aim_root: Vec3::from(root.position.0),
+                palm: Vec3::from(palm),
+                palm_normal: Vec3::from(n),
+            };
+            series.push((s.at().0 as f64 / 1e6, g, latch));
+        }
+        for i in 1..series.len() {
+            if series[i].2 == PoseLatch::Active && series[i - 1].2 != PoseLatch::Active {
+                let t0 = series[i].0;
+                pinches.push(
+                    series
+                        .iter()
+                        .filter(|x| x.0 >= t0 - 600.0 && x.0 <= t0 + 300.0)
+                        .map(|x| (x.0 - t0, x.1))
+                        .collect(),
+                );
+            }
+        }
+    }
+    // the old shoulder ray: shoulder → pinch point (M10)
+    let old_shoulder = |g: &HandGeom| {
+        let v = g.pinch - shoulder(&head, g.right);
+        Ray {
+            origin: g.pinch,
+            dir: v.normalize(),
+        }
+    };
+    let deg = |a: &Ray, b: &Ray| a.angle_to(b).to_degrees();
+    let stat = |mut v: Vec<f32>| {
+        v.retain(|x| x.is_finite());
+        v.sort_by(|a, b| a.total_cmp(b));
+        (
+            v.get(v.len() / 2).copied().unwrap_or(f32::NAN),
+            v.last().copied().unwrap_or(f32::NAN),
+            v.len(),
+        )
+    };
+    // the ray the target gets, frame by frame, from the real controller (one target always
+    // under the ray, so every press locks): published ray at each sample
+    let published = |p: &[(f64, HandGeom)],
+                     raw: &dyn Fn(&HandGeom) -> Option<Ray>,
+                     lookback: f64,
+                     smooth: bool| {
+        let mut c = RayController::new(Settings {
+            lookback_ms: lookback,
+            ..Settings::default()
+        });
+        let mut sm = RaySmoother::default();
+        let mut last = None;
+        p.iter()
+            .map(|(t, g)| {
+                let r = raw(g).map(|r| {
+                    let dt = last.map_or(0.0, |l: f64| ((t - l) / 1000.0) as f32);
+                    if smooth { sm.push(r, dt) } else { r }
+                });
+                last = Some(*t);
+                let out = c.step(FrameIn {
+                    at_ms: *t,
+                    tracked: true,
+                    held: *t >= 0.0,
+                    suppressed: false,
+                    near: false,
+                    ray: r,
+                    ranked: vec![Hit {
+                        target: 1,
+                        min_distance: -0.05,
+                        deepest: 1.5,
+                    }],
+                });
+                (*t, out.ray)
+            })
+            .collect::<Vec<_>>()
+    };
+    let at = |v: &[(f64, Option<Ray>)], t: f64| v.iter().rev().find(|x| x.0 <= t).and_then(|x| x.1);
+    let report = |name: &str,
+                  raw: &dyn Fn(&HandGeom) -> Option<Ray>,
+                  lookback: f64,
+                  smooth: bool| {
+        for refw in [300.0, 250.0] {
+            let mut cols: [Vec<f32>; 3] = Default::default();
+            for p in &pinches {
+                let pubs = published(p, raw, lookback, smooth);
+                // the aim: the raw ray with the fingers still open
+                let Some(aim) = p
+                    .iter()
+                    .rev()
+                    .find(|x| x.0 <= -refw)
+                    .and_then(|x| raw(&x.1))
+                else {
+                    continue;
+                };
+                for (k, t) in [0.0, 100.0, 200.0].into_iter().enumerate() {
+                    cols[k].push(at(&pubs, t).map(|r| deg(&r, &aim)).unwrap_or(f32::NAN));
+                }
+            }
+            let [a, b, c] = cols.map(stat);
+            println!(
+                "M10B {name}: aim error vs ray {refw:.0} ms before the latch (deg, p50/max, n={}): at press {:.1}/{:.1}, +100 ms {:.1}/{:.1}, +200 ms {:.1}/{:.1}",
+                a.2, a.0, a.1, b.0, b.1, c.0, c.1
+            );
+        }
+    };
+    println!("M10B pinches: {}", pinches.len());
+    let new_shoulder = |g: &HandGeom| ray_for(RayMode::ShoulderPinch, g, &head);
+    let palm = |g: &HandGeom| ray_for(RayMode::Palm, g, &head);
+    report(
+        "shoulder BEFORE (pinch point, 60 ms, no correction)",
+        &|g| Some(old_shoulder(g)),
+        0.0,
+        false,
+    );
+    report(
+        "shoulder AFTER (hand base, 200 ms + correction)",
+        &new_shoulder,
+        lookback_ms_for(RayMode::ShoulderPinch),
+        false,
+    );
+    report(
+        "shoulder AFTER + one-euro",
+        &new_shoulder,
+        lookback_ms_for(RayMode::ShoulderPinch),
+        true,
+    );
+    for lb in [60.0, 100.0, 150.0, 200.0, 250.0] {
+        report(
+            &format!("shoulder sweep look-back {lb:.0} ms + one-euro"),
+            &new_shoulder,
+            lb,
+            true,
+        );
+    }
+    report("palm BEFORE (60 ms, no correction)", &palm, 0.0, false);
+    report(
+        "palm AFTER (200 ms + correction)",
+        &palm,
+        lookback_ms_for(RayMode::Palm),
+        false,
+    );
+    report(
+        "palm AFTER + one-euro",
+        &palm,
+        lookback_ms_for(RayMode::Palm),
+        true,
+    );
+}
