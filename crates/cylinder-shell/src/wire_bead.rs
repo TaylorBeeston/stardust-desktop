@@ -120,14 +120,29 @@ pub fn build_wire_lines(layout: &WireLayout, state: BeadVisualState) -> Vec<Line
     ls
 }
 
-fn hand_point(s: &InputSnapshot) -> Option<Vec3> {
+/// Where a pointer ray is "at the bead" (cylinder frame): the point along the ray at the
+/// bead's distance from the ray origin. Defined whenever the bead is in front of the origin,
+/// so a drag keeps following the ray after it slides off the bead; whether the ray is *on*
+/// the bead is the caller's distance check (`BEAD_GRAB_M`). Used by distance pinch
+/// (`hand-ray`), whose Pointer carries `grab` = 1 while pinched.
+pub fn pointer_point_at(origin: Vec3, dir: Vec3, bead: Vec3) -> Option<Vec3> {
+    let d = dir.normalize_or_zero();
+    let to = bead - origin;
+    (d != Vec3::ZERO && to.dot(d) > 0.0).then(|| origin + d * to.length())
+}
+
+fn hand_point(s: &InputSnapshot, bead: Vec3) -> Option<Vec3> {
     match s.input() {
         InputDataType::Hand { data } => Some(
             Vec3::from(data.thumb.tip.pose.position)
                 .lerp(Vec3::from(data.index.tip.pose.position), 0.5),
         ),
         InputDataType::Tip { data } => Some(Vec3::from(data.pose.position)),
-        InputDataType::Pointer { .. } => None,
+        InputDataType::Pointer { data } => pointer_point_at(
+            Vec3::from(data.pose.position),
+            Vec3::from(data.direction()),
+            bead,
+        ),
     }
 }
 
@@ -206,7 +221,7 @@ impl<State: ValidState> CustomElement<State> for WireBead<State> {
             .input
             .input()
             .values()
-            .any(|s| hand_point(s).is_some_and(|p| p.distance(bead) < BEAD_GRAB_M * 2.5));
+            .any(|s| hand_point(s, bead).is_some_and(|p| p.distance(bead) < BEAD_GRAB_M * 2.5));
         let now = std::time::Instant::now();
         let was_grabbing = inner.reach.grabbing;
         let mut ray_end: Option<Vec3> = None;
@@ -298,15 +313,15 @@ impl<State: ValidState> CustomElement<State> for WireBead<State> {
             inner.grab.update(
                 true,
                 &inner.input,
-                |s| hand_point(s).is_some_and(on_bead),
+                |s| hand_point(s, bead).is_some_and(on_bead),
                 pinch_or_grab,
             );
             if inner.grab.actor_started() {
-                inner.last_grab_pt = inner.grab.actor().and_then(|s| hand_point(s));
+                inner.last_grab_pt = inner.grab.actor().and_then(|s| hand_point(s, bead));
                 tracing::info!(bead = ?bead, "cylinder bead grabbed");
             }
             if inner.grab.actor_acting() {
-                if let Some(p) = inner.grab.actor().and_then(|s| hand_point(s)) {
+                if let Some(p) = inner.grab.actor().and_then(|s| hand_point(s, bead)) {
                     if let Some(prev) = inner.last_grab_pt {
                         let (dyaw, dh) = grab_frame_deltas(prev, p);
                         if dyaw.abs() > 1e-6 || dh.abs() > 1e-6 {
@@ -391,5 +406,39 @@ mod tests {
         assert_eq!(lines.len(), 5); // 2 rings + 3 bead circles
         assert!(lines.iter().all(|ln| ln.cyclic));
         assert!(lines[0].points.len() >= 90);
+    }
+
+    #[test]
+    fn a_pointer_ray_on_the_bead_lands_on_it_and_a_drag_keeps_following_the_ray() {
+        use crate::wire::grab_frame_deltas;
+        let l = WireLayout {
+            radius_m: 0.7,
+            yaw_rad: 0.0,
+            height_m: 0.0,
+            panel_height_m: 0.8,
+            gap_m: 0.055,
+        };
+        let bead = l.bead_pos();
+        // the hand-ray pinch point, 0.4 m back from the cylinder centre at chest height
+        let origin = Vec3::new(0.1, bead.y + 0.25, 0.4);
+        let dir = (bead - origin).normalize();
+        let p = pointer_point_at(origin, dir, bead).unwrap();
+        assert!(p.distance(bead) < 1e-5, "straight at the bead lands on it");
+        // 2 cm off at the bead's distance: still within the grab radius
+        let off = (bead + Vec3::X * 0.02 - origin).normalize();
+        let p = pointer_point_at(origin, off, bead).unwrap();
+        assert!(p.distance(bead) < BEAD_GRAB_M);
+        // 10 cm off: not on the bead
+        let miss = (bead + Vec3::X * 0.10 - origin).normalize();
+        assert!(pointer_point_at(origin, miss, bead).unwrap().distance(bead) > BEAD_GRAB_M);
+        // pointing away: nothing
+        assert!(pointer_point_at(origin, -dir, bead).is_none());
+        // a drag: swinging the ray right turns the cylinder the same way as a hand moving
+        // right, and the point stays defined after the ray leaves the bead
+        let swung = (bead + Vec3::X * 0.15 - origin).normalize();
+        let q = pointer_point_at(origin, swung, bead).unwrap();
+        let (dyaw, _) = grab_frame_deltas(bead, q);
+        let (hand_dyaw, _) = grab_frame_deltas(bead, bead + Vec3::X * 0.15);
+        assert!(dyaw * hand_dyaw > 0.0, "dyaw {dyaw} vs hand {hand_dyaw}");
     }
 }
