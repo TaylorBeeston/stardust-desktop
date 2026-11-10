@@ -4,6 +4,30 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 10c (2026-11-10, after 2:23 PM): pinch drift, open-space ray, bead target
+
+Taylor's second round: keep the intent gate; remove pinch drift entirely; the ray only showed
+on panels; the bead had no ray. Detail: `HAND-RAY.md`, "M10c". Local commits `dcf0cd9` to
+`74f669f`. Nothing installed, no restart, and the live hand-ray wasn't touched.
+
+- **Drift (M):** `PinchOnset` traces each closure back to where it began (122–766 ms before
+  the latch on his pinches). From then the published ray is the pre-onset ray, unblended,
+  until the pinch settles.
+  - On 11 real pinches the shoulder aim error at the press is p50 0.2°, p90 1.5°, max 1.9°.
+    It was 3.5 / 16.7 / 16.9 in M10 and 0.6 / 10.5 / 17.2 in M10b.
+  - Without the one-euro filter it is 0.0 / 0.0 / 2.0.
+  - Live M10b `aim_correction_deg`: p50 0.97°, max 37.8°, over 13 locks.
+- **Open ray and bead (M, root cause live):** in 122 of 130 armed samples the bead's 6 m
+  catch-all sphere was the top hit, so the hit point sat at the ray origin and the ray drew
+  zero length.
+  - Hit points now come from compact targets only.
+  - The armed ray is always drawn (4 m with an end dot).
+  - Catch-alls (the bead) get an unpressed hover so they can highlight; panels stay quiet.
+- **Proof:** `drive-hand-ray.sh` 21/21 (live unchanged); 19 ray tests; 266 workspace tests.
+- **Regression at `9c6b60b`** (M10b): playground 9, take-management 9 and guided-flow 17
+  passed. Hand-path was 12/13 first (a pinch check, under load about 14), then 13/13 on
+  rerun: a flake.
+
 ## Milestone 10b (2026-11-10 late afternoon): hand-ray fixes from the first headset try
 
 Brief: Roadie's `m10b-ray-fixes.md`, plus Taylor's two follow-up notes.

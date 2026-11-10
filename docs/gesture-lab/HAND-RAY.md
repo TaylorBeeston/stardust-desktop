@@ -8,6 +8,74 @@ move things you can't reach. It is built to Taylor's answers of Nov 10, 1:07 PM:
 
 Labels: **(M)** measured, **(I)** inferred, **(G)** guess.
 
+## M10c: second headset round (Nov 10, 2:23 PM)
+
+Taylor: the intent gate is good, so keep it. Pinch drift is still noticeable and must be
+fully removed. The ray only shows when it hits a panel. The bead shows no ray.
+
+**1. Pinch drift: the aim is frozen at the pinch onset.**
+- **New detector** (`src/onset.rs` `PinchOnset`): it sees the thumb–index gap closing before
+  the pinch latches and traces it back to where the closure *began*: the latest frame within
+  1 mm of the widest gap on the walk back, at most 500 ms.
+  - On his 11 real pinches the closure begins 122–766 ms before the latch, from gaps of
+    52–98 mm (M).
+  - The detector found that start exactly on 9 of 11. One was capped at 500 ms (it began at
+    583). One had an earlier partial closure, so it froze at 778.
+- **From that moment the published ray *is* the pre-onset ray,** origin and direction, with
+  zero blending.
+  - That holds through the press and until the pinch settles (gap still for 60 ms, at most
+    300 ms after the latch).
+  - After that the drag follows the hand *from* the frozen aim.
+  - The 200 ms look-back remains only as a fallback; locks log `aim_from: onset|lookback`.
+- **Aim joint:** the shoulder ray still aims through the base of the index. On the same data
+  the wrist measured the same (below), so I kept the base.
+- **Measured** (`tests/ray_freeze.rs`): 11 real pinches, both hands, Nov 9 and Nov 10. Error
+  is against the raw ray where the closure began, in degrees, p50 / p90 / max:
+
+| Shoulder mode | At the press | +100 ms | +300 ms |
+|---|---|---|---|
+| M10 (pinch point) | 3.5 / 16.7 / 16.9 | 5.0 / 17.0 / 17.9 | 4.6 / 17.9 / 18.4 |
+| M10b (hand base, 200 ms look-back) | 0.6 / 10.5 / 17.2 | 1.0 / 11.6 / 17.4 | 1.5 / 11.4 / 17.3 |
+| **M10c (hand base, onset freeze)** | **0.2 / 1.5 / 1.9** | **0.2 / 1.5 / 2.0** | **0.2 / 1.2 / 2.4** |
+| M10c without one-euro | 0.0 / 0.0 / 2.0 | 0.0 / 0.2 / 2.0 | 0.2 / 0.8 / 2.1 |
+| M10c via the wrist | 0.2 / 1.7 / 1.8 | 0.2 / 1.8 / 1.9 | 0.1 / 1.4 / 2.3 |
+| Palm M10c | 0.5 / 2.1 / 9.3 | 0.5 / 3.9 / 9.3 | 1.4 / 4.5 / 8.3 |
+
+  - The residual with one-euro on (0.2° p50) is the filter's lag between the drawn ray and
+    the raw one.
+  - The frozen aim is the ray he *saw* when the closure began, and the press reproduces it
+    exactly: 0° against what was drawn.
+- **Live** (M10b build, 13 locks since the 14:19 relaunch): `aim_correction_deg` was p50
+  0.97°, p90 4.3°, max 37.8°. The max was over the 25° cap, so it went uncorrected. The
+  next session logs `aim_from` and the same field for M10c.
+
+**2. The ray only showed on panels; the bead had none. One cause, measured live.**
+- In 122 of 130 armed samples the top hit was the bead's **6 m catch-all sphere**. A ray that
+  starts inside a field hits it at distance ~0, so the hit point was the ray's own origin
+  and the ray was drawn zero length unless a panel was hit.
+- **The fix:**
+  - Hit points and markers come only from compact targets.
+  - An armed ray is **always drawn**: to the compact hit, or 4 m with a faint end dot.
+  - Catch-all targets such as the bead **are sent the hover, unpressed**. The bead's own
+    highlight (its pointer support is already installed live) shows when the ray is on it,
+    and a pinch on it locks it as before.
+  - Panels (compact) still hear nothing until a pinch, so quiet hover holds for the cursor.
+- **Sim proof:** drive check H. A 12 m box stands in for the bead's sphere: the ray stays
+  full length, and the box is hovered.
+
+**Proof:**
+- `drive-hand-ray.sh` **21/21** (`20261110-143115-717082`, live unchanged). New checks:
+  - H: the open ray is drawn;
+  - H: the catch-all is hovered;
+  - I: every lock's aim came from the onset.
+- 19 ray tests (onset trace-back, near-miss cancel, frozen lock and settle, open ray,
+  catch-all), and 266 workspace tests.
+- **Not provable in the sim:** the sim hand pinches in one frame, so its onset is trivial.
+  The detector's real-data behaviour is the measurement above.
+
+**Relaunch:** no session restart is needed (the bead's pointer support is already live).
+Use the M10b command below.
+
 ## M10b: fixes from Taylor's first headset try (Nov 10)
 
 Taylor reported:
