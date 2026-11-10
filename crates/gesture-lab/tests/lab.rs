@@ -841,7 +841,11 @@ fn changed_parameters_without_a_recipe_block_validation() {
     assert!(g.is_empty());
     assert_eq!(blocked, vec![ids::FLICK_MIN_SPEED.to_string()]);
     let (_, blocked) = gesture_lab::validate::changed_gestures(&head, &flick);
-    assert_eq!(blocked, vec![ids::FLICK_MIN_SPEED.to_string()], "reset to default");
+    assert_eq!(
+        blocked,
+        vec![ids::FLICK_MIN_SPEED.to_string()],
+        "reset to default"
+    );
 }
 
 // ---------------- time-range labels ----------------

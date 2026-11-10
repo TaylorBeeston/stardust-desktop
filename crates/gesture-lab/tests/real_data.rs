@@ -135,7 +135,12 @@ fn real_revisions_and_takes_keep_their_hashes_after_motion_parameters() {
     assert!(!history.is_empty(), "the real session committed revisions");
     for r in &history {
         let p = gesture_lab::replay::profile_of(&r.values, r.revision).unwrap();
-        assert_eq!(p.definition_hash(), r.definition_hash, "revision {}", r.revision);
+        assert_eq!(
+            p.definition_hash(),
+            r.definition_hash,
+            "revision {}",
+            r.revision
+        );
     }
     store.load_head_profile().unwrap();
     let mut n = 0;
@@ -145,5 +150,278 @@ fn real_revisions_and_takes_keep_their_hashes_after_motion_parameters() {
         assert!(c.equal, "{id}: {:?}", c.first_difference);
         n += 1;
     }
-    println!("M8 HASHES: {} revisions and {n} takes unchanged", history.len());
+    println!(
+        "M8 HASHES: {} revisions and {n} takes unchanged",
+        history.len()
+    );
+}
+
+/// Milestone 8: run the motion primitives over every real take (with the profile each take was
+/// recorded under) and count what fires during ordinary use. None of these takes was meant
+/// to contain a flick, a roll, a swipe or a circle, so every such event is a false fire. Prints
+/// one `M8 …` line per measure; the numbers go into STATUS.md and report.md.
+#[test]
+fn motion_false_fires_on_real_takes() {
+    use hand_gestures::motion::{
+        CircleAccumulator, Experiments, SwipeClutch, Trajectory, TrajectoryPoint, angle_about,
+        twist_about,
+    };
+    use hand_gestures::{
+        ContinuousPhase, Engine, EngineInput, MotionEngine, MotionEvent, MotionKind, PoseLatch, ids,
+    };
+    let Some(dir) = data() else { return };
+    let variants: [(&str, Option<SwipeClutch>); 4] = [
+        ("default (no experiments)", None),
+        ("swipe, no clutch", Some(SwipeClutch::None)),
+        (
+            "swipe, palm-leading 0.5",
+            Some(SwipeClutch::PalmLeading(0.5)),
+        ),
+        ("swipe, pinch", Some(SwipeClutch::Pinch)),
+    ];
+    let mut minutes = 0.0f64;
+    let mut pinch_minutes = 0.0f64;
+    // per variant: [drag began, flick, roll began, swipe, circle began], all takes / pinch takes
+    let mut counts = vec![([0usize; 5], [0usize; 5]); variants.len()];
+    let mut release_speeds: Vec<f32> = Vec::new();
+    let mut peak_rolls: Vec<f32> = Vec::new();
+    let (mut grab_ms, mut point_ms, mut pinch_ms) = (0.0f64, 0.0f64, 0.0f64);
+    let mut grab_cancels = 0usize;
+    let (mut virt_begins_gated, mut virt_begins_any) = (0usize, 0usize);
+    let mut releases = 0usize;
+    for id in take::list_takes(&dir) {
+        let t = take::load_take(&dir, &id).unwrap();
+        let profile =
+            gesture_lab::replay::profile_of(&t.header.profile_values, t.header.profile_revision)
+                .unwrap();
+        let is_pinch = t.header.intent.gesture == "index_pinch";
+        let obs: Vec<&hand_gestures::HandSample> = t
+            .inputs
+            .iter()
+            .filter_map(|i| match i {
+                EngineInput::Observed(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let span = match (obs.first(), obs.last()) {
+            (Some(a), Some(b)) => (b.at().0 - a.at().0) as f64 / 6e10,
+            _ => 0.0,
+        };
+        minutes += span;
+        if is_pinch {
+            pinch_minutes += span;
+        }
+        for (vi, (_, swipe)) in variants.iter().enumerate() {
+            let mut e = Engine::new(profile.clone());
+            let mut m = MotionEngine::new(&profile).with_experiments(Experiments {
+                swipe: *swipe,
+                anchored_circle: true,
+            });
+            let mut held_since = None;
+            let mut roll_peak = 0f32;
+            let mut roll_total = 0f32;
+            let mut last_rot = None;
+            let mut traj = Trajectory::new();
+            let mut prev_pinch = PoseLatch::Inactive;
+            let mut last_at = None;
+            // the virtual anchor: this take's mean palm position, axis up, reference +X
+            let palms: Vec<[f32; 3]> = obs
+                .iter()
+                .filter_map(|s| TrajectoryPoint::from_sample(s).palm_position())
+                .collect();
+            let n = palms.len().max(1) as f32;
+            let mean = [0, 1, 2].map(|k| palms.iter().map(|p| p[k]).sum::<f32>() / n);
+            let st = profile.motion();
+            let mut acc_gated =
+                CircleAccumulator::new(st.circle_start_rad, st.circle_start_window_ms);
+            let mut acc_any =
+                CircleAccumulator::new(st.circle_start_rad, st.circle_start_window_ms);
+            let mut pointing = false;
+            for input in &t.inputs {
+                let f = e.push(input.clone()).unwrap();
+                for ev in m.push(input, &f) {
+                    let k = match &ev {
+                        MotionEvent::Continuous(c) if c.phase == ContinuousPhase::Began => {
+                            match c.kind {
+                                MotionKind::PinchDrag => Some(0),
+                                MotionKind::PinchRoll => Some(2),
+                                MotionKind::AnchoredCircle => Some(4),
+                                _ => None,
+                            }
+                        }
+                        MotionEvent::Continuous(c)
+                            if vi == 0
+                                && matches!(
+                                    c.phase,
+                                    ContinuousPhase::Cancelled(
+                                        hand_gestures::MotionCancel::Suppressed(_)
+                                    )
+                                ) =>
+                        {
+                            grab_cancels += 1;
+                            None
+                        }
+                        MotionEvent::Discrete(d) => match d.kind {
+                            MotionKind::PinchFlick => Some(1),
+                            MotionKind::Swipe => Some(3),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(k) = k {
+                        counts[vi].0[k] += 1;
+                        if is_pinch {
+                            counts[vi].1[k] += 1;
+                        }
+                    }
+                }
+                // ---- the raw measures, once (default variant) ----
+                let EngineInput::Observed(s) = input else {
+                    continue;
+                };
+                if vi != 0 {
+                    continue;
+                }
+                let p = TrajectoryPoint::from_sample(s);
+                traj.push(p, s.space(), st.max_gap_ms);
+                let dt = last_at
+                    .map(|l: hand_gestures::SampleTime| (s.at().0 - l.0) as f64 / 1e6)
+                    .unwrap_or(0.0);
+                last_at = Some(s.at());
+                let pinch = f
+                    .latches
+                    .iter()
+                    .find(|l| l.track == s.track() && l.pose == ids::INDEX_PINCH)
+                    .map(|l| l.latch)
+                    .unwrap_or(PoseLatch::Inactive);
+                if pinch == PoseLatch::Active {
+                    pinch_ms += dt;
+                }
+                if p.curl().is_some_and(|c| c <= st.grab_curl_m) {
+                    grab_ms += dt;
+                }
+                if let Some(l) = p.index_lead() {
+                    pointing = if pointing {
+                        l >= st.point_lead_m * 0.7
+                    } else {
+                        l >= st.point_lead_m
+                    };
+                }
+                if pointing {
+                    point_ms += dt;
+                }
+                // roll while pinched (independent of the clutch's re-arm rule)
+                match (prev_pinch, pinch) {
+                    (PoseLatch::Inactive, PoseLatch::Active) => {
+                        held_since = Some(s.at());
+                        roll_total = 0.0;
+                        last_rot = p.palm.map(|q| q.orientation);
+                    }
+                    (PoseLatch::Active, PoseLatch::Active) => {
+                        if let (Some(prev), Some(q), Some(axis)) =
+                            (last_rot, p.palm, p.distal_axis())
+                        {
+                            roll_total += twist_about(prev, q.orientation, axis);
+                            roll_peak = roll_peak.max(roll_total.abs());
+                            last_rot = Some(q.orientation);
+                        }
+                    }
+                    (PoseLatch::Active, PoseLatch::Inactive) => {
+                        releases += 1;
+                        if let Some(v) = traj.velocity(st.flick_window_ms, |q| q.palm_position()) {
+                            release_speeds.push((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
+                        }
+                        if held_since.is_some() {
+                            peak_rolls.push(roll_peak);
+                        }
+                        roll_peak = 0.0;
+                        held_since = None;
+                    }
+                    _ => {}
+                }
+                prev_pinch = pinch;
+                if !pointing {
+                    // the gated accumulator restarts whenever the point gate drops
+                    acc_gated =
+                        CircleAccumulator::new(st.circle_start_rad, st.circle_start_window_ms);
+                }
+                if let Some(tip) = p.index_tip
+                    && let Some((a, r, _)) =
+                        angle_about(mean, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], tip)
+                    && r >= st.circle_min_radius_m
+                    && r <= st.circle_max_radius_m
+                {
+                    if acc_any.push(s.at(), a).began_now {
+                        virt_begins_any += 1;
+                    }
+                    if pointing && acc_gated.push(s.at(), a).began_now {
+                        virt_begins_gated += 1;
+                    }
+                }
+            }
+        }
+    }
+    let ub = |n: usize, min: f64| {
+        if n == 0 {
+            format!("0 (95% upper bound {:.2}/min)", 3.0 / min)
+        } else {
+            format!("{n} ({:.2}/min)", n as f64 / min)
+        }
+    };
+    println!(
+        "M8 data: {:.2} min of takes ({:.2} min on pinch takes), 23 takes, right hand only",
+        minutes, pinch_minutes
+    );
+    for (vi, (name, _)) in variants.iter().enumerate() {
+        let (all, pinch) = counts[vi];
+        println!(
+            "M8 {name}: drag began {} (pinch takes {}), flick {} (pinch takes {}), roll began {} (pinch takes {}), swipe {}, two-hand circle began {}",
+            all[0],
+            pinch[0],
+            ub(all[1], minutes),
+            pinch[1],
+            ub(all[2], minutes),
+            pinch[2],
+            ub(all[3], minutes),
+            all[4]
+        );
+    }
+    release_speeds.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    peak_rolls.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let pct = |v: &[f32], q: f32| {
+        v.get(((v.len() as f32 - 1.0) * q).round() as usize)
+            .copied()
+            .unwrap_or(f32::NAN)
+    };
+    println!(
+        "M8 pinch releases: {releases} observed; palm speed at release (m/s) p50 {:.2} p90 {:.2} max {:.2} (flick needs ≥ {:.2})",
+        pct(&release_speeds, 0.5),
+        pct(&release_speeds, 0.9),
+        pct(&release_speeds, 1.0),
+        hand_gestures::Profile::starter()
+            .motion()
+            .flick_min_speed_mps
+    );
+    println!(
+        "M8 peak |roll| per pinch (deg): p50 {:.1} p90 {:.1} max {:.1} (roll begins at {:.0})",
+        pct(&peak_rolls, 0.5).to_degrees(),
+        pct(&peak_rolls, 0.9).to_degrees(),
+        pct(&peak_rolls, 1.0).to_degrees(),
+        hand_gestures::Profile::starter()
+            .motion()
+            .roll_start_rad
+            .to_degrees()
+    );
+    println!(
+        "M8 gates: pinch latched {:.1} s, grab (fist) {:.1} s, point {:.1} s of {:.1} s; grab/poke cancels of a live pinch primitive: {grab_cancels}",
+        pinch_ms / 1e3,
+        grab_ms / 1e3,
+        point_ms / 1e3,
+        minutes * 60.0
+    );
+    println!(
+        "M8 single-hand circle around a virtual anchor (take's mean palm, axis up): began {} with the point gate, {} ungated",
+        ub(virt_begins_gated, minutes),
+        ub(virt_begins_any, minutes)
+    );
 }
