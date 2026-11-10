@@ -33,6 +33,11 @@
 #   (env) GESTURE_SERVER_BIN  server binary to copy+run (default ~/.local/bin/stardust-xr-server-verify)
 #   (env) GESTURE_LAB_TILT_DEG / GESTURE_UP_SOURCE=assumed  verification switches passed to the lab
 #   lab <args...>           run the lab CLI (inspect/replay) against this run's data dir
+#   client <name> <bin> <ready-regex> [KEY=VALUE...]  launch any built client (<bin> relative to
+#                           the private target dir, e.g. hand-ray or examples/ray_target) with the
+#                           private env plus KEY=VALUE; waits for <ready-regex> in its log
+#   client-exec <name> <args...>   run that client's copied binary once (e.g. hand-ray mode palm)
+#   client-stop <name>      stop one client (verified pid)
 #   down                    stop owned processes, verify none survive, compare live baseline
 #   evidence                print the evidence dir of the current run
 set -euo pipefail
@@ -170,6 +175,40 @@ cmd_example() {
   grep -q 'EXAMPLE_EVENT profile' "$run/logs/example-$name.log" || { tail -30 "$run/logs/example-$name.log" >&2; die "example $name not ready"; }
   echo "$(date -Iseconds) example $name" >> "$(evid_dir)/actions.log"
   grep 'EXAMPLE_EVENT profile' "$run/logs/example-$name.log" | tail -1
+}
+
+cmd_client() {
+  local name="${1:?client name}" rel="${2:?binary path}" ready="${3:?ready regex}"; shift 3
+  [[ "$name" =~ ^[a-z0-9_-]+$ ]] || die "bad client name: $name"
+  [[ "$rel" =~ ^[A-Za-z0-9_./-]+$ && "$rel" != *..* ]] || die "bad client path: $rel"
+  local kv; for kv in "$@"; do [[ "$kv" =~ ^[A-Z_][A-Z0-9_]*=[^[:space:]]*$ ]] || die "bad env assignment: $kv"; done
+  local run; run=$(run_dir)
+  local src="$LAB_BIN_DIR/$rel"
+  [[ -x "$src" ]] || die "missing $src; build first"
+  cp "$src" "$run/prefix/bin/client-$name"
+  echo "client-${name}_sha256=$(sha256sum < "$run/prefix/bin/client-$name" | cut -d' ' -f1) ($rel)" >> "$(evid_dir)/run.txt"
+  launch "client-$name" "$run/logs/client-$name.log" -- env -i $(base_env "$run" | tr '\n' ' ') \
+    GESTURE_LAB_DATA_DIR="$run/data" RUST_LOG=info "$@" "$run/prefix/bin/client-$name"
+  for _ in $(seq 1 600); do grep -Eq "$ready" "$run/logs/client-$name.log" 2>/dev/null && break; owned_alive "client-$name" || break; sleep 0.1; done
+  grep -Eq "$ready" "$run/logs/client-$name.log" || { tail -30 "$run/logs/client-$name.log" >&2; die "client $name not ready"; }
+  echo "$(date -Iseconds) client $name $rel $*" >> "$(evid_dir)/actions.log"
+  grep -E "$ready" "$run/logs/client-$name.log" | tail -1
+}
+
+cmd_client_exec() {
+  local name="${1:?client name}"; shift
+  [[ "$name" =~ ^[a-z0-9_-]+$ ]] || die "bad client name: $name"
+  local run; run=$(run_dir)
+  [[ -x "$run/prefix/bin/client-$name" ]] || die "no client $name in this run"
+  echo "$(date -Iseconds) client-exec $name $*" >> "$(evid_dir)/actions.log"
+  envrun "$run" "$run/prefix/bin/client-$name" "$@"
+}
+
+cmd_client_stop() {
+  local name="${1:?client name}"
+  [[ "$name" =~ ^[a-z0-9_-]+$ ]] || die "bad client name: $name"
+  stop_one "$(run_dir)" "client-$name"
+  echo "$(date -Iseconds) client-stop $name" >> "$(evid_dir)/actions.log"
 }
 
 cmd_up() {
@@ -596,7 +635,7 @@ stop_one() {
 cmd_down() {
   local run; run=$(run_dir); local evid; evid=$(evid_dir)
   local n
-  for n in $(cd "$run/pids" && ls -1 | grep '^example-' || true) demo hands lab server dbus xvfb; do stop_one "$run" "$n"; done
+  for n in $(cd "$run/pids" && ls -1 | grep -E '^(example|client)-' || true) demo hands lab server dbus xvfb; do stop_one "$run" "$n"; done
   sleep 0.5
   # Survivors: any process whose process group is one of our recorded leaders.
   local leaders; leaders=$(for f in "$run"/pids/*; do cut -d' ' -f1 "$f"; done | tr '\n' ' ')
@@ -637,6 +676,9 @@ case "${1:-}" in
   press) shift; cmd_press "$@" ;;
   restart-lab) shift; cmd_restart_lab "$@" ;;
   example) shift; cmd_example "$@" ;;
+  client) shift; cmd_client "$@" ;;
+  client-exec) shift; cmd_client_exec "$@" ;;
+  client-stop) shift; cmd_client_stop "$@" ;;
   mouse) shift; cmd_mouse "$@" ;;
   turn) shift; cmd_turn "$@" ;;
   hand-press) shift; cmd_hand_press "$@" ;;
@@ -645,5 +687,5 @@ case "${1:-}" in
   lab) shift; cmd_lab "$@" ;;
   down) shift; cmd_down "$@" ;;
   evidence) evid_dir ;;
-  *) sed -n '2,39p' "$0"; exit 2 ;;
+  *) sed -n '2,44p' "$0"; exit 2 ;;
 esac

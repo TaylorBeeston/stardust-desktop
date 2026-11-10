@@ -18,6 +18,9 @@
 //!   pinch-turn `<x> <y> <z> <radius> <deg> [yaw°]`  pinch inside a dial, pull back, sweep, release
 //!   carry `<x0> <y0> <z0> <x1> <y1> <z1>`  reach, pinch at the first point, carry, let go
 //!                       3 cm above the second (the playground)
+//!   pinch on|off        hold a pinch (or relax) where the hand is, without moving it
+//!   glide `<dx> <dy> <dz> <ms>`  move the hand smoothly to that offset from home over `ms`,
+//!                       keeping its pose (a pinched drag at a distance)
 //! Positions are client-root metres (all clients share the root in flatscreen).
 //! Each finished command logs `SCRIPT_DONE <command> frames=<n>`.
 
@@ -69,7 +72,11 @@ struct SimState {
     moving: Option<(String, HandPath, Instant, u64)>,
     /// handler currently holding this hand's capture
     capture: Option<InputHandler>,
+    gliding: Option<Glide>,
 }
+
+/// A smooth move: (from offset, to offset, start, duration ms, frames so far).
+type Glide = ([f32; 3], [f32; 3], Instant, f64, u64);
 
 struct SimHand {
     state: Arc<Mutex<SimState>>,
@@ -232,9 +239,25 @@ fn tick_path(s: &mut SimState) {
     s.moving = Some((name, path, start, frames + 1));
 }
 
+fn tick_glide(s: &mut SimState) {
+    let Some((from, to, start, dur, frames)) = s.gliding.take() else {
+        return;
+    };
+    let t = (start.elapsed().as_secs_f64() * 1000.0 / dur.max(1.0)).min(1.0) as f32;
+    // smoothstep, so the hand starts and stops gently
+    let e = t * t * (3.0 - 2.0 * t);
+    s.offset = (glam::Vec3::from(from).lerp(glam::Vec3::from(to), e)).to_array();
+    if t >= 1.0 {
+        info!("SCRIPT_DONE glide frames={frames}");
+        return;
+    }
+    s.gliding = Some((from, to, start, dur, frames + 1));
+}
+
 fn tick(state: &Mutex<SimState>) {
     let mut s = state.lock().unwrap();
     tick_path(&mut s);
+    tick_glide(&mut s);
     let Some((name, keys, start, frames)) = s.playing.take() else {
         return;
     };
@@ -294,13 +317,45 @@ fn command(state: &Mutex<SimState>, line: &str) {
                 .collect();
             if let [dx, dy, dz] = v[..] {
                 s.moving = None;
+                s.gliding = None;
                 s.offset = [dx, dy, dz];
                 info!("SCRIPT_DONE nudge frames=0");
             } else {
                 info!("SCRIPT_DONE {line} error=bad-nudge");
             }
         }
+        (Some("pinch"), Some(on @ ("on" | "off"))) => {
+            s.playing = None;
+            s.moving = None;
+            s.visible = true;
+            s.pose = if on == "on" {
+                synthetic::PoseParams::PINCH
+            } else {
+                synthetic::PoseParams::RELAXED
+            };
+            info!("SCRIPT_DONE pinch {on} frames=0");
+        }
+        (Some("glide"), Some(first)) => {
+            let v: Vec<f64> = std::iter::once(first)
+                .chain(parts.by_ref())
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            if let [dx, dy, dz, ms] = v[..] {
+                s.moving = None;
+                info!("SCRIPT_START {line}");
+                s.gliding = Some((
+                    s.offset,
+                    [dx as f32, dy as f32, dz as f32],
+                    Instant::now(),
+                    ms,
+                    0,
+                ));
+            } else {
+                info!("SCRIPT_DONE {line} error=bad-glide");
+            }
+        }
         (Some("home"), _) => {
+            s.gliding = None;
             s.moving = None;
             s.offset = [0.0; 3];
             s.pose = synthetic::PoseParams::RELAXED;
@@ -373,6 +428,7 @@ async fn main() {
         route_m: 0.03,
         moving: None,
         capture: None,
+        gliding: None,
     }));
     let (spatial, spatial_ref) = Spatial::new(&client, &root, Transform::IDENTITY)
         .await
