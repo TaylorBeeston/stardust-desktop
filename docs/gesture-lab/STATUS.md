@@ -4,6 +4,23 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 9 (2026-11-10): daily-driver scope (no code)
+
+Brief: Roadie's `m9-scope.md`. The deliverable is `docs/gesture-lab/M9-SCOPE.md`, which covers:
+- distance pinch;
+- one-step startup and recovery;
+- hand scrolling.
+
+Nothing was built, installed or restarted.
+
+**Key findings:**
+- **Reach (M):** the server's hand method only reaches handlers within about 0.5 m of a fingertip (`oxr_hand.rs` points query).
+- **Widget positions (M):** they are never saved; asteroids writes `initial_state.ron` once.
+- **Recenter (M):** Super+Ctrl+R never sends the cylinder `Reanchor`.
+- **Scroll rule (M):** on the 7 real pinches, the brief's 300 ms / 10 mm rule false-scrolls 6.
+  - Re-zeroing the dead zone 150 ms after the press removes them.
+  - Drift during long holds still drags 3–6 of 7.
+
 ## Milestone 8 (2026-11-09 night): time-dependent gesture primitives, headset-free
 
 Brief: Roadie's `gesture-m8.md`, re-aimed by its 9:06 PM update after Lens's research.
