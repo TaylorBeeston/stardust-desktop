@@ -167,6 +167,7 @@ fn ray_aim_freeze_at_real_pinch_onsets() {
                         min_distance: -0.05,
                         deepest: 1.5,
                     }],
+                    base: None,
                 });
                 (f.t, out.ray)
             })
