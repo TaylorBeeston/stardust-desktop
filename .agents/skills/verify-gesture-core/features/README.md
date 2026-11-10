@@ -28,4 +28,5 @@ Each file: H1, paragraph, then exactly `Sub-features`, `How to get to it (user P
 | Pose evidence: missingness, provenance, non-exclusive poses | [pose-evidence.md](./pose-evidence.md) |
 | Temporal engine: holds, rearm, loss/stale/time/recenter/source | [temporal-engine.md](./temporal-engine.md) |
 | Profiles and lab data lifecycle: validate, fit, splits, store, replay | [profile-and-lab-lifecycle.md](./profile-and-lab-lifecycle.md) |
+| Motion primitives: pinch drag/flick/roll, clutch, experiments, real-take false fires | [motion-primitives.md](./motion-primitives.md) |
 | Shared profile + observe-only detection (add-on, no renderer) | [shared-profile-and-scope.md](./shared-profile-and-scope.md) |
