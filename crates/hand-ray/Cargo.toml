@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "ray_target"
 path = "examples/ray_target.rs"
 
+[[example]]
+name = "ray_panel"
+path = "examples/ray_panel.rs"
+
 [dependencies]
 glam = { version = "0.33.7", features = ["mint"] }
 mint = "0.5"
