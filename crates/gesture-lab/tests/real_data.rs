@@ -543,6 +543,7 @@ fn ray_aim_shift_at_real_pinch_onsets() {
                         deepest: 1.5,
                     }],
                     base: None,
+                    gap: None,
                 });
                 (*t, out.ray)
             })

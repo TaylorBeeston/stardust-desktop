@@ -168,6 +168,7 @@ fn ray_aim_freeze_at_real_pinch_onsets() {
                         deepest: 1.5,
                     }],
                     base: None,
+                    gap: None,
                 });
                 (f.t, out.ray)
             })
