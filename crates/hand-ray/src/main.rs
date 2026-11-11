@@ -29,8 +29,8 @@ use gluon_ipc::{Liveness as _, Node};
 use hand_ray::controller::is_near;
 use hand_ray::mode::{mode_path, read_mode, write_mode};
 use hand_ray::{
-    Event, FrameIn, GateSettings, GateWhy, HandGeom, HeadPose, Hit, IntentGate, Out, Phase,
-    PinchOnset, RayController, RayMode, RaySmoother, Settings, controller::OPEN_RAY_M, gate,
+    AimAnchor, Event, FrameIn, GateSettings, GateWhy, HandGeom, HeadPose, Hit, IntentGate, Out,
+    Phase, PinchOnset, RayController, RayMode, RaySmoother, Settings, controller::OPEN_RAY_M, gate,
     lookback_ms_for, rank_hits, ray_for,
 };
 use serde_json::json;
@@ -468,7 +468,8 @@ async fn main() {
             snaps.iter().map(|(m, s)| (m, s.as_ref())),
             info.predicted_display_time,
         );
-        let mut seen: HashMap<Side, (TrackKey, TrajectoryPoint, Option<Vec3>)> = HashMap::new();
+        let mut seen: HashMap<Side, (TrackKey, TrajectoryPoint, Option<Vec3>, Option<Vec3>)> =
+            HashMap::new();
         for input in &inputs {
             let Ok(frame) = engine.push(input.clone()) else {
                 continue;
@@ -479,8 +480,30 @@ async fn main() {
                     .joint(JointId::Metacarpal(Finger::Index))
                     .known()
                     .map(|j| Vec3::from(j.position.0));
-                seen.entry(s.side())
-                    .or_insert((s.track(), TrajectoryPoint::from_sample(s), root));
+                // M13: the stable aim anchor (knuckle centroid)
+                let j = |f| {
+                    s.joint(JointId::Proximal(f))
+                        .known()
+                        .map(|j| Vec3::from(j.position.0))
+                };
+                let anchor = match (
+                    s.joint(JointId::Wrist).known(),
+                    j(Finger::Index),
+                    j(Finger::Middle),
+                    j(Finger::Ring),
+                    j(Finger::Little),
+                ) {
+                    (Some(w), Some(a), Some(b), Some(c), Some(d)) => {
+                        AimAnchor::from_joints(Vec3::from(w.position.0), a, b, c, d)
+                    }
+                    _ => None,
+                };
+                seen.entry(s.side()).or_insert((
+                    s.track(),
+                    TrajectoryPoint::from_sample(s),
+                    root,
+                    anchor,
+                ));
             }
         }
 
@@ -490,13 +513,14 @@ async fn main() {
             rig.last_ms = Some(now_ms);
             let sample = seen.get(&rig.side);
             let clutch = sample.and_then(|(k, ..)| motion.clutch(*k));
-            let geom = sample.and_then(|(_, p, root)| {
+            let geom = sample.and_then(|(_, p, root, anchor)| {
                 Some(HandGeom {
                     right: rig.side == Side::Right,
                     pinch: Vec3::from(p.pinch_point()?),
                     aim_root: (*root)?,
                     palm: Vec3::from(p.palm_position()?),
                     palm_normal: Vec3::from(p.palm_normal()?),
+                    anchor: *anchor,
                 })
             });
             let tracked = geom.is_some();
@@ -523,7 +547,7 @@ async fn main() {
                 .collect();
             let near = tracked && sensed.iter().any(|(_, d)| is_near(*d, &rig.ctl.settings));
             // pinch onset: freezes the aim from before the fingers started closing (M10c)
-            let gap = sample.and_then(|(_, p, _)| {
+            let gap = sample.and_then(|(_, p, ..)| {
                 let (a, b) = (p.thumb_tip?, p.index_tip?);
                 Some(Vec3::from(a).distance(Vec3::from(b)))
             });
@@ -533,7 +557,7 @@ async fn main() {
                 matches!(clutch, Some(ClutchState::Held { .. })),
             );
             // the intent gate: the ray is drawn, and a pinch may lock, only while armed
-            let curl = sample.and_then(|(_, p, _)| p.curl());
+            let curl = sample.and_then(|(_, p, ..)| p.curl());
             let gate_why = rig.gate.step(now_ms, geom.map(|g| (g.pinch, curl)), &head);
             let armed = !gate_enabled || rig.gate.armed();
             let feats = geom.map(|g| gate::features(g.pinch, &head));

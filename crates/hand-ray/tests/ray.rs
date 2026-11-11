@@ -124,6 +124,7 @@ fn both_ray_modes_point_where_they_should() {
         aim_root: Vec3::new(0.17, 1.4, -0.4),
         palm: Vec3::new(0.17, 1.38, -0.45),
         palm_normal: Vec3::new(0.0, 0.0, -2.0),
+        anchor: None,
     };
     let s = ray_for(RayMode::ShoulderPinch, &hand, &head).unwrap();
     assert!(s.origin == hand.pinch);
@@ -432,7 +433,10 @@ fn the_aim_from_before_the_press_is_kept_for_the_whole_drag() {
         origin: ray().origin,
         dir: Quat::from_rotation_y(-deg.to_radians()) * Vec3::NEG_Z,
     };
-    let mut c = RayController::new(Settings::default());
+    let mut c = RayController::new(Settings {
+        freeze_on_onset: true, // the M10b/M10c behaviour, off since M13
+        ..Settings::default()
+    });
     let mut t = 0.0;
     let mut step = |c: &mut RayController, held: bool, r: Ray| {
         t += DT;
@@ -688,7 +692,10 @@ fn the_aim_is_frozen_at_the_onset_and_the_lock_is_exactly_that_ray() {
         origin: ray().origin + Vec3::X * deg * 0.001,
         dir: Quat::from_rotation_y(-deg.to_radians()) * Vec3::NEG_Z,
     };
-    let mut c = RayController::new(Settings::default());
+    let mut c = RayController::new(Settings {
+        freeze_on_onset: true, // the M10b/M10c behaviour, off since M13
+        ..Settings::default()
+    });
     let mut t = 0.0;
     let mut onset_start = None;
     let mut last = hand_ray::Out::default();

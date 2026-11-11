@@ -58,6 +58,29 @@ pub struct HandGeom {
     pub palm: Vec3,
     /// Unit vector out of the palm (palm-local −Y).
     pub palm_normal: Vec3,
+    /// A stable hand anchor that the thumb and index barely move ([`AimAnchor`], M13). When
+    /// present the shoulder ray starts at it and aims through it; else it falls back to the
+    /// pinch point and the index base.
+    pub anchor: Option<Vec3>,
+}
+
+/// The M13 aim anchor: the centroid of the four finger knuckles (proximal joints). Closing or
+/// opening a pinch moves the fingertips, not the knuckles, so a ray from the shoulder through
+/// this point holds its hit while the pinch closes and opens (measured in
+/// `gesture-lab/tests/aim_anchor.rs`).
+pub struct AimAnchor;
+
+impl AimAnchor {
+    pub fn from_joints(
+        _wrist: Vec3,
+        index_knuckle: Vec3,
+        middle_knuckle: Vec3,
+        ring_knuckle: Vec3,
+        little_knuckle: Vec3,
+    ) -> Option<Vec3> {
+        let c = (index_knuckle + middle_knuckle + ring_knuckle + little_knuckle) / 4.0;
+        c.is_finite().then_some(c)
+    }
 }
 
 /// Shoulder estimate: head position, then side / down / back in the head's yaw-only frame
@@ -87,9 +110,15 @@ pub fn ray_for(mode: RayMode, hand: &HandGeom, head: &HeadPose) -> Option<Ray> {
             // pinch point swings as the fingers close (on Taylor's recorded pinches the onset
             // swing p50 halves, 5.8° → 2.7°); the ray is still drawn from the pinch point
             let s = shoulder(head, hand.right);
-            let v = hand.aim_root - s;
+            // M13: from the stable anchor (start and aim both), so the fingertips don't move
+            // the hit; without one, the M10b ray (pinch-point origin, index-base aim)
+            let (origin, through) = match hand.anchor {
+                Some(a) => (a, a),
+                None => (hand.pinch, hand.aim_root),
+            };
+            let v = through - s;
             (v.length() >= MIN_ARM_M).then(|| Ray {
-                origin: hand.pinch,
+                origin,
                 dir: v.normalize(),
             })
         }

@@ -65,6 +65,10 @@ pub struct Settings {
     pub tap_min_frames: u32,
     /// Momentum after a scroll (M12).
     pub fling: FlingSettings,
+    /// M10c's hard aim freeze: pin the published ray to the pre-onset aim through the press
+    /// and correct the drag back to it. Off since M13: the ray comes from a stable hand anchor
+    /// instead, so it is published live (no snap); the onset still picks the target.
+    pub freeze_on_onset: bool,
     /// Pinch point to a compact field closer than this = near reach.
     pub near_m: f32,
 }
@@ -83,6 +87,7 @@ impl Default for Settings {
             tap_ms: 80.0,
             tap_min_frames: 4,
             fling: FlingSettings::default(),
+            freeze_on_onset: false,
             near_m: 0.15,
         }
     }
@@ -706,13 +711,24 @@ impl RayController {
                         } else {
                             self.correction(f.ray, aimed_ray)
                         };
+                        // M13: no freeze, no correction: the ray stays live (the anchor keeps it
+                        // steady), only the target comes from before the onset
+                        let freeze = self.settings.freeze_on_onset;
+                        let (correction, pin) = if freeze || !from_onset {
+                            (
+                                if freeze { correction } else { Quat::IDENTITY },
+                                freeze && from_onset,
+                            )
+                        } else {
+                            (Quat::IDENTITY, false)
+                        };
                         let distance = compact(&h, &self.settings).then_some(h.deepest);
                         let live = f.ray;
                         let aim = aimed_ray.or(live).unwrap_or(Ray {
                             origin: Vec3::ZERO,
                             dir: Vec3::NEG_Z,
                         });
-                        let offset = match (from_onset, live) {
+                        let offset = match (pin, live) {
                             (true, Some(l)) => aim.origin - l.origin,
                             _ => Vec3::ZERO,
                         };
@@ -730,7 +746,7 @@ impl RayController {
                             correction,
                             aim,
                             offset,
-                            pinned: from_onset,
+                            pinned: pin,
                         };
                         self.frozen = None;
                         self.intent = f
@@ -739,7 +755,7 @@ impl RayController {
                         self.scroll_acc = (0.0, 0.0);
                         self.scroll_pos = Vec2::ZERO;
                         self.release.clear();
-                        out.ray = if from_onset {
+                        out.ray = if pin {
                             Some(aim)
                         } else {
                             f.ray.map(|r| Ray {
@@ -778,7 +794,9 @@ impl RayController {
                     // targets (the bead's sphere) do get it, unpressed, so the bead can show
                     // it is under the ray. While a closure is active the ray is frozen.
                     let (fh, fr) = match self.frozen {
-                        Some((h, Some(fr), _)) => (h.into_iter().collect::<Vec<_>>(), fr),
+                        Some((h, Some(fr), _)) if self.settings.freeze_on_onset => {
+                            (h.into_iter().collect::<Vec<_>>(), fr)
+                        }
                         _ => (f.ranked.clone(), r),
                     };
                     out.ray = Some(fr);

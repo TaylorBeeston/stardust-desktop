@@ -29,4 +29,4 @@ pub use gate::{GateFeatures, GateSettings, GateWhy, IntentGate};
 pub use intent::{Gesture, IntentSettings, PinchIntent, Tap};
 pub use mode::RayMode;
 pub use onset::{OnsetSettings, PinchOnset};
-pub use ray::{HandGeom, HeadPose, Ray, RaySmoother, ray_for, shoulder};
+pub use ray::{AimAnchor, HandGeom, HeadPose, Ray, RaySmoother, ray_for, shoulder};
