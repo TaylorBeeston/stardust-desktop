@@ -518,6 +518,8 @@ fn ray_aim_shift_at_real_pinch_onsets() {
                      smooth: bool| {
         let mut c = RayController::new(Settings {
             lookback_ms: lookback,
+            // the M10b correction (off since M13)
+            freeze_on_onset: true,
             ..Settings::default()
         });
         let mut sm = RaySmoother::default();

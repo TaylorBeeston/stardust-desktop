@@ -137,6 +137,8 @@ fn ray_aim_freeze_at_real_pinch_onsets() {
     let published = |p: &[Frame], raw: RawRay, lookback: f64, freeze: bool, smooth: bool| {
         let mut c = RayController::new(Settings {
             lookback_ms: lookback,
+            // these rows measure the M10b/M10c behaviour (the freeze is off since M13)
+            freeze_on_onset: true,
             ..Settings::default()
         });
         let mut sm = RaySmoother::default();

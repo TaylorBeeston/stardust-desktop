@@ -185,7 +185,7 @@ fn fling_on_real_pinch_recordings() {
                 ray,
                 ranked: vec![Hit {
                     target: 1,
-                    min_distance: -0.05,
+                    min_distance: -0.003, // a desktop panel (surface)
                     deepest: 1.0,
                 }],
                 base: Some(f.geom.aim_root),
