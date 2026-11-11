@@ -77,6 +77,7 @@ fn takes() -> Option<Vec<Vec<Frame>>> {
                         aim_root: root,
                         palm: Vec3::from(palm),
                         palm_normal: Vec3::from(n),
+                        anchor: None,
                     },
                     gap: Vec3::from(th).distance(Vec3::from(ix)),
                     latched,

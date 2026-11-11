@@ -89,6 +89,7 @@ fn ray_aim_freeze_at_real_pinch_onsets() {
                         aim_root: root,
                         palm: Vec3::from(palm),
                         palm_normal: Vec3::from(n),
+                        anchor: None,
                     },
                     wrist,
                     gap: Vec3::from(th).distance(Vec3::from(ix)),

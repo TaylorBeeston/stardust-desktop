@@ -475,6 +475,7 @@ fn ray_aim_shift_at_real_pinch_onsets() {
                 aim_root: Vec3::from(root.position.0),
                 palm: Vec3::from(palm),
                 palm_normal: Vec3::from(n),
+                anchor: None,
             };
             series.push((s.at().0 as f64 / 1e6, g, latch));
         }
