@@ -14,7 +14,11 @@
 #      notches keep reaching the panel after the release, every one exactly once;
 #   7. (M12) a new pinch catches a fling at once (RAY_FLING stop Caught);
 #   8. (M12) no fling after a scroll that stopped before its release, nor after a click, a
-#      drag or a right click.
+#      drag or a right click;
+#   9. (M13) a scroll that drifts off the panel's top edge mid-stroke keeps scrolling that
+#      panel: notches still reach it after the live ray has left it;
+#  10. (M13) a coast belongs to its panel: dropping the hand (the gate disarms) right after
+#      the flick does not stop it, it decays.
 # Usage: scripts/verify/gesture/drive-hand-scroll.sh  (exit 0 only if every check passes)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -97,6 +101,27 @@ AWAY="0.45 -0.05 0.25"
   "$H" hands pinch off || fail; sleep 0.8
   "$H" hands nudge $AWAY || fail; sleep 1.0
 
+  echo "== 9. scrolling off the top edge keeps scrolling the panel"
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+  mark edge
+  ( "$H" hands glide 0.45 0.30 0.25 900 >/dev/null || true ) &   # 35 cm up: the ray leaves the panel
+  "$H" hands pinch on || fail
+  wait
+  sleep 0.2; "$H" shot edge >/dev/null || fail
+  "$H" hands pinch off || fail; sleep 2.0
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+
+  echo "== 10. a coast survives the hand dropping"
+  mark drop
+  ( "$H" hands glide 0.45 0.05 0.25 400 >/dev/null || true ) &
+  "$H" hands pinch on || fail
+  sleep 0.2
+  "$H" hands pinch off || fail
+  wait
+  "$H" hands nudge 0.45 -0.75 0.25 || fail   # dropped: the gate disarms
+  sleep 2.0
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+
   echo "== 5. objects still drag"
   "$H" client-stop panel
   sleep 0.5
@@ -154,9 +179,15 @@ d_r, d_p = rev("drag", "right"), pan("drag", "right")
 r_r, r_p = rev("right", "fling"), pan("right", "fling")
 o_r = rev("objects", "end")
 f_r, f_p, f_sent = rev("fling", "catch"), pan("fling", "catch"), scr("fling", "catch")
-k_r = rev("catch", "objects")
+k_r = rev("catch", "edge")
+e_r, e_p, e_sent = rev("edge", "drop"), pan("edge", "drop"), scr("edge", "drop")
+d_fl = grab(ray, "RAY_FLING", "drop", "objects", 0)
+d_gate = grab(ray, "RAY_GATE", "drop", "objects", 0)
+# the live ray left the panel: the right hand's RAY_STATE with no hits while still locked
+e_states = grab(ray, "RAY_STATE", "edge", "drop", 0)
+left_at = next((x for x in e_states if x["side"] == "right" and x["hits"] == 0), None)
 def fl(a, b): return grab(ray, "RAY_FLING", a, b, 0)
-fl_fling, fl_catch, fl_scroll, fl_other = fl("fling", "catch"), fl("catch", "objects"), fl("scroll", "drag"), fl("click", "scroll") + fl("drag", "fling")
+fl_fling, fl_catch, fl_scroll, fl_other = fl("fling", "catch"), fl("catch", "edge"), fl("scroll", "drag"), fl("click", "scroll") + fl("drag", "fling")
 # notches the panel got after the fling's release: axis lines after the panel saw the
 # release (the first raw frame without select... we use ray-side timing instead: sent after
 # the release vs received in the window)
@@ -168,6 +199,7 @@ sent = [sum(x["notches"][0] for x in s_sent), sum(x["notches"][1] for x in s_sen
 got = [sum(a[0] for a in axes(s_p)), sum(a[1] for a in axes(s_p))]
 summary = {"click": c_r, "click_panel": c_p, "scroll": s_r, "scroll_panel": s_p, "scroll_sent": sent, "scroll_received": got,
            "drag": d_r, "drag_panel": d_p, "right": r_r, "right_panel": r_p, "objects": o_r,
+           "edge": e_r, "edge_sent": e_sent, "edge_axes": axes(e_p), "drop_fling": d_fl, "drop_gate": d_gate,
            "fling_lines": fl_fling, "catch_lines": fl_catch, "fling_sent": fl_sum, "fling_received": fl_got,
            "fling_notches_after_release": sum(x["notches"][1] for x in fling_sent_after),
            "far": target_log("far"), "bead": target_log("bead"), "far_moved_m": moved("far"), "bead_moved_m": moved("bead")}
@@ -188,6 +220,16 @@ checks = {
     "7. a new pinch caught the fling at once (stop: Caught)": any(x["event"] == "start" for x in fl_catch) and any(x["event"] == "stop" and x["end"] == "Caught" and x["duration_ms"] < 250 for x in fl_catch),
     "8. no fling after a scroll that stopped before its release": not any(x["event"] == "start" for x in fl_scroll),
     "8. no fling after the click, the drag or the right click": not any(x["event"] == "start" for x in fl_other) and not any(x["event"] == "start" for x in fl("right", "fling")),
+    "9. scrolling off the top edge: still a scroll, every notch sent reached the panel":
+        [e["gesture"] for e in kinds(e_r, "gesture")] == ["Scroll"] and sum(x["notches"][1] for x in e_sent) > 0
+        and [sum(x["notches"][0] for x in e_sent), sum(x["notches"][1] for x in e_sent)] == [sum(a[0] for a in axes(e_p)), sum(a[1] for a in axes(e_p))],
+    "9. the pointer stayed on the panel after the hand's ray left it (beam pinned)":
+        any(x["side"] == "right" and x.get("hits", 0) >= 1 and x.get("gesture") == "Scroll" for x in e_states)
+        and len(axes(e_p)) >= 3,
+    "10. the hand dropped after the flick (gate disarmed) and the coast still decayed":
+        any(x["event"] == "start" for x in d_fl) and any(x["event"] == "stop" and x["end"] == "Decayed" for x in d_fl)
+        and not any(x["event"] == "stop" and x["end"] in ("Disarmed", "LeftTarget") for x in d_fl)
+        and any(g["state"] == "dropped" for g in d_gate),
     "5. the bead's stand-in (12 m catch-all) is still grabbed and moved": [x["what"] for x in target_log("bead") if x["what"] != "moved"][:3] == ["ready", "grab_start", "grab_stop"] and moved("bead") > 0.01,
 }
 (E / "hand-scroll-summary.json").write_text(json.dumps({"checks": checks, "detail": summary, "passed": all(checks.values())}, indent=1) + "\n")
