@@ -168,7 +168,7 @@ fn aim_anchor_jitter_through_pinch_close_and_open() {
     let mut wins = Vec::new();
     for (h, f) in hands.iter().enumerate() {
         for i in 1..f.len() {
-            if !(f[i].latched && !f[i - 1].latched) {
+            if !f[i].latched || f[i - 1].latched {
                 continue;
             }
             let c0 = change_start(f, i - 1, true);
