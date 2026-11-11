@@ -191,7 +191,8 @@ fn lp(p: Vec3, thickness: f32, color: Color) -> LinePoint {
 
 /// The ray (to the hit, or 1.5 m) and, on a hit, a three-axis marker.
 fn ray_lines(out: &Out) -> Vec<Line> {
-    let Some(r) = out.ray.filter(|_| out.visible) else {
+    // a scroll or fling pins the pointer to its panel; the drawn ray follows the hand
+    let Some(r) = out.draw.or(out.ray).filter(|_| out.visible) else {
         return Vec::new();
     };
     let color = match (out.locked, out.hit_point) {

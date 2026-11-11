@@ -69,6 +69,10 @@ pub struct Settings {
     /// and correct the drag back to it. Off since M13: the ray comes from a stable hand anchor
     /// instead, so it is published live (no snap); the onset still picks the target.
     pub freeze_on_onset: bool,
+    /// A compact hit the ray enters less than this deep is a surface (a desktop panel, a 6 mm
+    /// field; live hits 0 to −10 mm) rather than an object (widgets −40 mm and deeper): a
+    /// scroll on a surface pins the pointer to it, and its fling stays with it (M13).
+    pub surface_depth_m: f32,
     /// Pinch point to a compact field closer than this = near reach.
     pub near_m: f32,
 }
@@ -88,6 +92,7 @@ impl Default for Settings {
             tap_min_frames: 4,
             fling: FlingSettings::default(),
             freeze_on_onset: false,
+            surface_depth_m: 0.015,
             near_m: 0.15,
         }
     }
@@ -178,6 +183,8 @@ pub enum Phase {
         /// While the pinch is still closing / settling the published ray *is* `aim`, exactly;
         /// `correction` and `offset` are re-taken each frame so the hand-over is seamless.
         pinned: bool,
+        /// The target is a surface (a panel): scrolls and flings belong to it.
+        surface: bool,
     },
     /// Pinched while in near reach: the ray stays out until release.
     NearOwned,
@@ -203,7 +210,8 @@ pub enum Phase {
     },
 }
 
-/// Why a fling ended.
+/// Why a fling ended. A fling belongs to the panel it started on (M13): the hand dropping,
+/// the gate disarming or the ray wandering off do not end it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlingEnd {
     /// It slowed below the stop speed.
@@ -212,11 +220,8 @@ pub enum FlingEnd {
     MaxTime,
     /// A new pinch caught it (touchscreen "catch").
     Caught,
-    /// The intent gate disarmed.
-    Disarmed,
-    Untracked,
-    /// The ray no longer points at the target.
-    LeftTarget,
+    /// The panel went away (no longer under the fling's pinned ray at all).
+    TargetGone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +316,9 @@ pub struct Out {
     /// button pulse ends (a molecules action only counts a press once it is captured).
     pub capture: Option<TargetId>,
     pub hit_point: Option<Vec3>,
+    /// What to draw, when it differs from the published `ray` (a scroll pins the pointer to
+    /// its panel while the drawn ray keeps following the hand).
+    pub draw: Option<Ray>,
     pub events: Vec<Event>,
 }
 
@@ -333,6 +341,8 @@ pub struct RayController {
     /// Panel-space position of the scroll so far (metres right / up) and its history.
     scroll_pos: Vec2,
     release: ReleaseTracker,
+    /// Where a surface scroll pinned the pointer (the ray when the scroll was decided).
+    scroll_pin: Option<Ray>,
 }
 
 /// A compact target (not a catch-all field the ray starts inside).
@@ -358,6 +368,7 @@ impl RayController {
             scroll_acc: (0.0, 0.0),
             scroll_pos: Vec2::ZERO,
             release: ReleaseTracker::default(),
+            scroll_pin: None,
         }
     }
     pub fn phase(&self) -> Phase {
@@ -441,19 +452,13 @@ impl RayController {
             ..
         } = self.phase
         {
-            let on_target = f
-                .ranked
-                .iter()
-                .find(|h| compact(h, &self.settings))
-                .is_some_and(|h| h.target == target);
+            // the beam stays on the fling's pinned ray, so the panel stays hit unless it is
+            // really gone; hand, gate and ray position don't matter (M13)
+            let present = f.ranked.iter().any(|h| h.target == target);
             let end = if f.held {
                 Some(FlingEnd::Caught)
-            } else if !f.tracked {
-                Some(FlingEnd::Untracked)
-            } else if !f.armed {
-                Some(FlingEnd::Disarmed)
-            } else if !on_target {
-                Some(FlingEnd::LeftTarget)
+            } else if !present {
+                Some(FlingEnd::TargetGone)
             } else {
                 None
             };
@@ -476,7 +481,9 @@ impl RayController {
             } => {
                 let s = self.settings.fling;
                 out.ray = ray;
-                out.visible = f.tracked && f.armed && ray.is_some() && !f.near;
+                // the pointer stays on the panel; the drawn ray follows the hand (if armed)
+                out.draw = f.ray;
+                out.visible = f.tracked && f.armed && f.ray.is_some() && !f.near;
                 match fling.step(f.at_ms, &s) {
                     Some(d) => {
                         out.send_to = vec![target];
@@ -512,6 +519,7 @@ impl RayController {
                 aim,
                 mut offset,
                 pinned,
+                surface,
             } => {
                 // still closing / settling: re-take the correction so the published ray stays
                 // exactly the aim; once settled, keep it
@@ -528,6 +536,7 @@ impl RayController {
                     aim,
                     offset,
                     pinned,
+                    surface,
                 };
                 let fix = |r: Ray| Ray {
                     origin: r.origin + offset,
@@ -549,8 +558,12 @@ impl RayController {
                             reason,
                             held_ms: f.at_ms - since_ms,
                         });
-                        // one last unpressed frame to the target at the last known ray
-                        out.ray = self.last_ray.map(fix);
+                        // one last unpressed frame to the target at the last known ray (a
+                        // surface scroll's pinned ray, so the panel still gets it)
+                        out.ray = self
+                            .scroll_pin
+                            .filter(|_| surface)
+                            .or(self.last_ray.map(fix));
                         out.send_to = vec![target];
                         out.pressed = false;
                         out.visible = f.tracked && f.ray.is_some() && !f.near;
@@ -559,10 +572,11 @@ impl RayController {
                         let tap = (reason == ReleaseReason::Released)
                             .then(|| self.intent.as_ref().and_then(|i| i.release(f.at_ms)))
                             .flatten();
-                        let scrolled = self
-                            .intent
-                            .as_ref()
-                            .is_some_and(|i| i.gesture() == Gesture::Scroll);
+                        let scrolled = surface
+                            && self
+                                .intent
+                                .as_ref()
+                                .is_some_and(|i| i.gesture() == Gesture::Scroll);
                         if reason == ReleaseReason::Released && scrolled {
                             let s = self.settings.fling;
                             match self.release.release_velocity(&s) {
@@ -576,7 +590,8 @@ impl RayController {
                                         self.phase = Phase::Flinging {
                                             target,
                                             fling,
-                                            ray: out.ray,
+                                            // owned by the panel: on the scroll's pinned ray
+                                            ray: self.scroll_pin.or(out.ray),
                                             travelled: 0.0,
                                         };
                                     }
@@ -630,9 +645,22 @@ impl RayController {
                         let g = self.intent.as_ref().map(|i| i.gesture());
                         out.gesture = g;
                         out.select = g == Some(Gesture::Drag);
-                        if g == Some(Gesture::Scroll)
-                            && let Some(hit) = out.hit_point
-                            && let Some(ray) = out.ray
+                        // a scroll on a surface pins the pointer (and the beam) where the scroll
+                        // was decided, so the panel keeps receiving it however far the hand
+                        // drifts off its edge; the travel comes from the live ray (M13)
+                        let live = (out.hit_point, out.ray);
+                        if surface
+                            && g == Some(Gesture::Scroll)
+                            && let Some(lr) = out.ray
+                        {
+                            let pin = *self.scroll_pin.get_or_insert(lr);
+                            out.draw = Some(lr);
+                            out.ray = Some(pin);
+                            out.hit_point = distance.map(|d| pin.at(d));
+                        }
+                        if surface
+                            && g == Some(Gesture::Scroll)
+                            && let (Some(hit), Some(ray)) = live
                         {
                             // natural direction: the content follows the hand, so moving the
                             // ray up scrolls down (positive) and moving it right scrolls left
@@ -747,7 +775,10 @@ impl RayController {
                             aim,
                             offset,
                             pinned: pin,
+                            surface: compact(&h, &self.settings)
+                                && h.min_distance > -self.settings.surface_depth_m,
                         };
+                        self.scroll_pin = None;
                         self.frozen = None;
                         self.intent = f
                             .base

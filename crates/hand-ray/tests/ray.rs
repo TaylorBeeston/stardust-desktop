@@ -14,10 +14,11 @@ fn ray() -> Ray {
         dir: Vec3::NEG_Z,
     }
 }
+/// A hit on a desktop panel (a thin surface: the ray enters 3 mm, like the live panels).
 fn hit(target: u64, deepest: f32) -> Hit {
     Hit {
         target,
-        min_distance: -0.05,
+        min_distance: -0.003,
         deepest,
     }
 }
@@ -1116,12 +1117,12 @@ fn a_scroll_stopped_before_the_release_does_not_fling() {
 }
 
 #[test]
-fn a_fling_is_caught_by_a_new_pinch_the_gate_or_leaving_the_target() {
+fn a_fling_belongs_to_its_panel_only_a_new_pinch_or_the_panel_going_away_ends_it() {
     use hand_ray::FlingEnd;
+    // a new pinch catches it at once; the panel vanishing ends it
     for (frame, end) in [
         ((true, true, true), FlingEnd::Caught),
-        ((false, false, true), FlingEnd::Disarmed),
-        ((false, true, false), FlingEnd::LeftTarget),
+        ((false, true, false), FlingEnd::TargetGone),
     ] {
         let mut after = vec![(false, true, true); 5];
         after.extend([frame; 3]);
@@ -1136,10 +1137,144 @@ fn a_fling_is_caught_by_a_new_pinch_the_gate_or_leaving_the_target() {
         assert_eq!(stop.map(|s| s.0), Some(end));
         assert!(stop.unwrap().1 < 100.0, "stopped at once");
         let release = o.iter().position(|x| x.locked.is_none()).unwrap();
-        // nothing scrolls after the catch frame
         assert!(
             o[release + 6..].iter().all(|x| x.scroll == [0.0, 0.0]),
             "{end:?}"
         );
     }
+    // the gate disarming (the hand dropping after the flick) does NOT end it: it decays
+    let mut after = vec![(false, true, true); 3];
+    after.extend([(false, false, true); 150]);
+    let o = scroll_then(40.0, 1e9, 500.0, &after);
+    let ev = fling_events(&o);
+    assert!(
+        matches!(
+            ev.last(),
+            Some(Event::FlingStop {
+                end: FlingEnd::Decayed,
+                ..
+            })
+        ),
+        "{ev:?}"
+    );
+    let release = o.iter().position(|x| x.locked.is_none()).unwrap();
+    let after_disarm: f32 = o[release + 4..].iter().map(|x| x.scroll[1]).sum();
+    assert!(
+        after_disarm >= 5.0,
+        "kept scrolling while disarmed ({after_disarm})"
+    );
+}
+
+// ---- M13: stable anchor, no snap, panel-owned scroll ------------------------------------
+
+/// A pinch whose ray pitches up at `deg_per_s` from 120 ms (base moving with it), on a target
+/// hit `min_distance` deep; `on_panel(ms)` says whether the target is still under the live ray.
+fn drift(min_distance: f32, on_panel: impl Fn(f64) -> bool) -> Vec<hand_ray::Out> {
+    let mut c = RayController::new(Settings::default());
+    let base0 = Vec3::new(0.2, -0.2, -0.3);
+    let mut outs = Vec::new();
+    let mut t = 0.0;
+    let target = Hit {
+        target: 7,
+        min_distance,
+        deepest: 1.5,
+    };
+    let at = |since: f64| {
+        let pitch = 30.0 * ((since - 120.0).max(0.0) / 1000.0) as f32;
+        (
+            Vec3::Y * 0.5 * pitch.to_radians(),
+            Ray {
+                origin: ray().origin,
+                dir: Quat::from_rotation_x(pitch.to_radians()) * Vec3::NEG_Z,
+            },
+        )
+    };
+    for i in 0..80 {
+        t += DT;
+        let since = (i as f64 - 20.0) * DT;
+        let held = (20..70).contains(&i);
+        let (db, r) = at(since.max(0.0));
+        outs.push(c.step(FrameIn {
+            at_ms: t,
+            tracked: true,
+            held,
+            suppressed: false,
+            near: false,
+            armed: true,
+            onset: None,
+            ray: Some(r),
+            ranked: if on_panel(since) {
+                vec![target]
+            } else {
+                vec![]
+            },
+            base: Some(base0 + db),
+            gap: Some(if held { 0.01 } else { 0.06 }),
+        }));
+    }
+    outs
+}
+
+#[test]
+fn a_lock_publishes_the_live_ray_no_snap() {
+    // without the M10c freeze, the published ray at the lock and during the hold is the live
+    // one (here a still hand): nothing is pulled back to an older aim
+    let o = drift(-0.003, |_| true);
+    let lock = o.iter().position(|x| x.locked.is_some()).unwrap();
+    assert!(o[lock].ray.unwrap().angle_to(&ray()) < 1e-5);
+    assert!(
+        o[lock]
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Locked { .. }))
+    );
+}
+
+#[test]
+fn a_surface_scroll_pins_the_pointer_and_keeps_scrolling_past_the_panel_edge() {
+    // the live ray leaves the panel 250 ms into the hold; the scroll carries on (its pointer
+    // stays pinned where the scroll was decided, the drawn ray follows the hand)
+    let o = drift(-0.003, |since| since < 250.0);
+    assert!(gestures(&o).contains(&hand_ray::Gesture::Scroll));
+    let held: Vec<&hand_ray::Out> = o.iter().filter(|x| x.locked.is_some()).collect();
+    let pins: Vec<Ray> = held
+        .iter()
+        .filter(|x| x.gesture == Some(hand_ray::Gesture::Scroll))
+        .filter_map(|x| x.ray)
+        .collect();
+    assert!(
+        pins.windows(2).all(|w| w[0] == w[1]),
+        "pointer pinned during the scroll"
+    );
+    let last = held.last().unwrap();
+    assert!(
+        last.draw.unwrap().angle_to(&last.ray.unwrap()) > 0.05,
+        "drawn ray follows the hand"
+    );
+    // notches keep coming after the live ray left the panel (from ~250 ms after the latch)
+    let late: f32 = o[20 + 25..70].iter().map(|x| x.scroll[1]).sum();
+    assert!(late >= 3.0, "scrolled past the edge ({late})");
+}
+
+#[test]
+fn the_same_motion_on_an_object_is_a_live_drag_not_a_pinned_scroll() {
+    // a widget the ray enters 5 cm deep: no pin, no notches; the pointer follows the hand so a
+    // Grabbable keeps moving with it
+    let o = drift(-0.05, |_| true);
+    assert!(o.iter().all(|x| x.scroll == [0.0, 0.0]));
+    assert!(o.iter().all(|x| x.draw.is_none()));
+    assert!(
+        !fling_events(&o)
+            .iter()
+            .any(|e| matches!(e, Event::FlingStart { .. }))
+    );
+    let held: Vec<Ray> = o
+        .iter()
+        .filter(|x| x.locked.is_some())
+        .filter_map(|x| x.ray)
+        .collect();
+    assert!(
+        held.first().unwrap().angle_to(held.last().unwrap()) > 0.05,
+        "pointer moved"
+    );
 }
