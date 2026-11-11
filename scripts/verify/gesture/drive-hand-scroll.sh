@@ -9,7 +9,12 @@
 #   3. still 600 ms then move is a click-drag: left down, motion, left up; no axis;
 #   4. a long still pinch is a right click;
 #   5. objects are unaffected: a far Grabbable and a 12 m catch-all (the bead's stand-in)
-#      are still grabbed and moved by a pinch drag.
+#      are still grabbed and moved by a pinch drag;
+#   6. (M12) a scroll released while the hand still moves flings: RAY_FLING start, axis
+#      notches keep reaching the panel after the release, every one exactly once;
+#   7. (M12) a new pinch catches a fling at once (RAY_FLING stop Caught);
+#   8. (M12) no fling after a scroll that stopped before its release, nor after a click, a
+#      drag or a right click.
 # Usage: scripts/verify/gesture/drive-hand-scroll.sh  (exit 0 only if every check passes)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -68,6 +73,30 @@ AWAY="0.45 -0.05 0.25"
   "$H" hands pinch on || fail; sleep 1.0
   "$H" hands pinch off || fail; sleep 0.6
 
+  echo "== 6. a scroll released while moving flings"
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+  mark fling
+  # the stroke starts with the pinch (glide first, so harness latency can't turn it into a drag)
+  ( "$H" hands glide 0.45 0.05 0.25 400 >/dev/null || true ) &   # 10 cm up in 400 ms
+  "$H" hands pinch on || fail
+  sleep 0.2
+  "$H" hands pinch off || fail                                 # released mid-stroke
+  wait
+  sleep 2.0; "$H" shot fling-after >/dev/null || fail
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+
+  echo "== 7. a new pinch catches a fling"
+  mark catch
+  ( "$H" hands glide 0.45 0.05 0.25 400 >/dev/null || true ) &
+  "$H" hands pinch on || fail
+  sleep 0.2
+  "$H" hands pinch off || fail
+  wait
+  sleep 0.05
+  "$H" hands pinch on || fail; sleep 0.1                       # catch
+  "$H" hands pinch off || fail; sleep 0.8
+  "$H" hands nudge $AWAY || fail; sleep 1.0
+
   echo "== 5. objects still drag"
   "$H" client-stop panel
   sleep 0.5
@@ -122,12 +151,25 @@ def moved(n):
 c_r, c_p = rev("click", "scroll"), pan("click", "scroll")
 s_r, s_p, s_sent = rev("scroll", "drag"), pan("scroll", "drag"), scr("scroll", "drag")
 d_r, d_p = rev("drag", "right"), pan("drag", "right")
-r_r, r_p = rev("right", "objects"), pan("right", "objects")
+r_r, r_p = rev("right", "fling"), pan("right", "fling")
 o_r = rev("objects", "end")
+f_r, f_p, f_sent = rev("fling", "catch"), pan("fling", "catch"), scr("fling", "catch")
+k_r = rev("catch", "objects")
+def fl(a, b): return grab(ray, "RAY_FLING", a, b, 0)
+fl_fling, fl_catch, fl_scroll, fl_other = fl("fling", "catch"), fl("catch", "objects"), fl("scroll", "drag"), fl("click", "scroll") + fl("drag", "fling")
+# notches the panel got after the fling's release: axis lines after the panel saw the
+# release (the first raw frame without select... we use ray-side timing instead: sent after
+# the release vs received in the window)
+rel_at = next((e["at_ms"] for e in f_r if e["event"] == "released"), None)
+fling_sent_after = [x for x in f_sent if rel_at is not None and x["at_ms"] > rel_at]
+fl_sum = [sum(x["notches"][0] for x in f_sent), sum(x["notches"][1] for x in f_sent)]
+fl_got = [sum(a[0] for a in axes(f_p)), sum(a[1] for a in axes(f_p))]
 sent = [sum(x["notches"][0] for x in s_sent), sum(x["notches"][1] for x in s_sent)]
 got = [sum(a[0] for a in axes(s_p)), sum(a[1] for a in axes(s_p))]
 summary = {"click": c_r, "click_panel": c_p, "scroll": s_r, "scroll_panel": s_p, "scroll_sent": sent, "scroll_received": got,
            "drag": d_r, "drag_panel": d_p, "right": r_r, "right_panel": r_p, "objects": o_r,
+           "fling_lines": fl_fling, "catch_lines": fl_catch, "fling_sent": fl_sum, "fling_received": fl_got,
+           "fling_notches_after_release": sum(x["notches"][1] for x in fling_sent_after),
            "far": target_log("far"), "bead": target_log("bead"), "far_moved_m": moved("far"), "bead_moved_m": moved("bead")}
 checks = {
     "1. quick pinch: one left click on the panel (down + up), no axis, no right":
@@ -140,12 +182,19 @@ checks = {
     "3. the drag held the left button (down then up) and sent no axis": btn(d_p, "left", "down") == 1 and btn(d_p, "left", "up") == 1 and not axes(d_p),
     "4. long still pinch: a right click (down + up), no left": [e["tap"] for e in kinds(r_r, "tap")] == ["RightClick"] and btn(r_p, "right", "down") == 1 and btn(r_p, "right", "up") == 1 and btn(r_p, "left", "down") == 0,
     "5. a far Grabbable is still grabbed, dragged >= 15 cm and let go": [x["what"] for x in target_log("far") if x["what"] != "moved"] == ["ready", "grab_start", "grab_stop"] and moved("far") >= 0.15,
+    "6. released while moving: a fling started (RAY_FLING start, upward)": any(x["event"] == "start" and x["velocity_mps"][1] > 0 for x in fl_fling),
+    "6. axis notches kept coming after the release (momentum)": sum(x["notches"][1] for x in fling_sent_after) >= 2,
+    "6. every fling-window notch sent reached the panel exactly once": fl_sum == fl_got and fl_sum[1] > 0,
+    "7. a new pinch caught the fling at once (stop: Caught)": any(x["event"] == "start" for x in fl_catch) and any(x["event"] == "stop" and x["end"] == "Caught" and x["duration_ms"] < 250 for x in fl_catch),
+    "8. no fling after a scroll that stopped before its release": not any(x["event"] == "start" for x in fl_scroll),
+    "8. no fling after the click, the drag or the right click": not any(x["event"] == "start" for x in fl_other) and not any(x["event"] == "start" for x in fl("right", "fling")),
     "5. the bead's stand-in (12 m catch-all) is still grabbed and moved": [x["what"] for x in target_log("bead") if x["what"] != "moved"][:3] == ["ready", "grab_start", "grab_stop"] and moved("bead") > 0.01,
 }
 (E / "hand-scroll-summary.json").write_text(json.dumps({"checks": checks, "detail": summary, "passed": all(checks.values())}, indent=1) + "\n")
 for k, v in checks.items():
     print(("PASS " if v else "FAIL ") + k)
 print(f"scroll notches sent {sent} received {got}")
+print(f"fling window notches sent {fl_sum} received {fl_got}; after the release {summary['fling_notches_after_release']}; lines {fl_fling}")
 sys.exit(0 if all(checks.values()) else 1)
 PY
 "$H" down || rc=1
