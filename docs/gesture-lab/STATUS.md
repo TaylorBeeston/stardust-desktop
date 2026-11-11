@@ -4,6 +4,30 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 13 (2026-11-11 morning): steady aim, no snap, panel-owned coasts
+
+Brief: Taylor's 10:35 AM headset note. Detail: `HAND-RAY.md`, "M13". Local commits only; no
+server change, nothing restarted. The shipped binary is
+`target/gesture-verify/release/hand-ray`, which `startup.sh` autostarts.
+
+- **Aim (M):** the ray is anchored at the knuckle centroid, and the M10c freeze is off.
+  - The finger-induced hit shift at 1 m is 5.1 / 6.4 / 6.5 mm closing and 2.2 / 3.8 / 3.9 mm
+    opening. The pinch point was 109 / 127 / 169 mm.
+  - The published snap while pinched went from 114 / 546 / 601 mm to 0 / 0 / 18 mm.
+- **Coasts (M):** in today's live log, 11 of 15 coasts died at once (`LeftTarget` /
+  `Disarmed`).
+  - Scrolls and coasts on a surface (a hit under 15 mm deep) now pin the pointer and beam to
+    that panel.
+  - A coast ends only on a new pinch, decay, or the panel going away. Objects are unchanged.
+  - Replaying today's coasts under the new rules: 11 would run to decay (travel 1.70 m to
+    about 6.35 m).
+- **Proof:**
+  - `drive-hand-scroll.sh` 19/19: scrolling off the top edge, with the live ray 0.96 m above
+    the panel centre, kept scrolling, 69 of 69 notches; a coast survived the hand dropping;
+  - `drive-hand-ray.sh` 21/21;
+  - 30 ray tests; 280 workspace tests;
+  - the M11, M12 and gate measurements are unchanged.
+
 ## Milestone 12 (2026-11-10 evening): momentum (fling) after a scroll
 
 Brief: Taylor's 6:21 PM note. Detail: `HAND-RAY.md`, "M12". Commits `803a2ab` to `11623af`,

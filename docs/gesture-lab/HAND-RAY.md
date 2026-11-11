@@ -8,6 +8,94 @@ move things you can't reach. It is built to Taylor's answers of Nov 10, 1:07 PM:
 
 Labels: **(M)** measured, **(I)** inferred, **(G)** guess.
 
+## M13: steady aim, no snap, coasts that stay with their panel (Nov 11, 10:35 AM)
+
+Taylor, from the headset: "the current click is a bit janky with the way it freezes
+position… not dependent on where my thumb/pointer are… snaps too aggressively… hard to
+naturally do the momentum scrolling… momentum scrolling breaks if I scroll above the panel."
+
+**1. Aim from a stable hand anchor, with no hard freeze.**
+- **The ray** starts at, and aims from the shoulder through, the **centroid of the four
+  finger knuckles** (`AimAnchor`). It is published live with only the one-euro filter.
+- **The M10c onset freeze** and the drag correction are **off** (`freeze_on_onset`, kept only
+  to reproduce M10c). The onset still picks the *target* from before the fingers moved; it no
+  longer pins the ray.
+- **Measured** (`tests/aim_anchor.rs`): 11 real pinches, Nov 9 and 10, both hands. The hit
+  is on a panel 1 m away, with the hand's own rigid motion removed (each anchor taken in the
+  palm's frame). p50 / p90 / max:
+
+| Anchor | Pinch closing | Pinch opening | Still (noise) |
+|---|---|---|---|
+| Pinch point (M10c started the ray here) | 109 / 127 / 169 mm | 93 / 126 / 157 mm | 0.9 / 7.3 / 8.4 mm |
+| Index base (M10c aimed through it) | 7.5 / 8.7 / 9.3 mm | 3.5 / 5.4 / 6.3 mm | 0.3 / 1.2 / 1.6 mm |
+| Index knuckle | 5.0 / 5.5 / 5.9 mm | 2.6 / 3.2 / 4.1 mm | 0.3 / 0.6 / 1.0 mm |
+| **Knuckle centroid (chosen)** | **5.1 / 6.4 / 6.5 mm** | **2.2 / 3.8 / 3.9 mm** | 0.2 / 0.9 / 1.1 mm |
+| Wrist | 6.7 / 9.4 / 9.9 mm | 3.4 / 4.2 / 5.0 mm | 0.6 / 1.2 / 1.3 mm |
+
+- **Snap:** how far the *published* ray is pulled from where the hand points, while pinched
+  (closing through release):
+
+  | | Pull | Largest jump |
+  |---|---|---|
+  | **Before (M10c)** | 114 / 546 / 601 mm | 5.5 / 346 / 585 mm |
+  | **After (M13)** | **0 / 0 / 18 mm** | **0 / 0 / 18 mm** |
+
+  - That pull and jump is the snapping Taylor felt.
+  - After a release, a click pulse still holds the release ray for 80 ms on purpose, so the
+    click lands where he released.
+
+**2. A scroll and its coast belong to the panel they started on.**
+- **Cause, from today's live log:** of 15 coasts, 7 ended `LeftTarget` and 4 ended `Disarmed`,
+  most after 7–24 ms with 0 m travelled. Only 2 decayed.
+  - A panel stays in the beam's hit list only while the ray is on it. So a hand dropping
+    after the flick, or a scroll drifting past the edge, cut it off.
+- **Surface vs object:** a compact hit the ray enters less than 15 mm deep is a **surface**.
+  Live, panels measure 0 to −10 mm (the cylinder panels are 6 mm fields); widgets measure
+  −40 mm and deeper.
+- **A scroll on a surface pins the pointer, and the beam,** where the scroll was decided:
+  - the panel keeps receiving it however far the hand drifts;
+  - the travel still comes from the live ray;
+  - the drawn ray runs from the hand to the pinned point;
+  - the cursor stays where the scroll began.
+- **A coast runs on that pinned ray.** It ends only on a **new pinch** (`Caught`), **decay**
+  (or 2.5 s), or the **panel going away** (`TargetGone`). The gate disarming, the hand
+  dropping or the ray wandering off no longer end it.
+- **Objects** (deeper hits: Grabbables, widgets, the bead's sphere) keep the live pointer, so
+  their drag is unchanged. They neither scroll nor coast.
+- **Today's 15 live coasts replayed under the new rules:** the 11 that ended early would have
+  run to decay (about 0.8–1.4 s each), taking total coast travel from 1.70 m to about 6.35 m.
+  The 2 caught and 2 decayed are unchanged.
+
+**3. Unchanged:** click, drag, right-click, the M11 scroll rules (0/11 false scrolls, 1/11
+false drags), the arm gate (11/11 armed in time) and M12's no-false-flings (0 on the 11 real
+pinches) all re-measured.
+
+**Proof:**
+- **Unit tests:** 30 ray + 1 mode. New ones cover:
+  - a lock publishes the live ray (no snap);
+  - a surface scroll pins and keeps scrolling past the edge;
+  - an object gets a live drag, with no pin and no notches;
+  - a coast survives the gate disarming;
+  - only a new pinch or the panel going away ends it.
+- **Sim** (`drive-hand-scroll.sh` **19/19**, `20261111-104504-3633376`, live unchanged; built
+  in `target/m13-verify`):
+  - a scroll whose live ray went **0.96 m above the panel's centre** (half-height 0.35 m)
+    kept scrolling: 69 notches sent, 69 received;
+  - a flick then a dropped hand (gate `dropped`) still coasted to decay (1.17 m/s, 1.21 s,
+    0.37 m);
+  - the M11 and M12 checks still pass.
+- **`drive-hand-ray.sh`:** 21/21. **Workspace:** 280 tests. Lint and fmt are clean.
+
+**Headset checklist for M13:**
+1. Aim at a small button and pinch slowly, then quickly. The ray barely moves as your fingers
+   close and open (about 5 mm at 1 m), and it never jumps back.
+2. Click a link: it lands where the ray was, with no snap.
+3. Scroll a page and keep moving up past the panel's top edge. It keeps scrolling that page.
+4. Flick to coast, then drop your hand or look away. It keeps coasting to a stop.
+5. Pinch during a coast. It stops at once.
+6. Drag the bead and a widget: unchanged.
+7. Send back `RAY_FLING` and `RAY_EVENT` lines from `hand-ray.log`.
+
 ## M12: momentum after a scroll (Nov 10, 6:21 PM)
 
 Taylor: scrolling stopped dead on release and felt jarring. M11's gesture rules are unchanged.
