@@ -47,6 +47,7 @@ impl Rig {
             ray: tracked.then(ray),
             ranked,
             base: None,
+            gap: None,
         })
     }
     fn frames(
@@ -386,6 +387,7 @@ fn a_suppression_ends_the_lock() {
         ray: Some(ray()),
         ranked: vec![hit(7, 1.5)],
         base: None,
+        gap: None,
     });
     assert_eq!(releases(&out.events), vec![(7, ReleaseReason::Suppressed)]);
 }
@@ -445,6 +447,7 @@ fn the_aim_from_before_the_press_is_kept_for_the_whole_drag() {
             ray: Some(r),
             ranked: vec![hit(7, 1.5)],
             base: None,
+            gap: None,
         })
     };
     for _ in 0..27 {
@@ -494,6 +497,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
             ray: Some(turned(d)),
             ranked: vec![hit(7, 1.5)],
             base: None,
+            gap: None,
         });
     }
     t += DT;
@@ -508,6 +512,7 @@ fn a_large_swing_is_a_deliberate_move_not_corrected_and_lookback_is_per_mode() {
         ray: Some(turned(40.0)),
         ranked: vec![hit(7, 1.5)],
         base: None,
+        gap: None,
     });
     assert!(
         out.ray.unwrap().angle_to(&turned(40.0)).to_degrees() < 0.1,
@@ -532,6 +537,7 @@ fn a_disarmed_hand_draws_nothing_sends_nothing_and_cannot_lock() {
             ray: Some(ray()),
             ranked: vec![hit(7, 1.5)],
             base: None,
+            gap: None,
         })
     };
     for _ in 0..30 {
@@ -714,6 +720,7 @@ fn the_aim_is_frozen_at_the_onset_and_the_lock_is_exactly_that_ray() {
             ray: Some(turned(swing)),
             ranked: vec![hit(7, 1.5)],
             base: None,
+            gap: None,
         });
         if (32..65).contains(&i) {
             let r = last.ray.unwrap();
@@ -752,6 +759,7 @@ fn the_aim_is_frozen_at_the_onset_and_the_lock_is_exactly_that_ray() {
         ray: Some(turned(18.0)),
         ranked: vec![hit(7, 1.5)],
         base: None,
+        gap: None,
     });
     let a = out.ray.unwrap().angle_to(&turned(10.0)).to_degrees();
     assert!(
@@ -811,6 +819,7 @@ fn pinch_on_panel(hold_ms: f64, path: impl Fn(f64) -> (Vec3, f32)) -> Vec<hand_r
             ray: Some(r),
             ranked: vec![hit(7, 1.5)],
             base: Some(base0 + db),
+            gap: None,
         })
     };
     let mut t = 0.0;
@@ -912,4 +921,218 @@ fn hold_still_then_move_is_a_drag_with_the_button_held_and_a_long_still_pinch_ri
     let o = pinch_on_panel(2000.0, |t| (Vec3::X * 0.03 * (t / 2000.0) as f32, 0.0));
     assert!(gestures(&o).is_empty());
     assert_eq!(taps(&o), vec![hand_ray::Tap::RightClick]);
+}
+
+// ---- M12: momentum after a scroll -------------------------------------------------------
+
+#[test]
+fn a_fling_decays_exponentially_and_travels_v0_tau_at_any_frame_rate() {
+    use glam::Vec2;
+    use hand_ray::{Fling, FlingSettings};
+    let s = FlingSettings::default();
+    let travel = |hz: f64| {
+        let mut f = Fling::start(0.0, Vec2::new(0.0, 1.0), &s).unwrap();
+        let mut t = 0.0;
+        let mut d = Vec2::ZERO;
+        while let Some(step) = f.step(t, &s) {
+            d += step;
+            t += 1000.0 / hz;
+        }
+        (d.y, t)
+    };
+    let (d90, t90) = travel(90.0);
+    let (d30, _) = travel(30.0);
+    // v0·τ = 1 m/s × 0.325 s, minus the tail below the stop speed (0.03 m/s × 0.325 s)
+    assert!((d90 - (0.325 - 0.03 * 0.325)).abs() < 0.01, "travel {d90}");
+    assert!((d90 - d30).abs() < 0.01, "90 vs 30 Hz: {d90} vs {d30}");
+    assert!(
+        (1000.0..1200.0).contains(&t90),
+        "stops when it slows below 3 cm/s ({t90} ms)"
+    );
+    // too slow: no fling; too fast: capped
+    assert!(Fling::start(0.0, Vec2::new(0.0, 0.2), &s).is_none());
+    let f = Fling::start(0.0, Vec2::new(0.0, 9.0), &s).unwrap();
+    assert!((f.v0.length() - s.max_speed_mps).abs() < 1e-4);
+}
+
+#[test]
+fn the_release_velocity_stops_where_the_pinch_began_to_open() {
+    use glam::Vec2;
+    use hand_ray::{FlingSettings, ReleaseTracker};
+    let s = FlingSettings::default();
+    let mut tr = ReleaseTracker::default();
+    let mut t = 0.0;
+    // the hand still for 300 ms, pinched (gap 10 mm)
+    for _ in 0..27 {
+        t += DT;
+        tr.push(t, Vec2::ZERO, Some(0.010));
+    }
+    // the pinch opens over 70 ms while the hand jerks up 3 cm (an opening flick)
+    for i in 1..=6 {
+        t += DT;
+        tr.push(
+            t,
+            Vec2::new(0.0, 0.005 * i as f32),
+            Some(0.010 + 0.004 * i as f32),
+        );
+    }
+    let v = tr.release_velocity(&s).unwrap();
+    assert!(
+        v.velocity.length() < 0.05,
+        "the opening flick is excluded ({:?})",
+        v.velocity
+    );
+    assert!((v.opening_ms - 6.0 * DT).abs() < 1.0);
+    // the same jerk with no gap information (a naive tracker) looks like a fling
+    let mut naive = ReleaseTracker::default();
+    let mut t = 0.0;
+    for _ in 0..27 {
+        t += DT;
+        naive.push(t, Vec2::ZERO, None);
+    }
+    for i in 1..=6 {
+        t += DT;
+        naive.push(t, Vec2::new(0.0, 0.005 * i as f32), None);
+    }
+    assert!(naive.release_velocity(&s).unwrap().velocity.length() > s.min_speed_mps);
+}
+
+/// A scroll on a compact panel at 1.5 m; the ray pitches up at `deg_per_s` from 120 ms, and is
+/// released at `release_ms` (moving, or after `stop_ms` stopped). Then `after` frames with the
+/// given (held, armed, ranked) are fed. Returns all outputs.
+fn scroll_then(
+    deg_per_s: f32,
+    stop_ms: f64,
+    release_ms: f64,
+    after: &[(bool, bool, bool)],
+) -> Vec<hand_ray::Out> {
+    let mut c = RayController::new(Settings::default());
+    let base0 = Vec3::new(0.2, -0.2, -0.3);
+    let mut outs = Vec::new();
+    let mut t = 0.0;
+    let pose = |since: f64| {
+        let m = (since - 120.0).clamp(0.0, stop_ms - 120.0) / 1000.0;
+        let pitch = deg_per_s * m as f32;
+        // the hand base moves with the ray (0.5 m from the shoulder)
+        (Vec3::Y * 0.5 * pitch.to_radians(), pitch)
+    };
+    let step =
+        |c: &mut RayController, t: f64, held: bool, armed: bool, on: bool, since: f64, gap: f32| {
+            let (db, pitch) = pose(since);
+            c.step(FrameIn {
+                at_ms: t,
+                tracked: true,
+                held,
+                suppressed: false,
+                near: false,
+                armed,
+                onset: None,
+                ray: Some(Ray {
+                    origin: ray().origin,
+                    dir: Quat::from_rotation_x(pitch.to_radians()) * Vec3::NEG_Z,
+                }),
+                ranked: if on { vec![hit(7, 1.5)] } else { vec![] },
+                base: Some(base0 + db),
+                gap: Some(gap),
+            })
+        };
+    for _ in 0..20 {
+        t += DT;
+        step(&mut c, t, false, true, true, 0.0, 0.06);
+    }
+    let start = t;
+    while t - start < release_ms {
+        t += DT;
+        outs.push(step(&mut c, t, true, true, true, t - start, 0.01));
+    }
+    let rel = t - start;
+    for &(held, armed, on) in after {
+        t += DT;
+        outs.push(step(&mut c, t, held, armed, on, rel, 0.06));
+    }
+    outs
+}
+fn fling_events(o: &[hand_ray::Out]) -> Vec<Event> {
+    o.iter()
+        .flat_map(|x| x.events.iter())
+        .filter(|e| {
+            matches!(
+                e,
+                Event::FlingStart { .. } | Event::FlingStop { .. } | Event::FlingSkipped { .. }
+            )
+        })
+        .copied()
+        .collect()
+}
+
+#[test]
+fn a_scroll_released_while_moving_flings_on_and_decays() {
+    // 40°/s at 1.5 m ≈ 1 m/s of panel travel, released while still moving
+    let o = scroll_then(40.0, 1e9, 500.0, &[(false, true, true); 150]);
+    let ev = fling_events(&o);
+    let Some(Event::FlingStart { velocity, .. }) = ev.first() else {
+        panic!("no fling: {ev:?}")
+    };
+    assert!(
+        velocity[1] > 0.6 && velocity[0].abs() < 0.05,
+        "upward fling {velocity:?}"
+    );
+    assert!(matches!(
+        ev.last(),
+        Some(Event::FlingStop {
+            end: hand_ray::FlingEnd::Decayed,
+            ..
+        })
+    ));
+    // notches keep coming after the release, all upward (natural), then stop
+    let release = o.iter().position(|x| x.locked.is_none()).unwrap();
+    let after: f32 = o[release..].iter().map(|x| x.scroll[1]).sum();
+    assert!(after >= 8.0, "momentum notches {after}");
+    assert!(
+        o[release..]
+            .iter()
+            .all(|x| x.scroll[1] >= 0.0 && !x.select && !x.context)
+    );
+    assert!(o.last().unwrap().scroll == [0.0, 0.0]);
+}
+
+#[test]
+fn a_scroll_stopped_before_the_release_does_not_fling() {
+    let o = scroll_then(40.0, 400.0, 700.0, &[(false, true, true); 40]);
+    let ev = fling_events(&o);
+    assert!(
+        matches!(ev.as_slice(), [Event::FlingSkipped { .. }]),
+        "{ev:?}"
+    );
+    let release = o.iter().position(|x| x.locked.is_none()).unwrap();
+    assert!(o[release..].iter().all(|x| x.scroll == [0.0, 0.0]));
+}
+
+#[test]
+fn a_fling_is_caught_by_a_new_pinch_the_gate_or_leaving_the_target() {
+    use hand_ray::FlingEnd;
+    for (frame, end) in [
+        ((true, true, true), FlingEnd::Caught),
+        ((false, false, true), FlingEnd::Disarmed),
+        ((false, true, false), FlingEnd::LeftTarget),
+    ] {
+        let mut after = vec![(false, true, true); 5];
+        after.extend([frame; 3]);
+        after.extend([(false, true, true); 10]);
+        let o = scroll_then(40.0, 1e9, 500.0, &after);
+        let ev = fling_events(&o);
+        assert!(matches!(ev.first(), Some(Event::FlingStart { .. })));
+        let stop = ev.iter().find_map(|e| match e {
+            Event::FlingStop { end, ms, .. } => Some((*end, *ms)),
+            _ => None,
+        });
+        assert_eq!(stop.map(|s| s.0), Some(end));
+        assert!(stop.unwrap().1 < 100.0, "stopped at once");
+        let release = o.iter().position(|x| x.locked.is_none()).unwrap();
+        // nothing scrolls after the catch frame
+        assert!(
+            o[release + 6..].iter().all(|x| x.scroll == [0.0, 0.0]),
+            "{end:?}"
+        );
+    }
 }

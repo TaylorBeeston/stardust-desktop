@@ -16,9 +16,10 @@
 //!   unpressed frame at the last ray, never a flick), or on a suppression (fist/poke).
 //! * **Hidden** while untracked, while near (and not locked), or with no usable ray.
 
+use crate::fling::{Fling, FlingSettings, ReleaseTracker};
 use crate::intent::{Gesture, IntentSettings, PinchIntent, Tap};
 use crate::ray::Ray;
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use std::collections::VecDeque;
 
 /// A handler as the beam sees it (`QueryableId.id` in the client).
@@ -62,6 +63,8 @@ pub struct Settings {
     /// how many sent frames (a slow consumer must see the press).
     pub tap_ms: f64,
     pub tap_min_frames: u32,
+    /// Momentum after a scroll (M12).
+    pub fling: FlingSettings,
     /// Pinch point to a compact field closer than this = near reach.
     pub near_m: f32,
 }
@@ -79,6 +82,7 @@ impl Default for Settings {
             notch_m: 0.02,
             tap_ms: 80.0,
             tap_min_frames: 4,
+            fling: FlingSettings::default(),
             near_m: 0.15,
         }
     }
@@ -147,6 +151,8 @@ pub struct FrameIn {
     pub ranked: Vec<Hit>,
     /// The hand base (index metacarpal joint): what the pinch intent measures movement on.
     pub base: Option<Vec3>,
+    /// The thumb-index gap: a fling's release velocity ends where the pinch began to open.
+    pub gap: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -183,6 +189,29 @@ pub enum Phase {
         ray: Option<Ray>,
         frames: u32,
     },
+    /// A released scroll carrying on with momentum (M12), at the release ray.
+    Flinging {
+        target: TargetId,
+        fling: Fling,
+        ray: Option<Ray>,
+        travelled: f32,
+    },
+}
+
+/// Why a fling ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlingEnd {
+    /// It slowed below the stop speed.
+    Decayed,
+    /// It ran for `max_ms`.
+    MaxTime,
+    /// A new pinch caught it (touchscreen "catch").
+    Caught,
+    /// The intent gate disarmed.
+    Disarmed,
+    Untracked,
+    /// The ray no longer points at the target.
+    LeftTarget,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +264,23 @@ pub enum Event {
         target: TargetId,
         tap: Tap,
     },
+    /// A scroll was released fast enough to fling (velocity on the panel, m/s right / up).
+    FlingStart {
+        target: TargetId,
+        velocity: [f32; 2],
+        opening_ms: f64,
+    },
+    /// A scroll was released too slowly to fling.
+    FlingSkipped {
+        target: TargetId,
+        speed: f32,
+    },
+    FlingStop {
+        target: TargetId,
+        end: FlingEnd,
+        ms: f64,
+        travelled_m: f32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -279,6 +325,9 @@ pub struct RayController {
     intent: Option<PinchIntent>,
     scroll_last: Option<Vec3>,
     scroll_acc: (f32, f32),
+    /// Panel-space position of the scroll so far (metres right / up) and its history.
+    scroll_pos: Vec2,
+    release: ReleaseTracker,
 }
 
 /// A compact target (not a catch-all field the ray starts inside).
@@ -302,6 +351,8 @@ impl RayController {
             intent: None,
             scroll_last: None,
             scroll_acc: (0.0, 0.0),
+            scroll_pos: Vec2::ZERO,
+            release: ReleaseTracker::default(),
         }
     }
     pub fn phase(&self) -> Phase {
@@ -320,6 +371,19 @@ impl RayController {
             .map(|(_, h, r, a)| (*h, *r, *a))
             .unwrap_or((None, None, false))
     }
+    /// Panel travel (metres right / up) into whole wheel notches, natural direction: the
+    /// content follows the hand, so up is positive and right is negative.
+    fn notches(&mut self, step: Vec2) -> [f32; 2] {
+        self.scroll_acc.0 += step.x;
+        self.scroll_acc.1 += step.y;
+        let n = self.settings.notch_m;
+        let nx = (self.scroll_acc.0 / n).trunc();
+        let ny = (self.scroll_acc.1 / n).trunc();
+        self.scroll_acc.0 -= nx * n;
+        self.scroll_acc.1 -= ny * n;
+        [-nx, ny]
+    }
+
     /// The newest history entry at or before `at` (else the oldest).
     fn entry_at(&self, at: f64) -> (Option<Hit>, Option<Ray>, bool) {
         self.history
@@ -363,7 +427,78 @@ impl RayController {
                 None => self.frozen = None,
             }
         }
+        // a fling stops the moment it is caught (a new pinch), the gate disarms, the hand is
+        // lost or the ray leaves the target; the frame then goes on as an idle one
+        if let Phase::Flinging {
+            target,
+            fling,
+            travelled,
+            ..
+        } = self.phase
+        {
+            let on_target = f
+                .ranked
+                .iter()
+                .find(|h| compact(h, &self.settings))
+                .is_some_and(|h| h.target == target);
+            let end = if f.held {
+                Some(FlingEnd::Caught)
+            } else if !f.tracked {
+                Some(FlingEnd::Untracked)
+            } else if !f.armed {
+                Some(FlingEnd::Disarmed)
+            } else if !on_target {
+                Some(FlingEnd::LeftTarget)
+            } else {
+                None
+            };
+            if let Some(end) = end {
+                out.events.push(Event::FlingStop {
+                    target,
+                    end,
+                    ms: f.at_ms - fling.start,
+                    travelled_m: travelled,
+                });
+                self.phase = Phase::Idle;
+            }
+        }
         match self.phase {
+            Phase::Flinging {
+                target,
+                mut fling,
+                ray,
+                travelled,
+            } => {
+                let s = self.settings.fling;
+                out.ray = ray;
+                out.visible = f.tracked && f.armed && ray.is_some() && !f.near;
+                match fling.step(f.at_ms, &s) {
+                    Some(d) => {
+                        out.send_to = vec![target];
+                        out.scroll = self.notches(d);
+                        self.phase = Phase::Flinging {
+                            target,
+                            fling,
+                            ray,
+                            travelled: travelled + d.length(),
+                        };
+                    }
+                    None => {
+                        let ms = f.at_ms - fling.start;
+                        out.events.push(Event::FlingStop {
+                            target,
+                            end: if ms > s.max_ms {
+                                FlingEnd::MaxTime
+                            } else {
+                                FlingEnd::Decayed
+                            },
+                            ms,
+                            travelled_m: travelled,
+                        });
+                        self.phase = Phase::Idle;
+                    }
+                }
+            }
             Phase::Locked {
                 target,
                 since_ms,
@@ -419,6 +554,35 @@ impl RayController {
                         let tap = (reason == ReleaseReason::Released)
                             .then(|| self.intent.as_ref().and_then(|i| i.release(f.at_ms)))
                             .flatten();
+                        let scrolled = self
+                            .intent
+                            .as_ref()
+                            .is_some_and(|i| i.gesture() == Gesture::Scroll);
+                        if reason == ReleaseReason::Released && scrolled {
+                            let s = self.settings.fling;
+                            match self.release.release_velocity(&s) {
+                                Some(rv) => match Fling::start(f.at_ms, rv.velocity, &s) {
+                                    Some(fling) => {
+                                        out.events.push(Event::FlingStart {
+                                            target,
+                                            velocity: fling.v0.to_array(),
+                                            opening_ms: rv.opening_ms,
+                                        });
+                                        self.phase = Phase::Flinging {
+                                            target,
+                                            fling,
+                                            ray: out.ray,
+                                            travelled: 0.0,
+                                        };
+                                    }
+                                    None => out.events.push(Event::FlingSkipped {
+                                        target,
+                                        speed: rv.velocity.length(),
+                                    }),
+                                },
+                                None => out.events.push(Event::FlingSkipped { target, speed: 0.0 }),
+                            }
+                        }
                         if let Some(tap) = tap {
                             out.capture = Some(target);
                             out.events.push(Event::Tapped { target, tap });
@@ -471,15 +635,11 @@ impl RayController {
                                 let d = hit - last;
                                 let right = ray.dir.cross(Vec3::Y).normalize_or_zero();
                                 let up = right.cross(ray.dir).normalize_or_zero();
-                                self.scroll_acc.0 += d.dot(right);
-                                self.scroll_acc.1 += d.dot(up);
-                                let n = self.settings.notch_m;
-                                let nx = (self.scroll_acc.0 / n).trunc();
-                                let ny = (self.scroll_acc.1 / n).trunc();
-                                self.scroll_acc.0 -= nx * n;
-                                self.scroll_acc.1 -= ny * n;
-                                out.scroll = [-nx, ny];
+                                let step = Vec2::new(d.dot(right), d.dot(up));
+                                self.scroll_pos += step;
+                                out.scroll = self.notches(step);
                             }
+                            self.release.push(f.at_ms, self.scroll_pos, f.gap);
                             self.scroll_last = Some(hit);
                         }
                     }
@@ -577,6 +737,8 @@ impl RayController {
                             .base
                             .map(|b| PinchIntent::new(self.settings.intent, f.at_ms, b));
                         self.scroll_acc = (0.0, 0.0);
+                        self.scroll_pos = Vec2::ZERO;
+                        self.release.clear();
                         out.ray = if from_onset {
                             Some(aim)
                         } else {

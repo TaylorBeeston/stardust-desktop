@@ -586,6 +586,7 @@ async fn main() {
                 armed,
                 onset,
                 base: geom.map(|g| g.aim_root),
+                gap,
                 ray,
                 ranked: ranked.clone(),
             });
@@ -620,6 +621,35 @@ async fn main() {
             if !lines.is_empty() || rig.drawn {
                 rig.drawn = !lines.is_empty();
                 let _ = rig.lines.set_lines(lines);
+            }
+            // momentum lines of their own (M12): start (velocity), skipped (too slow), stop
+            for ev in &out.events {
+                let line = match ev {
+                    Event::FlingStart {
+                        target,
+                        velocity,
+                        opening_ms,
+                    } => Some(
+                        json!({"event": "start", "target": target, "velocity_mps": velocity, "speed_mps": glam::Vec2::from(*velocity).length(), "opening_ms": opening_ms.round()}),
+                    ),
+                    Event::FlingSkipped { target, speed } => {
+                        Some(json!({"event": "skipped", "target": target, "speed_mps": speed}))
+                    }
+                    Event::FlingStop {
+                        target,
+                        end,
+                        ms,
+                        travelled_m,
+                    } => Some(
+                        json!({"event": "stop", "target": target, "end": format!("{end:?}"), "duration_ms": ms.round(), "travelled_m": travelled_m}),
+                    ),
+                    _ => None,
+                };
+                if let Some(mut l) = line {
+                    l["side"] = json!(side_name(rig.side));
+                    l["at_ms"] = json!(now_ms.round());
+                    info!("RAY_FLING {l}");
+                }
             }
             for ev in &out.events {
                 let base = json!({
@@ -665,6 +695,11 @@ async fn main() {
                     Event::Tapped { target, tap } => {
                         json!({"event": "tap", "target": target, "tap": format!("{tap:?}")})
                     }
+                    Event::FlingStart { .. }
+                    | Event::FlingSkipped { .. }
+                    | Event::FlingStop { .. } => {
+                        continue;
+                    }
                 };
                 let mut m = base.as_object().unwrap().clone();
                 m.extend(detail.as_object().unwrap().clone());
@@ -678,6 +713,7 @@ async fn main() {
                     Phase::EmptyPinch => "empty_pinch",
                     Phase::Disarmed => "disarmed_pinch",
                     Phase::Tapping { .. } => "tapping",
+                    Phase::Flinging { .. } => "flinging",
                 };
                 info!(
                     "RAY_STATE {}",

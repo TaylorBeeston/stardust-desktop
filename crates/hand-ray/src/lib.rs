@@ -13,6 +13,7 @@
 //! without changes.
 
 pub mod controller;
+pub mod fling;
 pub mod gate;
 pub mod intent;
 pub mod mode;
@@ -20,9 +21,10 @@ pub mod onset;
 pub mod ray;
 
 pub use controller::{
-    Event, FrameIn, Hit, IgnoreReason, Out, Phase, RayController, ReleaseReason, Settings,
-    TargetId, lookback_ms_for, rank_hits,
+    Event, FlingEnd, FrameIn, Hit, IgnoreReason, Out, Phase, RayController, ReleaseReason,
+    Settings, TargetId, lookback_ms_for, rank_hits,
 };
+pub use fling::{Fling, FlingSettings, ReleaseTracker, ReleaseVelocity};
 pub use gate::{GateFeatures, GateSettings, GateWhy, IntentGate};
 pub use intent::{Gesture, IntentSettings, PinchIntent, Tap};
 pub use mode::RayMode;
