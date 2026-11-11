@@ -4,6 +4,29 @@ Thread: herdr project `stardust-gestures`, task t-0001 (Claude Code, claude-opus
 Worktree: `/home/taylor/.herdr/worktrees/stardust-desktop/hp-stardust-gestures-t-0001-gesture-foundation-and-calibration-lab`
 Branch: `hp/stardust-gestures/t-0001-gesture-foundation-and-calibration-lab`. Base `dc74b13`. Local commits only; nothing pushed.
 
+## Milestone 12 (2026-11-10 evening): momentum (fling) after a scroll
+
+Brief: Taylor's 6:21 PM note. Detail: `HAND-RAY.md`, "M12". Commits `803a2ab` to `11623af`,
+local only. No server change, nothing restarted. The shipped binary is
+`target/gesture-verify/release/hand-ray`, which `startup.sh` autostarts.
+
+- **What was built:** a scroll released while moving coasts with exponential friction
+  (τ 325 ms, exact integral).
+  - Release velocity is the least-squares slope over 80 ms ending where the pinch began to
+    open.
+  - No fling under 0.30 m/s; capped at 2.5 m/s.
+  - Caught by a new pinch, the gate, losing the hand or leaving the target.
+  - `RAY_FLING` start / skipped / stop lines.
+  - M11's gesture rules are unchanged.
+- **Measured** on his recorded pinches: the naive release flick reaches 0.37 m/s (1 of 8
+  would fling); ending at the opening, the max is 0.06 m/s (0 of 8). The full pipeline over
+  11 real pinches gives 0 flings.
+- **Proof:**
+  - `drive-hand-scroll.sh` 16/16: fling, momentum notches each delivered once, the catch,
+    and no false flings;
+  - `drive-hand-ray.sh` 21/21 (one earlier run missed a grab start under load, unrelated);
+  - 27 ray tests; 276 workspace tests.
+
 ## Milestone 11 (2026-11-10, after 2:44 PM): hand scrolling through ray locks
 
 Brief: Taylor's 2:44 PM note (M9-SCOPE item 3). Detail: `HAND-RAY.md`, "M11". Commits

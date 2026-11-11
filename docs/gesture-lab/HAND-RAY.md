@@ -8,6 +8,81 @@ move things you can't reach. It is built to Taylor's answers of Nov 10, 1:07 PM:
 
 Labels: **(M)** measured, **(I)** inferred, **(G)** guess.
 
+## M12: momentum after a scroll (Nov 10, 6:21 PM)
+
+Taylor: scrolling stopped dead on release and felt jarring. M11's gesture rules are unchanged.
+
+**What it does** (`src/fling.rs`, wired in `src/controller.rs`):
+- **Fling:** a scroll released while the hand is still moving carries on in the same
+  natural-direction wheel notches, slowing with exponential friction:
+  - `v(t) = v0 · e^(−t/τ)`, τ = **325 ms**, as in libinput's kinetic scroll and Android's
+    `OverScroller`;
+  - each frame's distance is the exact integral, so total travel is `v0 · τ` at any frame
+    rate (tested at 90 vs 30 Hz).
+- **Release velocity:** a least-squares slope over **80 ms** of the scroll's travel on the
+  panel, ending **where the thumb–index gap began to open**, not at the release itself.
+  - Opening a pinch moves the hand. Ending the window at the opening (the aim-freeze idea,
+    mirrored) keeps that out of the fling.
+- **Limits:**
+  - no fling under **0.30 m/s** (small and slow releases);
+  - capped at **2.5 m/s**;
+  - ends below **0.03 m/s** or after **2.5 s**.
+- **Catch:** a fling stops at once on a new pinch, the gate disarming, the hand being lost,
+  or the ray leaving the target. The frame then carries on as an idle one, so a catching
+  pinch can lock straight away.
+- **While flinging,** the pointer stays at the release ray (the cursor doesn't move) and no
+  button is pressed.
+- **Logs:** `RAY_FLING` lines:
+  - `start`: `velocity_mps`, `speed_mps`, `opening_ms`;
+  - `skipped`: `speed_mps`, for a scroll released too slowly;
+  - `stop`: `end` (Decayed / MaxTime / Caught / Disarmed / Untracked / LeftTarget),
+    `duration_ms`, `travelled_m`.
+
+**Measured on his recorded pinches** (`tests/fling.rs`; Nov 9 and 10, both hands, all still
+holds):
+
+| Release velocity on a panel 1 m away (m/s) | p50 | p90 | max | Over the 0.30 m/s threshold |
+|---|---|---|---|---|
+| Naive: the last 80 ms up to the release | 0.09 | 0.15 | 0.37 | 1 of 8 |
+| **Ending where the pinch began to open** (66–78 ms earlier) | **0.01** | **0.06** | **0.06** | **0 of 8** |
+
+- **Whole pipeline on the 11 real pinches:** 11 locks gave 0 scrolls, 1 drag, 10 clicks or
+  right-clicks, and **0 flings**.
+- **Threshold choice:** 0.30 m/s is 5× the largest release flick once the opening is
+  excluded. A deliberate fling in the sim releases at 1.2–1.4 m/s.
+- **Release data:** 8 of the 11 pinches have enough data before their release; the others
+  end the take still pinched.
+
+**Proof:**
+- **Unit tests** (27 ray + 1 mode), 5 of them new:
+  - decay and travel are frame-rate independent;
+  - the opening flick is excluded;
+  - a fast release flings and decays;
+  - a scroll stopped before its release doesn't fling;
+  - a new pinch, the gate or leaving the target catches it at once.
+- **Sim** (`drive-hand-scroll.sh` 16/16, `20261110-182837-1360279`, live unchanged; built in
+  a separate `target/m12-verify`):
+  - a scroll released mid-stroke flung at 1.40 m/s, decayed after 1252 ms over 0.45 m, and
+    kept sending notches after the release (22). **All 30 notches sent arrived exactly
+    once**;
+  - a new pinch caught a fling (1.19 m/s) after 216 ms;
+  - no fling after a scroll that stopped first, a click, a drag or a right-click;
+  - M11's click, scroll, drag, right-click and object checks still pass.
+- **`drive-hand-ray.sh`:** 21/21.
+  - Its first run failed one check: a fist target never logged a grab start, with load
+    about 14. The lock and the fist release itself worked, and M12 doesn't touch that path.
+  - The rerun passed 21/21.
+- **Workspace:** 276 tests pass.
+
+**Headset checklist for M12:**
+1. Flick a page up and let go while still moving. It keeps scrolling and slows to a stop in
+   about 1 s.
+2. Pinch again during the coast. It stops at once.
+3. Scroll, stop your hand, then let go. No coast.
+4. A quick click, a drag and a right-click behave as in M11, with no coast after them.
+5. Send back the `RAY_FLING` lines from `hand-ray.log`. The speed, duration and travel let τ
+   and the 0.30 m/s threshold be tuned.
+
 ## M11: hand scrolling through ray locks (Nov 10, 2:44 PM)
 
 Taylor: the M10c ray feels great. M11 is scrolling, per M9-SCOPE item 3.
